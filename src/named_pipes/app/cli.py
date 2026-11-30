@@ -175,7 +175,29 @@ def _resolve_pipe(pipe: str) -> tuple[str, bool]:
 _SERVE_CHOICES = ("chat", "tts", "stt")
 
 
-def _serve(kind: str, verbose: bool = False, align: bool = False) -> None:
+def _print_stt_components() -> None:
+    from named_pipes.stt.pipeline.registry import catalogue
+
+    titles = {
+        "asr": "Streaming recognizers (--asr)",
+        "vad": "Voice activity detectors (--vad)",
+        "turn": "End-of-turn detectors (--turn)",
+        "denoiser": "Denoisers, VAD/turn path (--denoiser)",
+        "isolator": "Target-speaker isolators (--isolator)",
+    }
+    for kind, entries in catalogue().items():
+        print(titles.get(kind, kind))
+        for name, spec in entries.items():
+            lic = spec["license"] or "-"
+            print(f"  {name:<18} {lic:<28} {spec['description']}")
+            if spec["caution"]:
+                print(f"  {'':<18} ! {spec['caution']}")
+        print()
+
+
+def _serve(
+    kind: str, verbose: bool = False, align: bool = False, stt_overrides: dict | None = None
+) -> None:
     """Launch a server with default config and block until interrupted."""
     if kind == "chat":
         from named_pipes.chat import ChatServer, ChatConfig
@@ -190,7 +212,9 @@ def _serve(kind: str, verbose: bool = False, align: bool = False) -> None:
     elif kind == "stt":
         from named_pipes.stt import STTServer, STTConfig
 
-        cls = lambda: STTServer(STTConfig(verbose=verbose, align=align))
+        cls = lambda: STTServer(
+            STTConfig(verbose=verbose, align=align, **(stt_overrides or {}))
+        )
         pipe_path = "/tmp/tool-stt"
     else:
         print(f"cpipe: unknown server type {kind!r}", file=sys.stderr)
@@ -216,6 +240,10 @@ Examples:
   cpipe --serve tts                            start the TTS server with defaults
   cpipe --serve stt                            start the STT server with defaults
   cpipe --serve stt --align                    start STT with per-word timestamps
+  cpipe --serve stt --asr nemotron-en --turn smart-turn --denoiser gtcrn
+                                               STT with a custom voice pipeline
+  cpipe --stt-components                       list STT pipeline components
+  cpipe stt set_pipeline -j '{"vad":"ten"}'    swap a component on a running server
   cpipe --list                                 list tool pipes (tool-*) under /tmp
   cpipe --list /var/tmp                        list tool pipes under /var/tmp
   cpipe --pid                                  list tool pipes with PIDs under /tmp
@@ -313,6 +341,28 @@ Examples:
         action="store_true",
         help="with --serve stt: attach per-word forced-alignment timestamps to speech events",
     )
+    for flag, kind in (
+        ("--asr", "streaming recognizer"),
+        ("--vad", "voice activity detector"),
+        ("--turn", "end-of-turn detector"),
+        ("--denoiser", "denoiser for the VAD/turn path"),
+        ("--isolator", "target-speaker isolator"),
+    ):
+        parser.add_argument(
+            flag,
+            metavar="NAME",
+            help=f"with --serve stt: {kind} (see --stt-components)",
+        )
+    parser.add_argument(
+        "--stt-json",
+        metavar="JSON",
+        help="with --serve stt: extra STTConfig fields as a JSON object",
+    )
+    parser.add_argument(
+        "--stt-components",
+        action="store_true",
+        help="list STT pipeline components (recognizers, VADs, turn detectors, denoisers, isolators)",
+    )
     parser.add_argument(
         "--list",
         metavar="DIR",
@@ -337,8 +387,18 @@ Examples:
     args = parser.parse_args(argv)
 
     # Standalone modes — PIPE and CMD are not required.
+    if args.stt_components:
+        _print_stt_components()
+        return
     if args.serve is not None:
-        _serve(args.serve, verbose=args.verbose, align=args.align)
+        overrides = {}
+        for key in ("asr", "vad", "turn", "denoiser", "isolator"):
+            value = getattr(args, key)
+            if value:
+                overrides[key] = value
+        if args.stt_json:
+            overrides.update(json.loads(args.stt_json))
+        _serve(args.serve, verbose=args.verbose, align=args.align, stt_overrides=overrides)
         return
 
     if args.list is not None:

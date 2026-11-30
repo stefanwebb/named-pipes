@@ -14,18 +14,19 @@ import pytest
 pytest.importorskip("mlx")
 
 import named_pipes.stt.server as stt_mod
-from named_pipes.stt import STTConfig, STTServer
 from named_pipes.pipes.text import Role, TextNamedPipe
+from named_pipes.stt import STTConfig, STTServer
 
 
-class _StubStreamTranscribe:
-    """Stand-in for voxtral.stream.stream_transcribe.
+class _StubRunSession:
+    """Stand-in for named_pipes.stt.server.run_session.
 
-    Captures the callbacks STTServer passes and blocks until stop_event is set.
+    Captures the pipeline's listener callbacks and blocks until stop_event is
+    set, so no microphone or model is needed.
     """
 
     def __init__(self):
-        self.kwargs = None
+        self.pipeline = None
         self.on_token = None
         self.on_start = None
         self.on_end = None
@@ -33,21 +34,22 @@ class _StubStreamTranscribe:
         self.stop_event = None
         self.entered = threading.Event()
 
-    def __call__(self, **kwargs):
-        self.kwargs = kwargs
-        self.on_token = kwargs["on_token"]
-        self.on_start = kwargs["on_speaking_started"]
-        self.on_end = kwargs["on_speaking_finished"]
-        self.on_audio = kwargs.get("on_audio")
-        self.stop_event = kwargs["stop_event"]
+    def __call__(self, pipeline, stop_event, device, on_ready):
+        self.pipeline = pipeline
+        listener = pipeline.listener
+        self.on_token = listener.on_token
+        self.on_start = listener.on_speech_start
+        self.on_end = lambda: listener.on_speech_end({})
+        self.on_audio = listener.on_audio
+        self.stop_event = stop_event
         self.entered.set()
-        self.stop_event.wait()
+        stop_event.wait()
 
 
 @pytest.fixture
 def stub(monkeypatch):
-    stub = _StubStreamTranscribe()
-    monkeypatch.setattr(stt_mod, "stream_transcribe", stub)
+    stub = _StubRunSession()
+    monkeypatch.setattr(stt_mod, "run_session", stub)
     return stub
 
 
@@ -81,7 +83,7 @@ def _collect_messages(path: str, count: int, timeout: float = 2.0) -> list[dict]
 
 
 def test_start_command_starts_worker_with_callbacks(stub):
-    pipe = STTServer(STTConfig(name="stt-test"))
+    pipe = STTServer(STTConfig(name="stt-test", preload=False))
     try:
         pipe._handle_start({}, None)
         assert stub.entered.wait(timeout=2.0), "worker thread never started"
@@ -94,7 +96,7 @@ def test_start_command_starts_worker_with_callbacks(stub):
 
 
 def test_on_token_broadcasts_token_and_speech(stub):
-    with STTServer(STTConfig(name="stt-test")) as pipe:
+    with STTServer(STTConfig(name="stt-test", preload=False)) as pipe:
         pipe.listen()
         pipe._handle_start({}, None)
         assert stub.entered.wait(timeout=2.0)
@@ -120,7 +122,7 @@ def test_on_token_broadcasts_token_and_speech(stub):
 
 
 def test_on_speaking_events_broadcast_speech_start_end(stub):
-    with STTServer(STTConfig(name="stt-test")) as pipe:
+    with STTServer(STTConfig(name="stt-test", preload=False)) as pipe:
         pipe.listen()
         pipe._handle_start({}, None)
         assert stub.entered.wait(timeout=2.0)
@@ -147,7 +149,7 @@ def test_on_speaking_events_broadcast_speech_start_end(stub):
 
 
 def test_close_sets_stop_event_and_joins_worker(stub):
-    pipe = STTServer(STTConfig(name="stt-test"))
+    pipe = STTServer(STTConfig(name="stt-test", preload=False))
     pipe._handle_start({}, None)
     assert stub.entered.wait(timeout=2.0)
     pipe._close()

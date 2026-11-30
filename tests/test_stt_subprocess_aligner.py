@@ -17,7 +17,6 @@ from named_pipes.stt.aligner_process import (
 )
 from named_pipes.stt.alignment import WordTiming
 
-
 # --- Module-level dummies (must be importable for multiprocessing spawn) ------
 
 

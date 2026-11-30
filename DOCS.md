@@ -167,17 +167,32 @@ See [`src/examples/tts_client.py`](src/examples/tts_client.py) for an LLM→TTS 
 
 ### STTServer
 
-`STTServer` inherits from `ToolServer` and implements a real-time speech-to-text tool. On construction it starts a background thread that captures the default microphone and runs streaming decode via a vendored [Voxtral](https://mistral.ai/news/voxtral) implementation. Transcribed tokens and VAD lifecycle events are broadcast to all subscribers as JSON messages.
+`STTServer` inherits from `ToolServer` and implements a real-time speech-to-text tool. It captures the microphone and runs a configurable voice pipeline:
 
-Backend: vendored Voxtral (`mlx-community/Voxtral-Mini-4B-Realtime-6bit`, macOS / Apple Silicon).
+```
+isolator → denoiser → VAD → streaming recognizer → end-of-turn
+```
 
-Broadcast messages (no custom commands — this is a producer-only server):
+Transcripts and turn events are broadcast to all subscribers as JSON.
 
-| Message | Description |
+The default pipeline is the vendored [Voxtral](https://mistral.ai/news/voxtral) Mini 4B Realtime recognizer (MLX), Silero VAD, and silence endpointing. You can swap in other components with `STTConfig`, `cpipe --serve stt --asr … --turn …`, or the `set_pipeline` command on a running server. Alternatives include:
+- recognizers: Nemotron, Parakeet, Moonshine, Kyutai, and sherpa-onnx models
+- end-of-turn models: Smart Turn, turn-1-mini
+- denoisers
+- VoxLock target-speaker isolation
+
+`cpipe --stt-components` lists the full catalogue.
+
+Broadcast events:
+
+| Event | Description |
 |---------|-------------|
-| `{"result": "<token>"}` | Transcribed token chunk |
-| `{"event": "speech_start"}` | VAD detected speech onset |
-| `{"event": "speech_end"}` | VAD detected end of speech |
+| `speech_start` | VAD opened a turn |
+| `token` / `speech` | New text fragment / running transcript |
+| `speech_pause` / `speech_resume` | Pause judged mid-turn by the end-of-turn model |
+| `speech_end` | Turn complete, with `reason`, `endpoint_ms`, `first_token_ms`, `flush_ms` |
+
+See [`src/named_pipes/stt/README.md`](src/named_pipes/stt/README.md) for commands, config, components and measured latencies.
 
 ```python
 from named_pipes.stt import STTServer
