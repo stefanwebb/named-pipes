@@ -9,8 +9,8 @@ this module is unit-testable in CI.
 """
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Optional
 
 
 @dataclass(frozen=True)
@@ -59,13 +59,13 @@ class CoalescingAligner:
         self,
         align_fn: Callable[[object, str], list],
         emit_fn: Callable[[list, str, float], None],
-        on_error: Optional[Callable[[Exception], None]] = None,
+        on_error: Callable[[Exception], None] | None = None,
     ):
         self._align_fn = align_fn
         self._emit_fn = emit_fn
         self._on_error = on_error
         self._cond = threading.Condition()
-        self._pending: Optional[tuple] = None
+        self._pending: tuple | None = None
         self._stop = False
         self._thread = threading.Thread(
             target=self._run, daemon=True, name="stt-aligner"
@@ -89,7 +89,7 @@ class CoalescingAligner:
             try:
                 items = self._align_fn(audio, text)
                 self._emit_fn(items, text, abs_start)
-            except Exception as exc:  # noqa: BLE001 - degrade gracefully
+            except Exception as exc:
                 if self._on_error is not None:
                     self._on_error(exc)
 

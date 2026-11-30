@@ -18,10 +18,15 @@
 - **The aligner API** (verified in the installed `mlx-audio`):
   ```python
   from mlx_audio.stt.utils import load_model
+
   model = load_model("mlx-community/Qwen3-ForcedAligner-0.6B-4bit")
   result = model.generate(audio_np_16k_f32, text="hello world", language="English")
-  for item in result:               # ForcedAlignResult is iterable
-      item.text, item.start_time, item.end_time   # seconds (rounded to ms), RELATIVE to passed audio
+  for item in result:  # ForcedAlignResult is iterable
+      (
+          item.text,
+          item.start_time,
+          item.end_time,
+      )  # seconds (rounded to ms), RELATIVE to passed audio
   ```
 - **Voxtral capture is 16 kHz mono float32**, exactly what the aligner expects.
 - **Current `stream_transcribe` callbacks:** `on_token(text)`, `on_speaking_started()` (no args today), `on_speaking_finished()`, `on_ready()`, `stop_event`.
@@ -433,7 +438,9 @@ def test_runs_submitted_job_and_emits():
     emits = []
     ca = CoalescingAligner(
         align_fn=lambda audio, text: [WordTiming(text, 0.0, 0.5)],
-        emit_fn=lambda items, text, abs_start: emits.append((items[0].word, text, abs_start)),
+        emit_fn=lambda items, text, abs_start: emits.append(
+            (items[0].word, text, abs_start)
+        ),
     )
     ca.submit("audio", "hello", 100.0)
     deadline = time.monotonic() + 2.0
@@ -461,15 +468,15 @@ def test_coalesces_intermediate_submissions():
         emit_fn=lambda items, text, abs_start: emits.append(text),
     )
     ca.submit("a", "A", 1.0)
-    assert started.wait(2.0)        # "A" is running
-    ca.submit("b", "B", 2.0)        # queued
-    ca.submit("c", "C", 3.0)        # overwrites "B"
+    assert started.wait(2.0)  # "A" is running
+    ca.submit("b", "B", 2.0)  # queued
+    ca.submit("c", "C", 3.0)  # overwrites "B"
     release.set()
     deadline = time.monotonic() + 2.0
     while len(emits) < 2 and time.monotonic() < deadline:
         time.sleep(0.01)
     ca.stop()
-    assert calls == ["A", "C"]      # "B" coalesced away
+    assert calls == ["A", "C"]  # "B" coalesced away
     assert emits == ["A", "C"]
 
 
@@ -507,7 +514,7 @@ def test_stop_drains_final_pending_job():
         emit_fn=lambda items, text, abs_start: emits.append(text),
     )
     ca.submit("z", "final", 1.0)
-    ca.stop()                       # must process the pending job before exiting
+    ca.stop()  # must process the pending job before exiting
     assert emits == ["final"]
 ```
 
@@ -798,24 +805,24 @@ Expected: FAIL on the four new tests (`on_audio` kwarg missing, etc.)
 In `src/named_pipes/stt/voxtral/stream.py`, change the signature block (currently lines ~75-80) from:
 
 ```python
-    on_speaking_started=lambda: print("\non_speaking_started", flush=True),
-    on_speaking_finished=lambda: print("on_speaking_finished", flush=True),
-    on_token: Optional[Callable[[str], None]] = None,
-    on_ready: Optional[Callable[[], None]] = None,
-    stop_event: Optional[threading.Event] = None,
-    device: Optional[int] = None,
+on_speaking_started = (lambda: print("\non_speaking_started", flush=True),)
+on_speaking_finished = (lambda: print("on_speaking_finished", flush=True),)
+on_token: Optional[Callable[[str], None]] = (None,)
+on_ready: Optional[Callable[[], None]] = (None,)
+stop_event: Optional[threading.Event] = (None,)
+device: Optional[int] = (None,)
 ```
 
 to:
 
 ```python
-    on_speaking_started=lambda abs_start: print("\non_speaking_started", flush=True),
-    on_speaking_finished=lambda: print("on_speaking_finished", flush=True),
-    on_token: Optional[Callable[[str], None]] = None,
-    on_ready: Optional[Callable[[], None]] = None,
-    on_audio: Optional[Callable[[object], None]] = None,
-    stop_event: Optional[threading.Event] = None,
-    device: Optional[int] = None,
+on_speaking_started = (lambda abs_start: print("\non_speaking_started", flush=True),)
+on_speaking_finished = (lambda: print("on_speaking_finished", flush=True),)
+on_token: Optional[Callable[[str], None]] = (None,)
+on_ready: Optional[Callable[[], None]] = (None,)
+on_audio: Optional[Callable[[object], None]] = (None,)
+stop_event: Optional[threading.Event] = (None,)
+device: Optional[int] = (None,)
 ```
 
 - [ ] **Step 4: Add the wall-clock anchor + sample counter in the callback**
@@ -823,42 +830,44 @@ to:
 Replace the audio-buffer/callback block (currently lines ~146-153):
 
 ```python
-    # Audio buffer and lock
-    lock = threading.Lock()
-    audio_buf = np.zeros(0, dtype=np.float32)
+# Audio buffer and lock
+lock = threading.Lock()
+audio_buf = np.zeros(0, dtype=np.float32)
 
-    def callback(indata, frames, time_info, status):
-        nonlocal audio_buf
-        with lock:
-            audio_buf = np.append(audio_buf, indata[:, 0])
+
+def callback(indata, frames, time_info, status):
+    nonlocal audio_buf
+    with lock:
+        audio_buf = np.append(audio_buf, indata[:, 0])
 ```
 
 with:
 
 ```python
-    # Audio buffer and lock
-    lock = threading.Lock()
-    audio_buf = np.zeros(0, dtype=np.float32)
+# Audio buffer and lock
+lock = threading.Lock()
+audio_buf = np.zeros(0, dtype=np.float32)
 
-    # Wall-clock anchor: map global sample 0 to a wall-clock time so each
-    # captured sample has an absolute timestamp. PortAudio's input latency
-    # (currentTime - inputBufferAdcTime) is subtracted so the anchor is the
-    # time the first sample was captured at the ADC.
-    sr = 16000
-    samples_captured = 0
-    wall0 = None
+# Wall-clock anchor: map global sample 0 to a wall-clock time so each
+# captured sample has an absolute timestamp. PortAudio's input latency
+# (currentTime - inputBufferAdcTime) is subtracted so the anchor is the
+# time the first sample was captured at the ADC.
+sr = 16000
+samples_captured = 0
+wall0 = None
 
-    def callback(indata, frames, time_info, status):
-        nonlocal audio_buf, samples_captured, wall0
-        with lock:
-            if wall0 is None:
-                try:
-                    latency = time_info.currentTime - time_info.inputBufferAdcTime
-                except Exception:
-                    latency = 0.0
-                wall0 = time.time() - latency - samples_captured / sr
-            audio_buf = np.append(audio_buf, indata[:, 0])
-            samples_captured += frames
+
+def callback(indata, frames, time_info, status):
+    nonlocal audio_buf, samples_captured, wall0
+    with lock:
+        if wall0 is None:
+            try:
+                latency = time_info.currentTime - time_info.inputBufferAdcTime
+            except Exception:
+                latency = 0.0
+            wall0 = time.time() - latency - samples_captured / sr
+        audio_buf = np.append(audio_buf, indata[:, 0])
+        samples_captured += frames
 ```
 
 - [ ] **Step 5: Track drained-sample positions and a pre-roll start index**
@@ -1027,14 +1036,15 @@ class FakeAligner:
     def align(self, audio, text):
         self.calls.append(text.strip())
         return [
-            WordTiming(w, float(i), float(i) + 0.5)
-            for i, w in enumerate(text.split())
+            WordTiming(w, float(i), float(i) + 0.5) for i, w in enumerate(text.split())
         ]
 
 
 def _spy_events(pipe):
     events = []
-    pipe.send_event = lambda event, pid=None, **kw: events.append({"event": event, **kw})
+    pipe.send_event = lambda event, pid=None, **kw: events.append(
+        {"event": event, **kw}
+    )
     return events
 
 
@@ -1088,8 +1098,8 @@ def test_word_boundary_triggers_incremental_alignment():
         _spy_events(pipe)
         pipe._on_start(1000.0)
         pipe._on_audio(np.zeros(8000, dtype=np.float32))
-        pipe._on_token(" hello")     # first word, no completed word yet
-        pipe._on_token(" world")     # boundary: aligns completed "hello"
+        pipe._on_token(" hello")  # first word, no completed word yet
+        pipe._on_token(" world")  # boundary: aligns completed "hello"
         assert _wait_for(lambda: "hello" in fake.calls)
     finally:
         pipe._close()
@@ -1216,50 +1226,56 @@ In `_handle_start`, add `on_audio` to the `kwargs` dict passed to `stream_transc
 Replace the callbacks section (`_on_ready`, `_on_token`, `_on_start`, `_on_end`):
 
 ```python
-    def _on_ready(self) -> None:
-        self.set_state(STTState.LISTENING)
+def _on_ready(self) -> None:
+    self.set_state(STTState.LISTENING)
 
-    def _on_token(self, text: str) -> None:
-        if self._coalescer is not None and detect_word_boundary(self._current_text, text):
-            if self._current_text.strip():
-                self._coalescer.submit(
-                    self._utt_audio.copy(), self._current_text, self._utt_abs_start
-                )
-        self._current_text += text
-        with self._broadcast_lock:
-            self.send_event("token", text=text)
-            self.send_event("speech", text=self._current_text)
 
-    def _on_start(self, abs_start: float = 0.0) -> None:
-        self._current_text = ""
-        self._utt_audio = np.zeros(0, dtype=np.float32)
-        self._utt_abs_start = abs_start
-        self.set_state(STTState.TRANSCRIBING)
-        with self._broadcast_lock:
-            self.send_event("speech_start")
-
-    def _on_audio(self, chunk) -> None:
-        if self._coalescer is not None:
-            self._utt_audio = np.append(self._utt_audio, chunk)
-
-    def _on_end(self) -> None:
-        with self._broadcast_lock:
-            self.send_event("speech_end")
-        if self._coalescer is not None and self._current_text.strip():
+def _on_token(self, text: str) -> None:
+    if self._coalescer is not None and detect_word_boundary(self._current_text, text):
+        if self._current_text.strip():
             self._coalescer.submit(
                 self._utt_audio.copy(), self._current_text, self._utt_abs_start
             )
-        if self._state is STTState.TRANSCRIBING:
-            self.set_state(STTState.LISTENING)
+    self._current_text += text
+    with self._broadcast_lock:
+        self.send_event("token", text=text)
+        self.send_event("speech", text=self._current_text)
 
-    def _emit_words(self, items, text: str, abs_start: float) -> None:
-        words = to_absolute(items, abs_start)
-        with self._broadcast_lock:
-            self.send_event("speech", text=text, words=words)
 
-    def _on_align_error(self, exc: Exception) -> None:
-        if self._config.verbose:
-            print(f"[STT] alignment error: {exc}", flush=True)
+def _on_start(self, abs_start: float = 0.0) -> None:
+    self._current_text = ""
+    self._utt_audio = np.zeros(0, dtype=np.float32)
+    self._utt_abs_start = abs_start
+    self.set_state(STTState.TRANSCRIBING)
+    with self._broadcast_lock:
+        self.send_event("speech_start")
+
+
+def _on_audio(self, chunk) -> None:
+    if self._coalescer is not None:
+        self._utt_audio = np.append(self._utt_audio, chunk)
+
+
+def _on_end(self) -> None:
+    with self._broadcast_lock:
+        self.send_event("speech_end")
+    if self._coalescer is not None and self._current_text.strip():
+        self._coalescer.submit(
+            self._utt_audio.copy(), self._current_text, self._utt_abs_start
+        )
+    if self._state is STTState.TRANSCRIBING:
+        self.set_state(STTState.LISTENING)
+
+
+def _emit_words(self, items, text: str, abs_start: float) -> None:
+    words = to_absolute(items, abs_start)
+    with self._broadcast_lock:
+        self.send_event("speech", text=text, words=words)
+
+
+def _on_align_error(self, exc: Exception) -> None:
+    if self._config.verbose:
+        print(f"[STT] alignment error: {exc}", flush=True)
 ```
 
 - [ ] **Step 7: Stop the coalescer in `_close`**
@@ -1346,40 +1362,44 @@ Expected: FAIL — `StopIteration`/assert: no `words` field.
 In `src/named_pipes/interfaces/stt.py`, replace the `speech` event:
 
 ```python
-        EventSpec(
-            name="speech",
-            description="Broadcast when the current speech utterance has an update.",
-            fields=[
-                ArgSpec(
-                    name="text",
-                    description="Updated transcription of the current utterance.",
-                )
-            ],
-        ),
+(
+    EventSpec(
+        name="speech",
+        description="Broadcast when the current speech utterance has an update.",
+        fields=[
+            ArgSpec(
+                name="text",
+                description="Updated transcription of the current utterance.",
+            )
+        ],
+    ),
+)
 ```
 
 with:
 
 ```python
-        EventSpec(
-            name="speech",
-            description="Broadcast when the current speech utterance has an update.",
-            fields=[
-                ArgSpec(
-                    name="text",
-                    description="Updated transcription of the current utterance.",
+(
+    EventSpec(
+        name="speech",
+        description="Broadcast when the current speech utterance has an update.",
+        fields=[
+            ArgSpec(
+                name="text",
+                description="Updated transcription of the current utterance.",
+            ),
+            ArgSpec(
+                name="words",
+                type="list",
+                required=False,
+                description=(
+                    "Per-word timestamps when forced alignment is enabled: list of "
+                    "{word, start, end} with absolute Unix epoch seconds (ms precision)."
                 ),
-                ArgSpec(
-                    name="words",
-                    type="list",
-                    required=False,
-                    description=(
-                        "Per-word timestamps when forced alignment is enabled: list of "
-                        "{word, start, end} with absolute Unix epoch seconds (ms precision)."
-                    ),
-                ),
-            ],
-        ),
+            ),
+        ],
+    ),
+)
 ```
 
 - [ ] **Step 4: Run the interface test**

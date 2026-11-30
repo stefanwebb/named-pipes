@@ -22,7 +22,6 @@ import sys
 import time
 
 import sounddevice as sd
-
 from moonshine_voice import (
     MicTranscriber,
     TranscriptEventListener,

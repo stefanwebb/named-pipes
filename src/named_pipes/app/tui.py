@@ -11,24 +11,12 @@ import subprocess
 import sys
 import threading
 import types
+from typing import ClassVar
 
 from rich.segment import Segment
-from named_pipes.chat.server import Backend, ChatConfig
-from named_pipes.tts.server import TTSConfig
-from named_pipes.stt.server import STTConfig
-from named_pipes.stt.pipeline.registry import names as stt_component_names
-from named_pipes.registry import (
-    Backend as RegBackend,
-    ServerType,
-    default_for_backend,
-    models_for_backend,
-)
-from named_pipes.system import get_system_info, _tool_name_from_path
-from named_pipes.tools.client import ToolClient
-from named_pipes.utils import _is_fifo_connected, scan_pipes
-from named_pipes.app.widgets import AutoTextArea
 from textual.app import App, ComposeResult, on
 from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.strip import Strip
 from textual.widget import Widget
@@ -48,7 +36,23 @@ from textual.widgets import (
     TabPane,
     TextArea,
 )
-from textual.containers import Horizontal, Vertical, VerticalScroll
+
+from named_pipes.app.widgets import AutoTextArea
+from named_pipes.chat.server import Backend, ChatConfig
+from named_pipes.registry import (
+    Backend as RegBackend,
+)
+from named_pipes.registry import (
+    ServerType,
+    default_for_backend,
+    models_for_backend,
+)
+from named_pipes.stt.pipeline.registry import names as stt_component_names
+from named_pipes.stt.server import STTConfig
+from named_pipes.system import _tool_name_from_path, get_system_info
+from named_pipes.tools.client import ToolClient
+from named_pipes.tts.server import TTSConfig
+from named_pipes.utils import _is_fifo_connected, scan_pipes
 
 TOOL_POLL_INTERVAL = 1.0
 
@@ -64,7 +68,7 @@ _MESSENGER_COMMANDS = [
 
 
 class _Input(Input):
-    BINDINGS = [
+    BINDINGS: ClassVar[list[Binding]] = [
         Binding("escape", "dismiss_input", "Dismiss textbox", key_display="esc")
     ]
 
@@ -203,7 +207,10 @@ class _VerticalSeparator(Widget):
 
 
 class LaunchModal(ModalScreen):
-    BINDINGS = [Binding("escape", "dismiss", "Close"), Binding("l", "dismiss", "Close")]
+    BINDINGS: ClassVar[list[Binding]] = [
+        Binding("escape", "dismiss", "Close"),
+        Binding("l", "dismiss", "Close"),
+    ]
 
     CSS = """
     LaunchModal {
@@ -265,13 +272,13 @@ class LaunchModal(ModalScreen):
             "verbose": verbose,
         }
         log_path = f"/tmp/tool-{name}.log"
-        log = open(log_path, "w")
-        subprocess.Popen(
-            [sys.executable, "-m", "named_pipes.chat.launch", json.dumps(config)],
-            start_new_session=True,
-            stdout=log,
-            stderr=log,
-        )
+        with open(log_path, "w") as log:
+            subprocess.Popen(
+                [sys.executable, "-m", "named_pipes.chat.launch", json.dumps(config)],
+                start_new_session=True,
+                stdout=log,
+                stderr=log,
+            )
         self.app.notify(f"Launched chat server '{name}' — log: {log_path}")
         self.dismiss()
 
@@ -300,13 +307,13 @@ class LaunchModal(ModalScreen):
             "verbose": self.query_one("#tts-verbose", Switch).value,
         }
         log_path = f"/tmp/tool-{name}.log"
-        log = open(log_path, "w")
-        subprocess.Popen(
-            [sys.executable, "-m", "named_pipes.tts.launch", json.dumps(config)],
-            start_new_session=True,
-            stdout=log,
-            stderr=log,
-        )
+        with open(log_path, "w") as log:
+            subprocess.Popen(
+                [sys.executable, "-m", "named_pipes.tts.launch", json.dumps(config)],
+                start_new_session=True,
+                stdout=log,
+                stderr=log,
+            )
         self.app.notify(f"Launched TTS server '{name}' — log: {log_path}")
         self.dismiss()
 
@@ -350,177 +357,178 @@ class LaunchModal(ModalScreen):
             "verbose": self.query_one("#stt-verbose", Switch).value,
         }
         log_path = f"/tmp/tool-{name}.log"
-        log = open(log_path, "w")
-        subprocess.Popen(
-            [sys.executable, "-m", "named_pipes.stt.launch", json.dumps(config)],
-            start_new_session=True,
-            stdout=log,
-            stderr=log,
-        )
+        with open(log_path, "w") as log:
+            subprocess.Popen(
+                [sys.executable, "-m", "named_pipes.stt.launch", json.dumps(config)],
+                start_new_session=True,
+                stdout=log,
+                stderr=log,
+            )
         self.app.notify(f"Launched STT server '{name}' — log: {log_path}")
         self.dismiss()
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            with TabbedContent(initial="launcher-chat"):
-                with TabPane("Chat", id="launcher-chat"):
-                    with VerticalScroll():
-                        with Horizontal(classes="field-row"):
-                            yield Label("name:")
-                            yield _Input(
-                                value=ChatConfig.model_fields["name"].default,
-                                id="chat-name",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("model:")
-                            yield Select(
-                                _model_options(Backend.MLX_LM),
-                                value=_default_model(Backend.MLX_LM),
-                                allow_blank=False,
-                                id="chat-model",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("backend:")
-                            yield Select(
-                                [(b.value, b) for b in Backend],
-                                value=ChatConfig.model_fields["backend"].default,
-                                allow_blank=False,
-                                id="chat-backend",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("description:")
-                            yield _Input(
-                                value=ChatConfig.model_fields["description"].default,
-                                id="chat-description",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("backend_kwargs:")
-                            yield AutoTextArea(
-                                json.dumps(
-                                    ChatConfig.model_fields["backend_kwargs"].default,
-                                    indent=2,
-                                ),
-                                id="backend-kwargs",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("verbose:")
-                            yield Switch(
-                                value=ChatConfig.model_fields["verbose"].default,
-                                id="chat-verbose",
-                            )
-                        yield Button("Launch", id="chat-launch", variant="success")
-                with TabPane("Text-to-speech", id="launcher-tts"):
-                    with VerticalScroll():
-                        with Horizontal(classes="field-row"):
-                            yield Label("name:")
-                            yield _Input(
-                                value=TTSConfig.model_fields["name"].default,
-                                id="tts-name",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("description:")
-                            yield _Input(
-                                value=TTSConfig.model_fields["description"].default,
-                                id="tts-description",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("model_id:")
-                            yield _Input(
-                                value=TTSConfig.model_fields["model_id"].default,
-                                id="tts-model-id",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("voice:")
-                            yield _Input(
-                                value=TTSConfig.model_fields["voice"].default,
-                                id="tts-voice",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("sample_rate:")
-                            yield _Input(
-                                value=str(
-                                    TTSConfig.model_fields["sample_rate"].default
-                                ),
-                                id="tts-sample-rate",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("blocksize:")
-                            yield _Input(
-                                value=str(TTSConfig.model_fields["blocksize"].default),
-                                id="tts-blocksize",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("verbose:")
-                            yield Switch(
-                                value=TTSConfig.model_fields["verbose"].default,
-                                id="tts-verbose",
-                            )
-                        yield Button("Launch", id="tts-launch", variant="success")
-                with TabPane("Speech-to-text", id="launcher-stt"):
-                    with VerticalScroll():
-                        with Horizontal(classes="field-row"):
-                            yield Label("name:")
-                            yield _Input(
-                                value=STTConfig.model_fields["name"].default,
-                                id="stt-name",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("description:")
-                            yield _Input(
-                                value=STTConfig.model_fields["description"].default,
-                                id="stt-description",
-                            )
-                        for kind, wid, optional in (
-                            ("asr", "stt-asr", False),
-                            ("vad", "stt-vad", False),
-                            ("turn", "stt-turn", False),
-                            ("denoiser", "stt-denoiser", True),
-                            ("isolator", "stt-isolator", True),
-                        ):
-                            with Horizontal(classes="field-row"):
-                                yield Label(f"{kind}:")
-                                options = [(n, n) for n in stt_component_names(kind)]
-                                if optional:
-                                    options = [("none", "none")] + options
-                                default = STTConfig.model_fields[kind].default
-                                yield Select(
-                                    options,
-                                    value=default if default else "none",
-                                    allow_blank=False,
-                                    id=wid,
-                                )
-                        with Horizontal(classes="field-row"):
-                            yield Label("asr_model:")
-                            yield _Input(value="", placeholder="(component default)", id="stt-asr-model")
-                        with Horizontal(classes="field-row"):
-                            yield Label("vad_onset_ms:")
-                            yield _Input(
-                                value=str(STTConfig.model_fields["vad_onset_ms"].default),
-                                id="stt-vad-onset",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("max_silence_ms:")
-                            yield _Input(value="", placeholder="(auto)", id="stt-max-silence")
-                        with Horizontal(classes="field-row"):
-                            yield Label("device:")
-                            yield _Input(value="", id="stt-device")
-                        with Horizontal(classes="field-row"):
-                            yield Label("align:")
-                            yield Switch(
-                                value=True,
-                                id="stt-align",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("verbose:")
-                            yield Switch(
-                                value=STTConfig.model_fields["verbose"].default,
-                                id="stt-verbose",
-                            )
-                        yield Button("Launch", id="stt-launch", variant="success")
+        with Vertical(), TabbedContent(initial="launcher-chat"):
+            with TabPane("Chat", id="launcher-chat"), VerticalScroll():
+                with Horizontal(classes="field-row"):
+                    yield Label("name:")
+                    yield _Input(
+                        value=ChatConfig.model_fields["name"].default,
+                        id="chat-name",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("model:")
+                    yield Select(
+                        _model_options(Backend.MLX_LM),
+                        value=_default_model(Backend.MLX_LM),
+                        allow_blank=False,
+                        id="chat-model",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("backend:")
+                    yield Select(
+                        [(b.value, b) for b in Backend],
+                        value=ChatConfig.model_fields["backend"].default,
+                        allow_blank=False,
+                        id="chat-backend",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("description:")
+                    yield _Input(
+                        value=ChatConfig.model_fields["description"].default,
+                        id="chat-description",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("backend_kwargs:")
+                    yield AutoTextArea(
+                        json.dumps(
+                            ChatConfig.model_fields["backend_kwargs"].default,
+                            indent=2,
+                        ),
+                        id="backend-kwargs",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("verbose:")
+                    yield Switch(
+                        value=ChatConfig.model_fields["verbose"].default,
+                        id="chat-verbose",
+                    )
+                yield Button("Launch", id="chat-launch", variant="success")
+            with TabPane("Text-to-speech", id="launcher-tts"), VerticalScroll():
+                with Horizontal(classes="field-row"):
+                    yield Label("name:")
+                    yield _Input(
+                        value=TTSConfig.model_fields["name"].default,
+                        id="tts-name",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("description:")
+                    yield _Input(
+                        value=TTSConfig.model_fields["description"].default,
+                        id="tts-description",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("model_id:")
+                    yield _Input(
+                        value=TTSConfig.model_fields["model_id"].default,
+                        id="tts-model-id",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("voice:")
+                    yield _Input(
+                        value=TTSConfig.model_fields["voice"].default,
+                        id="tts-voice",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("sample_rate:")
+                    yield _Input(
+                        value=str(TTSConfig.model_fields["sample_rate"].default),
+                        id="tts-sample-rate",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("blocksize:")
+                    yield _Input(
+                        value=str(TTSConfig.model_fields["blocksize"].default),
+                        id="tts-blocksize",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("verbose:")
+                    yield Switch(
+                        value=TTSConfig.model_fields["verbose"].default,
+                        id="tts-verbose",
+                    )
+                yield Button("Launch", id="tts-launch", variant="success")
+            with TabPane("Speech-to-text", id="launcher-stt"), VerticalScroll():
+                with Horizontal(classes="field-row"):
+                    yield Label("name:")
+                    yield _Input(
+                        value=STTConfig.model_fields["name"].default,
+                        id="stt-name",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("description:")
+                    yield _Input(
+                        value=STTConfig.model_fields["description"].default,
+                        id="stt-description",
+                    )
+                for kind, wid, optional in (
+                    ("asr", "stt-asr", False),
+                    ("vad", "stt-vad", False),
+                    ("turn", "stt-turn", False),
+                    ("denoiser", "stt-denoiser", True),
+                    ("isolator", "stt-isolator", True),
+                ):
+                    with Horizontal(classes="field-row"):
+                        yield Label(f"{kind}:")
+                        options = [(n, n) for n in stt_component_names(kind)]
+                        if optional:
+                            options = [("none", "none")] + options
+                        default = STTConfig.model_fields[kind].default
+                        yield Select(
+                            options,
+                            value=default if default else "none",
+                            allow_blank=False,
+                            id=wid,
+                        )
+                with Horizontal(classes="field-row"):
+                    yield Label("asr_model:")
+                    yield _Input(
+                        value="",
+                        placeholder="(component default)",
+                        id="stt-asr-model",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("vad_onset_ms:")
+                    yield _Input(
+                        value=str(STTConfig.model_fields["vad_onset_ms"].default),
+                        id="stt-vad-onset",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("max_silence_ms:")
+                    yield _Input(value="", placeholder="(auto)", id="stt-max-silence")
+                with Horizontal(classes="field-row"):
+                    yield Label("device:")
+                    yield _Input(value="", id="stt-device")
+                with Horizontal(classes="field-row"):
+                    yield Label("align:")
+                    yield Switch(
+                        value=True,
+                        id="stt-align",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("verbose:")
+                    yield Switch(
+                        value=STTConfig.model_fields["verbose"].default,
+                        id="stt-verbose",
+                    )
+                yield Button("Launch", id="stt-launch", variant="success")
 
 
 class InfoModal(ModalScreen):
-    BINDINGS = [Binding("escape", "dismiss", "Close"), Binding("i", "dismiss", "Close")]
+    BINDINGS: ClassVar[list[Binding]] = [
+        Binding("escape", "dismiss", "Close"),
+        Binding("i", "dismiss", "Close"),
+    ]
 
     CSS = """
     InfoModal {
@@ -683,7 +691,7 @@ class TuiApp(App):
     }
     """
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list[Binding]] = [
         Binding("q", "quit", "Quit"),
         Binding("l", "show_launcher", "Launch"),
         Binding("i", "show_info", "Info"),

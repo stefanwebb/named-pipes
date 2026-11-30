@@ -11,14 +11,13 @@ Unit tests for chat_named_pipe.ChatNamedPipe (backends stubbed, no real FIFOs).
 import sys
 from unittest.mock import MagicMock, patch
 
-from named_pipes import text_named_pipe
+from named_pipes.pipes import text as text_named_pipe
 
 # Stub vllm before importing ChatNamedPipe
 mock_vllm = MagicMock()
 sys.modules.setdefault("vllm", mock_vllm)
 
-from named_pipes.chat import Backend, ChatConfig, ChatServer  # noqa: E402
-
+from named_pipes.chat import Backend, ChatConfig, ChatServer
 
 # ---------------------------------------------------------------------------
 # Helper
@@ -49,7 +48,7 @@ def make_chat_pipe(
         patch.object(text_named_pipe.os, "open", return_value=3),
         patch.object(text_named_pipe.os, "fdopen", return_value=MagicMock()),
         patch(
-            "named_pipes.tool_server.scan_pipes",
+            "named_pipes.tools.server.scan_pipes",
             return_value={"connected": [], "orphaned": []},
         ),
     ):

@@ -60,28 +60,36 @@ class ToolClient : IDisposable
         _downstreamPath = $"{pipeName}-{_pid}";
 
         // Create the per-client downstream FIFO for server → client messages.
-        unlink(_downstreamPath);  // remove stale pipe if present
-        if (mkfifo(_downstreamPath, 0x1B6) != 0)  // 0o666 = rw-rw-rw-
+        unlink(_downstreamPath); // remove stale pipe if present
+        if (mkfifo(_downstreamPath, 0x1B6) != 0) // 0o666 = rw-rw-rw-
             throw new IOException($"mkfifo failed for {_downstreamPath}");
 
         // Open downstream FIFO O_RDWR (FileAccess.ReadWrite) so the open does
         // not block waiting for a writer — the server opens its write end later
         // when it processes our subscribe command.
-        _reader = new StreamReader(new FileStream(
-            _downstreamPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite));
+        _reader = new StreamReader(
+            new FileStream(
+                _downstreamPath,
+                FileMode.Open,
+                FileAccess.ReadWrite,
+                FileShare.ReadWrite
+            )
+        );
 
         // Open upstream FIFO O_RDWR — the server already has it open O_RDWR,
         // so this does not block either.
-        _writer = new StreamWriter(new FileStream(
-            pipeName, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
-        { AutoFlush = true };
+        _writer = new StreamWriter(
+            new FileStream(pipeName, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)
+        )
+        {
+            AutoFlush = true,
+        };
     }
 
     // --- event handler registration ---
 
     /// <summary>Register a handler called whenever the server sends the named event.</summary>
-    public void On(string eventName, Action<JsonObject> handler) =>
-        _handlers[eventName] = handler;
+    public void On(string eventName, Action<JsonObject> handler) => _handlers[eventName] = handler;
 
     // --- sending ---
 
@@ -131,10 +139,12 @@ class ToolClient : IDisposable
             while (true)
             {
                 var line = _reader.ReadLine();
-                if (line is null) break;
+                if (line is null)
+                    break;
 
                 var obj = JsonNode.Parse(line)?.AsObject();
-                if (obj is null) continue;
+                if (obj is null)
+                    continue;
                 var eventName = obj["event"]?.GetValue<string>() ?? "";
 
                 if (eventName == "subscribed")
@@ -161,12 +171,25 @@ class ToolClient : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
+        if (_disposed)
+            return;
         _disposed = true;
-        try { _reader.Close(); } catch { }     // unblocks ReadLine() in listener thread
+        try
+        {
+            _reader.Close();
+        }
+        catch { } // unblocks ReadLine() in listener thread
         _listenerThread?.Join(TimeSpan.FromSeconds(2));
-        try { _writer.Dispose(); } catch { }
-        try { _reader.Dispose(); } catch { }
-        unlink(_downstreamPath);               // delete the downstream FIFO we created
+        try
+        {
+            _writer.Dispose();
+        }
+        catch { }
+        try
+        {
+            _reader.Dispose();
+        }
+        catch { }
+        unlink(_downstreamPath); // delete the downstream FIFO we created
     }
 }

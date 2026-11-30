@@ -57,10 +57,12 @@ def test_mode_resolution(monkeypatch):
 
 def test_worker_script_is_standalone():
     """The worker must import without named_pipes (it runs under another venv)."""
-    src = open(K._WORKER).read()
+    with open(K._WORKER) as f:
+        src = f.read()
     assert "import named_pipes" not in src and "from named_pipes" not in src
     out = subprocess.run(
         [sys.executable, "-I", K._WORKER, "--help"],
+        check=False,
         capture_output=True,
         text=True,
         timeout=60,

@@ -58,7 +58,7 @@ stt = [
 ]
 kokoro = ["misaki[en]"]
 ardy = ["numpy"]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "numpy"]
 
 [project.scripts]
 cpipe = "named_pipes.app.cli:main"
@@ -68,3 +68,12 @@ where = ["src"]
 
 [tool.ruff.lint]
 unfixable = ["F401"]
+ignore = [
+    # Broad `except Exception` is deliberate here: listener/audio threads must
+    # survive any callback error, cleanup paths are best-effort, and load errors
+    # are stored and surfaced later as `error` events.
+    "BLE001",
+    "S110",
+    # `int(round(x))` is kept so NumPy scalars always become Python ints.
+    "RUF046",
+]

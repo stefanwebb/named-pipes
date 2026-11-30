@@ -65,7 +65,7 @@ with ArdyClient() as client:
         text_pad_mask=session.text_pad_mask,
         masks=masks,
         first_heading_angle=session.first_heading_angle,
-        cfg_weight=(2.0, 2.0),          # (text, constraint)
+        cfg_weight=(2.0, 2.0),  # (text, constraint)
     )
 
     session.append_tokens(x, info.num_frames_per_token)

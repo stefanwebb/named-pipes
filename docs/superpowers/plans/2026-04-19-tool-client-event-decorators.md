@@ -75,9 +75,11 @@
 
           The registered function must accept ``(msg: dict)``.
           """
+
           def decorator(fn):
               self._handlers[event] = fn
               return fn
+
           return decorator
 
       # --- sending helpers ---

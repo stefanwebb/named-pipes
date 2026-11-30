@@ -17,7 +17,6 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import sounddevice as sd
 import torch
-
 from mlx_audio.stt import load
 
 # ---------------------------------------------------------------------------

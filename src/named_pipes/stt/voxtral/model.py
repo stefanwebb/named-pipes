@@ -8,7 +8,7 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 import math
 
 import mlx.core as mx
-import mlx.nn as nn
+from mlx import nn
 
 from .cache import RotatingKVCache
 from .encoder import CausalWhisperEncoder

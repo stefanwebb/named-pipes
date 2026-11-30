@@ -12,10 +12,10 @@ with, and the backend(s) each is compatible with.
 # TODO: Make the registry load from a toml or json file
 # TODO: Make chat.server.Backend enum derive from registry
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 
-from named_pipes.interfaces import BASE, CHAT, TTS, STT, Interface
+from named_pipes.interfaces import BASE, CHAT, STT, TTS, Interface
 
 
 class ServerType(str, Enum):

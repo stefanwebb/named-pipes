@@ -573,9 +573,12 @@ class VoicePipeline:
                 self._text = before + u.delta
                 self._emit_token(u.delta)
                 self.listener.on_text(self._text, False)
-            if self.turn is not None and self.turn.on_asr_update(u, self._text):
-                if self._end_request is None:
-                    self._end_request = ("asr_eou", 1.0)
+            if (
+                self.turn is not None
+                and self.turn.on_asr_update(u, self._text)
+                and self._end_request is None
+            ):
+                self._end_request = ("asr_eou", 1.0)
 
     def _emit_token(self, delta: str) -> None:
         if not delta:

@@ -48,7 +48,7 @@ Metadata for one command argument or event field.
 @dataclass
 class ArgSpec:
     name: str
-    type: str           # e.g. "str", "int", "float", "bool"
+    type: str  # e.g. "str", "int", "float", "bool"
     required: bool = True
     default: Any = None
     description: str = ""

@@ -5,10 +5,10 @@ Requirements:
     pip install vllm vllm-omni mistral-common soundfile torch
 """
 
-import torch
-import soundfile as sf
 from pathlib import Path
 
+import soundfile as sf
+import torch
 from mistral_common.protocol.speech.request import SpeechRequest
 from mistral_common.tokens.tokenizers.mistral import MistralTokenizer
 from vllm import SamplingParams

@@ -39,10 +39,10 @@ Pydantic model holding server configuration.
 
 ```python
 class TTSState(Enum):
-    LOADING      = "loading"
-    IDLE         = "idle"
+    LOADING = "loading"
+    IDLE = "idle"
     SYNTHESIZING = "synthesizing"
-    ERROR        = "error"
+    ERROR = "error"
 ```
 
 ## Audio Pipeline

@@ -149,8 +149,9 @@ class STTServer(ToolServer):
     """
 
     def __init__(
-        self, config: STTConfig = STTConfig(), aligner=None, *, components=None
+        self, config: STTConfig | None = None, aligner=None, *, components=None
     ):
+        config = config if config is not None else STTConfig()
         super().__init__(config.name, description=config.description)
         self._config = config
         self._device = config.device
@@ -410,13 +411,14 @@ class STTServer(ToolServer):
         self.set_state(STTState.LISTENING)
 
     def _on_token(self, text: str) -> None:
-        if self._coalescer is not None and detect_word_boundary(
-            self._current_text, text
+        if (
+            self._coalescer is not None
+            and detect_word_boundary(self._current_text, text)
+            and self._current_text.strip()
         ):
-            if self._current_text.strip():
-                self._coalescer.submit(
-                    self._utt_audio.copy(), self._current_text, self._utt_abs_start
-                )
+            self._coalescer.submit(
+                self._utt_audio.copy(), self._current_text, self._utt_abs_start
+            )
         self._current_text += text
         with self._broadcast_lock:
             self.send_event("token", text=text)

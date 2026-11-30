@@ -10,6 +10,7 @@ skin_standard.npz Ardy's viz skin: bind mesh, LBS weights, bind joint transforms
 Bone heads are placed at the bind-pose joint positions (T-pose, feet on the
 ground, pelvis at y=0.97 m) so the mesh binds with no re-posing.
 """
+
 import json
 import sys
 
@@ -17,9 +18,10 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-argv = sys.argv[sys.argv.index("--") + 1:]
+argv = sys.argv[sys.argv.index("--") + 1 :]
 json_path, npz_path, dst = argv
-data = json.load(open(json_path))
+with open(json_path) as f:
+    data = json.load(f)
 skin = np.load(npz_path)
 
 joints = data["joints"]
@@ -33,10 +35,12 @@ for j in joints:
 
 bind_pos = skin["bind_rig_transform"][:, :3, 3]  # [27, 3] metres, Y-up
 
+
 # Ardy is Y-up / +Z forward; Blender is Z-up / -Y forward.  (x, y, z)_ardy -> (x, -z, y)_blender
 def to_blender(p):
     x, y, z = (float(v) for v in p)
     return Vector((x, -z, y))
+
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -51,7 +55,12 @@ bpy.context.view_layer.objects.active = arm_obj
 bpy.ops.object.mode_set(mode="EDIT")
 
 LEAF_LEN = 0.05
-PREFERRED_TAIL = {"Hips": "Spine", "Spine3": "Neck", "RightHand": "RightHandEnd", "LeftHand": "LeftHandEnd"}
+PREFERRED_TAIL = {
+    "Hips": "Spine",
+    "Spine3": "Neck",
+    "RightHand": "RightHandEnd",
+    "LeftHand": "LeftHandEnd",
+}
 pos = {n: to_blender(bind_pos[i]) for i, n in enumerate(names)}
 
 ebones = {}
@@ -63,7 +72,9 @@ for j in joints:
         tail = pos[PREFERRED_TAIL.get(name, kids[0])]
     else:
         d = head - pos[j["parent"]]
-        tail = head + (d.normalized() * LEAF_LEN if d.length > 1e-6 else Vector((0, 0, LEAF_LEN)))
+        tail = head + (
+            d.normalized() * LEAF_LEN if d.length > 1e-6 else Vector((0, 0, LEAF_LEN))
+        )
     if (tail - head).length < 1e-4:
         tail = head + Vector((0, 0, LEAF_LEN))
     eb = arm_data.edit_bones.new(name)
@@ -116,6 +127,8 @@ bpy.ops.export_scene.fbx(
     armature_nodetype="NULL",
     use_armature_deform_only=False,
     mesh_smooth_type="FACE",
-    use_mesh_modifiers=False,   # keep the mesh in bind pose, skinning stays live in Unity
+    use_mesh_modifiers=False,  # keep the mesh in bind pose, skinning stays live in Unity
 )
-print(f"wrote {dst}: {len(arm_data.bones)} bones, {len(verts)} verts, {len(faces)} faces")
+print(
+    f"wrote {dst}: {len(arm_data.bones)} bones, {len(verts)} verts, {len(faces)} faces"
+)

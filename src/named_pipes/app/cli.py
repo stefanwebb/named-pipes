@@ -196,21 +196,24 @@ def _print_stt_components() -> None:
 
 
 def _serve(
-    kind: str, verbose: bool = False, align: bool = False, stt_overrides: dict | None = None
+    kind: str,
+    verbose: bool = False,
+    align: bool = False,
+    stt_overrides: dict | None = None,
 ) -> None:
     """Launch a server with default config and block until interrupted."""
     if kind == "chat":
-        from named_pipes.chat import ChatServer, ChatConfig
+        from named_pipes.chat import ChatConfig, ChatServer
 
         cls = lambda: ChatServer(ChatConfig(verbose=verbose))
         pipe_path = "/tmp/tool-chat"
     elif kind == "tts":
-        from named_pipes.tts import TTSServer, TTSConfig
+        from named_pipes.tts import TTSConfig, TTSServer
 
         cls = lambda: TTSServer(TTSConfig(verbose=verbose))
         pipe_path = "/tmp/tool-tts"
     elif kind == "stt":
-        from named_pipes.stt import STTServer, STTConfig
+        from named_pipes.stt import STTConfig, STTServer
 
         cls = lambda: STTServer(
             STTConfig(verbose=verbose, align=align, **(stt_overrides or {}))
@@ -398,7 +401,9 @@ Examples:
                 overrides[key] = value
         if args.stt_json:
             overrides.update(json.loads(args.stt_json))
-        _serve(args.serve, verbose=args.verbose, align=args.align, stt_overrides=overrides)
+        _serve(
+            args.serve, verbose=args.verbose, align=args.align, stt_overrides=overrides
+        )
         return
 
     if args.list is not None:
@@ -449,8 +454,8 @@ Examples:
         try:
             extra = json.loads(args.json)
             if not isinstance(extra, dict):
-                raise ValueError("--json value must be a JSON object (dict)")
-        except (json.JSONDecodeError, ValueError) as exc:
+                raise TypeError("--json value must be a JSON object (dict)")
+        except (json.JSONDecodeError, TypeError) as exc:
             print(f"cpipe: invalid --json value: {exc}", file=sys.stderr)
             sys.exit(1)
 

@@ -52,7 +52,7 @@ def _cached(repo: str, filename: str) -> str:
     hub = pytest.importorskip("huggingface_hub")
     try:
         return hub.hf_hub_download(repo, filename, local_files_only=True)
-    except Exception:  # noqa: BLE001 - any cache miss means skip
+    except Exception:
         pytest.skip(f"{repo}/{filename} not in the Hugging Face cache")
 
 

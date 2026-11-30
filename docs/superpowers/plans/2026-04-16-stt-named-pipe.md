@@ -188,52 +188,44 @@ def stream_transcribe(
 **Change 3c** — replace the two `print(text, end="", flush=True)` emission sites. Find (inside `decode_steps`):
 
 ```python
-            text = sp.decode(
-                [token_id], special_token_policy=SpecialTokenPolicy.IGNORE
-            )
-            print(text, end="", flush=True)
+text = sp.decode([token_id], special_token_policy=SpecialTokenPolicy.IGNORE)
+print(text, end="", flush=True)
 ```
 
 Replace with:
 
 ```python
-            text = sp.decode(
-                [token_id], special_token_policy=SpecialTokenPolicy.IGNORE
-            )
-            if on_token is not None:
-                on_token(text)
-            else:
-                print(text, end="", flush=True)
+text = sp.decode([token_id], special_token_policy=SpecialTokenPolicy.IGNORE)
+if on_token is not None:
+    on_token(text)
+else:
+    print(text, end="", flush=True)
 ```
 
 Find (inside `flush_and_reset`, after the final `decode_steps` block):
 
 ```python
-            if y is not None:
-                token_id = y.item()
-                if token_id != eos_token_id:
-                    text = sp.decode(
-                        [token_id], special_token_policy=SpecialTokenPolicy.IGNORE
-                    )
-                    print(text, end="", flush=True)
-            print(flush=True)
+if y is not None:
+    token_id = y.item()
+    if token_id != eos_token_id:
+        text = sp.decode([token_id], special_token_policy=SpecialTokenPolicy.IGNORE)
+        print(text, end="", flush=True)
+print(flush=True)
 ```
 
 Replace with:
 
 ```python
-            if y is not None:
-                token_id = y.item()
-                if token_id != eos_token_id:
-                    text = sp.decode(
-                        [token_id], special_token_policy=SpecialTokenPolicy.IGNORE
-                    )
-                    if on_token is not None:
-                        on_token(text)
-                    else:
-                        print(text, end="", flush=True)
-            if on_token is None:
-                print(flush=True)
+if y is not None:
+    token_id = y.item()
+    if token_id != eos_token_id:
+        text = sp.decode([token_id], special_token_policy=SpecialTokenPolicy.IGNORE)
+        if on_token is not None:
+            on_token(text)
+        else:
+            print(text, end="", flush=True)
+if on_token is None:
+    print(flush=True)
 ```
 
 The trailing `print(flush=True)` (which writes a newline after each utterance) is CLI-only — it is skipped when `on_token` is in use so that subscribers do not receive a spurious newline token.
@@ -435,7 +427,9 @@ def stub(monkeypatch):
     return stub
 
 
-def _collect_messages(pid: int, path: str, count: int, timeout: float = 2.0) -> list[dict]:
+def _collect_messages(
+    pid: int, path: str, count: int, timeout: float = 2.0
+) -> list[dict]:
     """Subscribe a client-side reader and collect `count` JSON messages."""
     client = TextNamedPipe(path, Role.CLIENT)
     # Subscribe (use raw send_message — we do not need ToolNamedPipe client APIs here).

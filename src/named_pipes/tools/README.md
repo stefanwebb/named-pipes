@@ -37,6 +37,7 @@ Listens on `/tmp/tool-{name}`, dispatches incoming commands to handlers, and bro
 ```python
 server = ToolServer("myservice")
 
+
 @server.handler("greet")
 def handle_greet(pid, cmd, name="world"):
     server.send_event({"event": "greeting", "message": f"Hello, {name}!"}, pid=pid)
@@ -83,7 +84,7 @@ with ToolClient("myservice") as client:
 
 ```python
 class ToolState(Enum):
-    RUNNING  = "running"
+    RUNNING = "running"
     STOPPING = "stopping"
 ```
 
@@ -93,9 +94,11 @@ class ToolState(Enum):
 # Server process
 server = ToolServer("demo")
 
+
 @server.handler("echo")
 def echo(pid, cmd, message=""):
     server.send_event({"event": "echo", "message": message}, pid=pid)
+
 
 server.start()  # blocks until stop() is called
 

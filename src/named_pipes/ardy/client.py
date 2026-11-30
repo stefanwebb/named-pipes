@@ -21,8 +21,9 @@ characters in flight against one loaded model.
 import base64
 import itertools
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any
 
 import numpy as np
 
@@ -253,7 +254,9 @@ class ArdyClient(ToolClient):
 
     # --- session ownership -------------------------------------------------
 
-    def new_session(self, session_id: str = "default", batch_size: int = 1) -> ArdySession:
+    def new_session(
+        self, session_id: str = "default", batch_size: int = 1
+    ) -> ArdySession:
         """Create (or replace) a session. State lives here, not on the server."""
         session = ArdySession(session_id=session_id, batch_size=batch_size)
         self.sessions[session_id] = session
@@ -297,7 +300,9 @@ class ArdyClient(ToolClient):
         if not slot.done.wait(self.timeout if timeout is None else timeout):
             with self._pending_lock:
                 self._pending.pop(req_id, None)
-            raise ArdyTimeout(f"no response to {cmd!r} (req_id={req_id}) within {timeout or self.timeout}s")
+            raise ArdyTimeout(
+                f"no response to {cmd!r} (req_id={req_id}) within {timeout or self.timeout}s"
+            )
 
         msg = slot.msg or {}
         if msg.get("event") == "error":
@@ -321,12 +326,16 @@ class ArdyClient(ToolClient):
         msg = self._request("tokenize", timeout=timeout, motion=encode_tensor(motion))
         return _decode_required(msg, "tokens", "tokenize")
 
-    def detokenize(self, tokens: np.ndarray, timeout: float | None = None) -> np.ndarray:
+    def detokenize(
+        self, tokens: np.ndarray, timeout: float | None = None
+    ) -> np.ndarray:
         """Hybrid tokens -> explicit motion frames ``[B, T, D]``."""
         msg = self._request("detokenize", timeout=timeout, tokens=encode_tensor(tokens))
         return _decode_required(msg, "motion", "detokenize")
 
-    def requantize(self, latent: np.ndarray, timeout: float | None = None) -> np.ndarray:
+    def requantize(
+        self, latent: np.ndarray, timeout: float | None = None
+    ) -> np.ndarray:
         """Re-quantize latent body channels after the client recenters history.
 
         Only meaningful when ``model_info().encode_with_quantization`` is true;

@@ -6,6 +6,6 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 """
 
 from named_pipes.pipes.data import DataNamedPipe
-from named_pipes.pipes.text import TextNamedPipe, Role
+from named_pipes.pipes.text import Role, TextNamedPipe
 
-__all__ = ["DataNamedPipe", "TextNamedPipe", "Role"]
+__all__ = ["DataNamedPipe", "Role", "TextNamedPipe"]

@@ -22,7 +22,6 @@ import time
 
 import numpy as np
 import sounddevice as sd
-
 from mlx_audio.tts.utils import load_model
 
 # ---------------------------------------------------------------------------

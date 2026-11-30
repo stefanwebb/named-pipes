@@ -46,7 +46,14 @@ from named_pipes.tools.server import ToolServer, ToolState
 
 DEFAULT_MODEL = "nvidia/ARDY-Core-RP-20FPS-Horizon40"
 
-__all__ = ["DEFAULT_MODEL", "ArdyConfig", "ArdyServer", "ArdyState", "load_model", "select_device"]
+__all__ = [
+    "DEFAULT_MODEL",
+    "ArdyConfig",
+    "ArdyServer",
+    "ArdyState",
+    "load_model",
+    "select_device",
+]
 
 
 class ArdyState(Enum):
@@ -231,12 +238,18 @@ class ArdyServer(ToolServer):
         self._eval_lock = threading.RLock()
 
         self.set_state(ArdyState.LOADING)
-        print(f"[ardy] loading '{config.model}' on {self.device} (no text encoder)...", flush=True)
+        print(
+            f"[ardy] loading '{config.model}' on {self.device} (no text encoder)...",
+            flush=True,
+        )
         # load_model never attaches a text encoder: denoise() is handed
         # text_feat by the caller, so this process never loads the 16 GB LLM.
         self.model, self.model_cfg = load_model(config.model, device=self.device)
         self._info = self._build_info()
-        print(f"[ardy] ready: {self._info['model_name']} @ {self._info['fps']} fps", flush=True)
+        print(
+            f"[ardy] ready: {self._info['model_name']} @ {self._info['fps']} fps",
+            flush=True,
+        )
 
         self._register_ardy_handlers()
         self.set_state(ArdyState.IDLE)
@@ -289,7 +302,7 @@ class ArdyServer(ToolServer):
                             fields = fn(msg)
                         finally:
                             self.set_state(ArdyState.IDLE)
-                except Exception as exc:  # noqa: BLE001 - reported to the client
+                except Exception as exc:
                     traceback.print_exc()
                     self.send_event(
                         "error",
@@ -351,7 +364,9 @@ class ArdyServer(ToolServer):
         @self._command("requantize", "requantized")
         def _requantize(msg):
             if not self._info["encode_with_quantization"]:
-                raise ValueError("this autoencoder does not quantize; requantize is not available")
+                raise ValueError(
+                    "this autoencoder does not quantize; requantize is not available"
+                )
             latent = _to_torch(msg.get("latent"), device)
             if latent is None:
                 raise ValueError("requantize needs a 'latent' tensor")
@@ -379,7 +394,9 @@ class ArdyServer(ToolServer):
             if missing:
                 raise ValueError(f"denoise 'masks' is missing: {', '.join(missing)}")
 
-            mask_tensors = {k: _to_torch(masks[k], device, dtype=torch.bool) for k in required}
+            mask_tensors = {
+                k: _to_torch(masks[k], device, dtype=torch.bool) for k in required
+            }
 
             base_steps = self._info["num_base_steps"]
             steps = int(msg.get("num_denoising_steps", base_steps))
@@ -394,7 +411,9 @@ class ArdyServer(ToolServer):
                     f"for this model (num_base_steps={base_steps})"
                 )
             if not 0 <= t_index < base_steps:
-                raise ValueError(f"t={t_index} is outside the schedule [0, {base_steps})")
+                raise ValueError(
+                    f"t={t_index} is outside the schedule [0, {base_steps})"
+                )
 
             cfg_weight = msg.get("cfg_weight", 2.0)
             if isinstance(cfg_weight, list):
@@ -404,7 +423,11 @@ class ArdyServer(ToolServer):
                 out = model.denoising_step(
                     x,
                     _as_lengths(masks.get("history_len", 0), batch, device),
-                    _as_lengths(masks.get("generation_len", model.gen_horizon_len), batch, device),
+                    _as_lengths(
+                        masks.get("generation_len", model.gen_horizon_len),
+                        batch,
+                        device,
+                    ),
                     _as_lengths(masks.get("future_len", 0), batch, device),
                     mask_tensors["history_mask"],
                     mask_tensors["generation_mask"],

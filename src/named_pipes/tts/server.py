@@ -34,9 +34,8 @@ from enum import Enum
 
 import numpy as np
 import sounddevice as sd
-from pydantic import BaseModel
-
 from mlx_audio.tts.utils import load_model
+from pydantic import BaseModel
 
 from named_pipes.tools.server import ToolServer, ToolState
 
@@ -87,7 +86,8 @@ class TTSServer(ToolServer):
     audio through sounddevice in real time.
     """
 
-    def __init__(self, config: TTSConfig = TTSConfig()):
+    def __init__(self, config: TTSConfig | None = None):
+        config = config if config is not None else TTSConfig()
         super().__init__(
             config.name,
             description=config.description,

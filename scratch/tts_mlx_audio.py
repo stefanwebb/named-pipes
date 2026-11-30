@@ -7,7 +7,6 @@ Requirements:
 
 import numpy as np
 import soundfile as sf
-
 from mlx_audio.tts.utils import load_model
 
 TEXT = "Hello, world! This is a test of the mlx-audio text-to-speech library."

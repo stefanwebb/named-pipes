@@ -20,7 +20,9 @@ def on(self, event: str):
     def decorator(fn):
         self._handlers[event] = fn
         return fn
+
     return decorator
+
 
 def msg_handler_fn(self, msg: dict, pid: int | None):
     if msg.get("event") == "subscribed":
