@@ -99,7 +99,7 @@ class KVServer(ToolServer):
     "commands": [
       {
         "name": "chat",
-        "description": "Stream an LLM response; emits chunk events followed by a done event.",
+        "description": "Stream an LLM response; emits token events, the last with done=true.",
         "args": [
           {"name": "messages", "description": "List of {\"role\": ..., \"content\": ...} message dicts.",
            "type": "list", "required": true, "default": "[{\"role\":\"user\", \"content\":\"Hello!\"}]"}
