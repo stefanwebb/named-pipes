@@ -1,0 +1,59 @@
+---
+title: "Why named pipes?"
+description: "When a persistent process behind a FIFO beats a CLI, local HTTP or MCP."
+icon: "lightbulb"
+---
+
+## What is a named pipe?
+
+A named pipe (FIFO) is a special file that acts as a one-way channel between two processes: one writes, the other reads. Unlike an anonymous pipe (`|` in a shell), a named pipe has a **path on disk**, so unrelated processes can open it by name without a parent–child relationship.
+
+```bash
+mkfifo /tmp/demo
+cat /tmp/demo &          # reader blocks, waiting
+echo "hi" > /tmp/demo    # → hi
+```
+
+The path is only a rendezvous point. The data itself flows through **kernel memory** — no disk I/O and no network stack.
+
+## The problem it solves
+
+Agents increasingly lean on capabilities that are expensive to *start* but cheap to *use*: an LLM whose weights take seconds to load, a speech recognizer holding a GPU stream, a vector index built at boot, a browser session that's already logged in.
+
+<CardGroup cols={2}>
+  <Card title="Statefulness" icon="memory">
+    The tool runs as a persistent process with in-memory state — unlike a CLI that reloads from disk on every invocation.
+  </Card>
+  <Card title="Low latency" icon="gauge-high">
+    Named pipes are the fastest IPC mechanism after shared memory. That matters for real-time work like voice agents, where every millisecond is audible.
+  </Card>
+</CardGroup>
+
+## Compared with the alternatives
+
+| | CLI per call | Local HTTP | MCP | **Named pipes** |
+|---|---|---|---|---|
+| Startup cost per call | Every call | Once | Once | **Once** |
+| Keeps state in memory | No | Yes | Yes | **Yes** |
+| Transport | `exec` + stdio | TCP loopback | JSON-RPC over stdio/HTTP | **Kernel FIFO** |
+| Framing / protocol layer | Ad hoc | HTTP | JSON-RPC + discovery | **One JSON object per line** |
+| Server → client push | No | SSE / WebSocket | Notifications | **Native (downstream pipe)** |
+| Works across machines | n/a | Yes | Yes | **No — same host only** |
+
+### Why not a CLI?
+
+A CLI spawns a new process every time. It pays startup cost, reloads whatever state it needs, and exits. That's fine for `ls`; it's prohibitive when the expensive part is loading model weights or launching a browser. A named-pipe server starts once and stays resident. The orchestrator writes a message and reads a reply — no process is spawned, nothing is reloaded.
+
+### Why not MCP?
+
+MCP assumes the model lives elsewhere and tools are discovered and managed by a framework. That brings JSON-RPC framing, a spawning and discovery protocol, and an intermediary between the model and the tool. For a self-hosted agent running entirely on one machine, all of that is overhead. With named pipes the orchestrator opens a file path, writes a line and reads the reply. The execution loop stays in the orchestrator's hands.
+
+### Why not local HTTP?
+
+HTTP works, but every request goes through the TCP loopback stack, header parsing and a web framework. Pushing events back to the client — tokens, audio chunks, VAD events — needs SSE or WebSockets on top. A downstream FIFO gives you server push for free.
+
+<Tip>
+**Good fits:** LLM inference, STT/TTS streaming, in-memory key-value stores, vector databases, browser automation, any GPU model you want to keep warm.
+
+**Poor fits:** anything that must cross a machine boundary, or Windows-native deployments (named pipes there are a different API).
+</Tip>

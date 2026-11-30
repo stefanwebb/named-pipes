@@ -1,0 +1,112 @@
+---
+title: "Interfaces"
+description: "Machine-readable schemas for the commands and events a server supports."
+icon: "file-code"
+---
+
+An `Interface` describes a disjoint set of commands and events. A server usually implements several: `ChatServer` implements `base` and `chat`. Clients discover them at runtime:
+
+```bash
+cpipe chat list_interfaces                         # ["base", "chat"]
+cpipe chat get_interface -j '{"name": "chat"}'
+```
+
+The [TUI](/cli/tui) and the [Claude Code skill](/guides/claude-code) use interfaces to learn a tool's API without hard-coding it.
+
+## Models
+
+All four are Pydantic models in `named_pipes.interfaces`.
+
+### `Interface`
+
+<ParamField body="name" type="str" required>Unique interface name.</ParamField>
+<ParamField body="description" type="str" required>What the interface is for.</ParamField>
+<ParamField body="commands" type="list[CommandSpec]" default="[]">Commands the server accepts.</ParamField>
+<ParamField body="events" type="list[EventSpec]" default="[]">Events the server emits.</ParamField>
+
+### `CommandSpec`
+
+<ParamField body="name" type="str" required />
+<ParamField body="description" type="str" required />
+<ParamField body="args" type="list[ArgSpec]" default="[]" />
+
+### `EventSpec`
+
+<ParamField body="name" type="str" required />
+<ParamField body="description" type="str" required />
+<ParamField body="fields" type="list[ArgSpec]" default="[]" />
+
+### `ArgSpec`
+
+<ParamField body="name" type="str" required />
+<ParamField body="description" type="str" required />
+<ParamField body="type" type="str" default="str">Free-form type name, for example `str`, `int`, `float`, `bool`, `list` or `dict`.</ParamField>
+<ParamField body="required" type="bool" default="true" />
+<ParamField body="default" type="str | None">Default value, as a string.</ParamField>
+
+## Built-in interfaces
+
+| Interface | Constant | Implemented by |
+|---|---|---|
+| `base` | `named_pipes.interfaces.BASE` | Every `ToolServer` |
+| `chat` | `named_pipes.interfaces.CHAT` | [`ChatServer`](/servers/chat) |
+| `tts` | `named_pipes.interfaces.TTS` | [`TTSServer`](/servers/tts) |
+| `stt` | `named_pipes.interfaces.STT` | [`STTServer`](/servers/stt) |
+
+`named_pipes.registry.INTERFACES` maps names to these objects, and `get_interface` looks names up there.
+
+## Defining your own
+
+```python
+from named_pipes.interfaces import ArgSpec, CommandSpec, EventSpec, Interface
+from named_pipes.registry import INTERFACES
+
+KV = Interface(
+    name="kv",
+    description="In-memory key-value store.",
+    commands=[
+        CommandSpec(name="set", description="Store a value.", args=[
+            ArgSpec(name="key", description="Key."),
+            ArgSpec(name="value", description="Value."),
+        ]),
+        CommandSpec(name="get", description="Fetch a value.", args=[
+            ArgSpec(name="key", description="Key."),
+        ]),
+    ],
+    events=[
+        EventSpec(name="value", description="Response to get.", fields=[
+            ArgSpec(name="key", description="Key."),
+            ArgSpec(name="value", description="Value, or null."),
+        ]),
+    ],
+)
+INTERFACES["kv"] = KV
+
+
+class KVServer(ToolServer):
+    def _list_interfaces(self) -> list[str]:
+        return super()._list_interfaces() + ["kv"]
+```
+
+## Example payload
+
+```json get_interface → chat
+{
+  "event": "interface",
+  "interface": {
+    "name": "chat",
+    "description": "LLM chat — streaming and blocking inference over a named pipe.",
+    "commands": [
+      {
+        "name": "chat",
+        "description": "Stream an LLM response; emits chunk events followed by a done event.",
+        "args": [
+          {"name": "messages", "description": "List of {\"role\": ..., \"content\": ...} message dicts.",
+           "type": "list", "required": true, "default": "[{\"role\":\"user\", \"content\":\"Hello!\"}]"}
+        ]
+      }
+    ],
+    "events": ["..."]
+  }
+}
+```

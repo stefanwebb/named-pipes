@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40" viewBox="0 0 200 40" fill="none">
+  <g transform="translate(2 6)">
+    <rect x="0" y="0" width="28" height="28" rx="7" fill="#0D9488"/>
+    <path d="M6 10h10a4 4 0 0 1 4 4v0a4 4 0 0 1-4 4H12a4 4 0 0 0-4 4v0" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+    <circle cx="22" cy="22" r="2.4" fill="#99F6E4"/>
+  </g>
+  <text x="40" y="27" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19" font-weight="600" fill="#0F172A">named-pipes</text>
+</svg>

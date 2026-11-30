@@ -1,0 +1,125 @@
+---
+title: "Chat server"
+description: "Streaming and blocking LLM inference over a named pipe."
+icon: "robot"
+---
+
+`ChatServer` keeps an LLM loaded and serves chat completions in the OpenAI message format. Streaming runs on a worker thread, so the server keeps answering `ping`, `get_state` and other commands mid-generation.
+
+<CodeGroup>
+```bash cpipe
+pip install "named-pipes[llm]"
+cpipe --serve chat
+```
+
+```python Python
+from named_pipes.chat import Backend, ChatConfig, ChatServer
+
+config = ChatConfig(
+    model="Qwen/Qwen3.5-0.8B",
+    backend=Backend.TRANSFORMERS,
+    backend_kwargs={"max_new_tokens": 256, "do_sample": False},
+)
+with ChatServer(config) as server:
+    server.listen().wait()
+```
+</CodeGroup>
+
+## Commands
+
+### `chat` — streaming
+
+<ParamField body="messages" type="list[dict]" required>
+  Conversation in OpenAI format: `[{"role": "system" | "user" | "assistant", "content": "..."}]`.
+</ParamField>
+
+```json Request
+{"pid": 1234, "cmd": "chat", "messages": [{"role": "user", "content": "Hello!"}]}
+```
+
+```json Response (stream)
+{"event": "token", "text": "Hello", "done": false}
+{"event": "token", "text": "! How can I help?", "done": false}
+{"event": "token", "text": "", "done": true}
+```
+
+### `chat_blocking` — single reply
+
+<ParamField body="messages" type="list[dict]" required>
+  Same as `chat`.
+</ParamField>
+
+```json Request
+{"pid": 1234, "cmd": "chat_blocking", "messages": [{"role": "user", "content": "Name three planets."}]}
+```
+
+```json Response
+{"event": "reply", "text": "Mercury, Venus and Earth."}
+```
+
+## Events
+
+<ResponseField name="token" type="event">
+  One streamed chunk from `chat`.
+  <Expandable title="fields">
+    <ResponseField name="text" type="string">Chunk text. Empty on the final event.</ResponseField>
+    <ResponseField name="done" type="boolean">`true` on the final event of the stream.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="reply" type="event">
+  The full reply from `chat_blocking`.
+  <Expandable title="fields">
+    <ResponseField name="text" type="string">Complete reply text.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="error" type="event">
+  For example `model is still loading` if you send a chat command during `loading`.
+</ResponseField>
+
+## Config — `ChatConfig`
+
+<ParamField body="name" type="str" default="chat">
+  Tool name. The pipe is `/tmp/tool-NAME`.
+</ParamField>
+<ParamField body="model" type="str" default="Qwen/Qwen3.5-0.8B">
+  Hugging Face id or local path.
+</ParamField>
+<ParamField body="backend" type="Backend" default="MLX_LM on macOS, VLLM on Linux">
+  Inference backend. See below.
+</ParamField>
+<ParamField body="backend_kwargs" type="dict" default='{"max_tokens": 4096}'>
+  Forwarded to the backend's generate call, for example `max_new_tokens` and `do_sample` for Transformers, or `max_tokens` for MLX.
+</ParamField>
+<ParamField body="description" type="str">
+  One-line description returned by `get_description`.
+</ParamField>
+<ParamField body="help_text" type="str | None">
+  Overrides the bundled `HELP.md`.
+</ParamField>
+<ParamField body="verbose" type="bool" default="true">
+  Log inference events to stdout.
+</ParamField>
+
+## Backends
+
+| `Backend` | Platform | Streaming | Notes |
+|---|---|---|---|
+| `MLX_LM` | macOS (Apple Silicon) | Token-level | Default on macOS. Default model `mlx-community/Qwen3.5-2B-OptiQ-4bit` in the registry |
+| `TRANSFORMERS` | macOS, Linux | Token-level | `TextIteratorStreamer` on a worker thread. Device auto-detected (MPS, CUDA or CPU) |
+| `VLLM` | Linux | Whole reply | Default on Linux. vLLM's synchronous API has no token streaming, so `chat` sends one `token` then `done` |
+| `VLLM_MLX` | macOS | Whole reply | vLLM on MLX |
+
+Backend imports are deferred, so you only need the backend you use.
+
+## States
+
+`loading` → `idle` ⇄ `inferring`, with `error` on failure. Only one inference runs at a time. See [Server state](/concepts/state).
+
+## Try it
+
+```bash
+cpipe chat chat -j '{"messages":[{"role":"user","content":"Tell me a joke"}]}'
+python src/examples/chat_client.py    # one streaming and one blocking request
+```

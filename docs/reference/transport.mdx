@@ -1,0 +1,103 @@
+---
+title: "Transport: TextNamedPipe & DataNamedPipe"
+sidebarTitle: "Transport"
+description: "The low-level FIFO layer — roles, subscribers, the select loop and framing."
+icon: "layer-group"
+---
+
+```python
+from named_pipes import DataNamedPipe, Role, TextNamedPipe
+```
+
+Both classes are abstract base classes. They handle FIFO creation, `O_RDWR` opens, per-PID subscriber pipes and a background `select()` loop. Subclasses implement one handler method.
+
+## `Role`
+
+```python
+class Role(Enum):
+    SERVER = "server"
+    CLIENT = "client"
+```
+
+| Role | Opens for reading | Opens for writing | Owns (creates and deletes) |
+|---|---|---|---|
+| `SERVER` | `PIPE` | `PIPE-PID` for each subscriber | `PIPE` |
+| `CLIENT` | `PIPE-PID` | `PIPE` | `PIPE-PID` |
+
+## `TextNamedPipe`
+
+Newline-delimited JSON messages.
+
+```python
+TextNamedPipe(pipe_name: str = "/tmp/pipe", role: Role = Role.SERVER, pid: int | None = None)
+```
+
+<ParamField body="pipe_name" type="str" default="/tmp/pipe">Upstream pipe path. Downstream pipes are `PIPE_NAME-PID`.</ParamField>
+<ParamField body="role" type="Role" default="Role.SERVER" />
+<ParamField body="pid" type="int | None">Identity used for the downstream pipe. Defaults to `os.getpid()`.</ParamField>
+
+### Abstract
+
+<ResponseField name="msg_handler_fn(msg: dict, pid: int | None)" type="abstract">
+  Called for each parsed message. On a server, `pid` is the sender's `pid` field; on a client it's usually `None`.
+</ResponseField>
+
+### Methods
+
+<ResponseField name="send_message(data: str, pid: int | None = None)" type="method">
+  **Server:** writes to subscriber `pid`, or to every subscriber if `pid` is `None`. **Client:** writes upstream and ignores `pid`.
+</ResponseField>
+<ResponseField name="broadcast_message(data: str)" type="method">Server-side alias for `send_message(data, None)`.</ResponseField>
+<ResponseField name="subscribe(pid, filepath=None) / unsubscribe(pid)" type="server only">
+  Opens or closes the downstream pipe `FILEPATH-PID` (default `PIPE_NAME-PID`). Raises `RuntimeError` on a client.
+</ResponseField>
+<ResponseField name="recv_message() -> dict | None" type="method">Reads one complete message without blocking.</ResponseField>
+<ResponseField name="listen() -> threading.Event" type="method">Starts the daemon listener thread. The returned event is set when it exits.</ResponseField>
+<ResponseField name="stop()" type="method">Wakes the listener through an internal self-pipe so it exits.</ResponseField>
+
+### Robustness
+
+- **Line reassembly:** a non-blocking `readline()` can return part of a large message. Partial lines are buffered until the newline arrives, so a torn line never reaches `json.loads`.
+- **Malformed input:** a bad line is logged (`[named-pipes] discarding malformed message ...`) and dropped. It never kills the listener.
+- **Buffered drain:** after each wake-up the loop switches the fd to non-blocking and drains every complete line already in Python's buffer, so messages aren't stranded until the next kernel write.
+
+## `DataNamedPipe`
+
+Length-prefixed binary frames, using the same subscriber model.
+
+```python
+DataNamedPipe(pipe_name: str = "/tmp/pipe_data", role: Role = Role.SERVER, pid: int | None = None)
+```
+
+| Direction | Frame |
+|---|---|
+| Client → server | `[4-byte PID][4-byte length][payload]`, big-endian |
+| Server → client | `[4-byte length][payload]`, big-endian |
+
+<ResponseField name="data_handler_fn(data: bytes, pid: int | None)" type="abstract">Called for each frame.</ResponseField>
+<ResponseField name="send_data(data: bytes, pid: int | None = None)" type="method">Server: to one subscriber or all. Client: upstream, with the PID prepended automatically.</ResponseField>
+<ResponseField name="broadcast_data(data: bytes)" type="method">Server: to every subscriber.</ResponseField>
+<ResponseField name="recv_data() -> (pid, bytes)" type="method">Reads one frame.</ResponseField>
+<ResponseField name="listen_data() / stop_data()" type="method">Start and stop the data listener thread.</ResponseField>
+
+Method names are prefixed (`*_data`) so one class can inherit from both `TextNamedPipe` and `DataNamedPipe` and run a text pipe and a data pipe side by side.
+
+## Example: a raw text server
+
+```python
+from named_pipes import Role, TextNamedPipe
+import json
+
+
+class Echo(TextNamedPipe):
+    def msg_handler_fn(self, msg, pid):
+        if msg.get("cmd") == "subscribe":
+            self.subscribe(pid)
+        self.send_message(json.dumps({"echo": msg}), pid)
+
+
+with Echo("/tmp/echo", Role.SERVER) as server:
+    server.listen().wait()
+```
+
+Most code should use [`ToolServer`](/reference/tool-server) instead, which adds the protocol on top.

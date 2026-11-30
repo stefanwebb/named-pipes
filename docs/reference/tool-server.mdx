@@ -1,0 +1,107 @@
+---
+title: "ToolServer"
+description: "named_pipes.ToolServer — the server side of the Named Pipe Tools protocol."
+icon: "server"
+---
+
+```python
+from named_pipes import ToolServer
+from named_pipes.tools import ToolState
+```
+
+Extends [`TextNamedPipe`](/reference/transport) in the `SERVER` role. It listens on `/tmp/tool-NAME`, dispatches commands to handlers, routes replies by PID and broadcasts state changes.
+
+## Constructor
+
+```python
+ToolServer(name: str, *, description: str, help_text: str | None = None)
+```
+
+<ParamField body="name" type="str" required>
+  Tool name. The upstream pipe is `/tmp/tool-NAME`. It must not end in `-INTEGER`.
+</ParamField>
+<ParamField body="description" type="str" required>
+  One-line description, returned by `get_description`.
+</ParamField>
+<ParamField body="help_text" type="str | None">
+  Returned by `get_help`. If `None`, the server reads `HELP.md` from the directory of the concrete subclass's module, falling back to `description`.
+</ParamField>
+
+Construction:
+
+1. creates and opens `/tmp/tool-NAME` (`O_RDWR`)
+2. registers the [built-in handlers](/reference/builtin-commands)
+3. sets the state to `RUNNING`
+4. removes orphaned `tool-*` FIFOs in the same directory
+
+## Methods
+
+<ResponseField name="handler(cmd: str)" type="decorator">
+  Registers a function as the handler for `cmd`, matched case-insensitively. The function must accept `(msg: dict, pid: int | None)`. Registering an existing name replaces it, built-ins included.
+
+  ```python
+  @server.handler("greet")
+  def _(msg, pid):
+      server.send_event("greeting", pid, message=f"Hello, {msg.get('name', 'World')}!")
+  ```
+</ResponseField>
+
+<ResponseField name="send_event(event: str, pid: int | None = None, **kwargs)" type="method">
+  Sends `{"event": event, **kwargs}` to `pid`, or to every subscriber if `pid` is `None`. Unknown PIDs are ignored silently.
+</ResponseField>
+
+<ResponseField name="set_state(state: Enum)" type="method">
+  Stores the state and broadcasts `{"event": "state_changed", "state": state.value}`.
+</ResponseField>
+
+<ResponseField name="listen() -> threading.Event" type="method">
+  Starts the background listener thread. Returns an event that is set when the listener exits.
+</ResponseField>
+
+<ResponseField name="stop()" type="method">
+  Unblocks the listener loop. The built-in `stop` command calls `set_state(STOPPING)` and then this.
+</ResponseField>
+
+<ResponseField name="subscribe(pid) / unsubscribe(pid)" type="method">
+  Low-level subscriber management, inherited from `TextNamedPipe`. The built-in commands call these for you.
+</ResponseField>
+
+<ResponseField name="broadcast_message(data: str)" type="method">
+  Writes a raw JSON string to every subscriber.
+</ResponseField>
+
+## Hooks for subclasses
+
+<ResponseField name="_get_config() -> dict" type="override">
+  Returned by `get_config` as top-level event fields. The default is `{}`.
+</ResponseField>
+
+<ResponseField name="_list_interfaces() -> list[str]" type="override">
+  Returned by `list_interfaces` and checked by `get_interface`. The default is `["base"]`. Extend it with `super()._list_interfaces() + ["mine"]`.
+</ResponseField>
+
+<ResponseField name="msg_handler_fn(msg, pid)" type="override">
+  The dispatch entry point. Override it only to change routing; the default looks up `msg["cmd"]` and replies `unknown command` if no handler matches.
+</ResponseField>
+
+## Context manager
+
+```python
+with ToolServer("demo", description="...") as server:
+    server.listen().wait()
+# __exit__: stop listener, close subscriber pipes, remove /tmp/tool-demo
+```
+
+## `ToolState`
+
+```python
+class ToolState(Enum):
+    RUNNING = "running"
+    STOPPING = "stopping"
+```
+
+Subclasses define richer enums that include these two values. See [Server state](/concepts/state).
+
+## Threading
+
+Handlers run on the listener thread, one message at a time. To keep the server responsive, hand long work to another thread and reply from there. `send_event` can be called from any thread.

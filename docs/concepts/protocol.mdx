@@ -1,0 +1,154 @@
+---
+title: "Wire protocol"
+description: "The Named Pipe Tools protocol — everything you need to write a client or server in any language."
+icon: "diagram-project"
+---
+
+The protocol is small enough to implement in an afternoon in any language that can open a file. This page is the spec.
+
+## Message shapes
+
+All messages are **JSON objects, one per line** (`\n`-terminated).
+
+<CodeGroup>
+```json Client → server (command)
+{ "pid": 1234, "cmd": "greet", "name": "Ada" }
+```
+
+```json Server → client (event)
+{ "event": "greeting", "message": "Hello, Ada!" }
+```
+</CodeGroup>
+
+- **Commands** always have `pid` (the sender's process ID) and `cmd` (the command name). Every other key is a command-specific argument.
+- **Events** always have `event`. Every other key is an event-specific field.
+- Command names are case-insensitive on the Python server. Event names are not.
+
+## Subscription flow
+
+<Steps>
+  <Step title="Create the downstream pipe">
+    The client runs `mkfifo /tmp/tool-NAME-PID` and opens it `O_RDWR`.
+  </Step>
+  <Step title="Open the upstream pipe">
+    The client opens `/tmp/tool-NAME` `O_RDWR` for writing. If it doesn't exist, the server isn't running.
+  </Step>
+  <Step title="Subscribe">
+    The client writes `{"pid": PID, "cmd": "subscribe"}` and waits.
+  </Step>
+  <Step title="Confirmation">
+    The server opens the client's downstream pipe and replies with `{"event": "subscribed"}` to that client only.
+  </Step>
+  <Step title="Talk">
+    The client sends commands. Replies come back on its own downstream pipe.
+  </Step>
+  <Step title="Leave">
+    The client writes `{"pid": PID, "cmd": "unsubscribe"}` (no reply), closes both pipes and deletes its downstream FIFO.
+  </Step>
+</Steps>
+
+### Lifecycle of pipes
+
+| Resource | Created by | Deleted by |
+|---|---|---|
+| Upstream `/tmp/tool-NAME` | Server | Server, on stop |
+| Downstream `/tmp/tool-NAME-PID` | Client | Client, on disconnect |
+
+## Routing rules
+
+<AccordionGroup>
+  <Accordion title="Replies go to the sender only" icon="reply" defaultOpen>
+    For every command **except `unsubscribe`**, the server sends a response event to the sender's downstream pipe only, identified by the command's `pid`.
+  </Accordion>
+  <Accordion title="state_changed is broadcast" icon="tower-broadcast">
+    Whenever the server's state changes, it broadcasts `{"event": "state_changed", "state": "..."}` to **all** subscribers. Clients can follow the lifecycle without polling.
+  </Accordion>
+  <Accordion title="Servers may define their own broadcasts" icon="satellite-dish">
+    Producer-style servers broadcast domain events to every subscriber. For example, the STT server broadcasts `speech_start`, `token`, `speech` and `speech_end`; the TTS server broadcasts `speech_start` and `speech_end`.
+  </Accordion>
+  <Accordion title="Unknown commands get an error" icon="triangle-exclamation">
+    An unrecognised command produces `{"event": "error", "message": "unknown command 'NAME'"}` to the sender.
+  </Accordion>
+</AccordionGroup>
+
+## Built-in commands
+
+Every `ToolServer` handles these. Full request and response shapes are in the [built-in commands reference](/reference/builtin-commands).
+
+| Command | Response event | Purpose |
+|---|---|---|
+| `subscribe` | `subscribed` | Open the client's downstream pipe |
+| `unsubscribe` | *(none)* | Close the client's downstream pipe |
+| `ping` | `pong` | Health check |
+| `get_state` | `state` | Current state, for example `running` or `idle` |
+| `get_description` | `description` | One-line, natural-language description of when to use the tool |
+| `get_help` | `help` | Full help text (the server's `HELP.md`) |
+| `get_config` | `config` | Current configuration as key–value pairs |
+| `list_interfaces` | `interfaces` | Names of the [interfaces](/reference/interfaces) the server implements |
+| `get_interface` | `interface` | Full schema of one interface |
+| `stop` | `state_changed` broadcast | Transition to `stopping` and shut down |
+
+## Custom commands and events
+
+Servers can add any commands and events they like, as long as they:
+
+- match the shapes `{"pid": INT, "cmd": "NAME", ...}` and `{"event": "NAME", ...}`
+- send responses only to the requesting client, except for broadcasts
+
+### Streaming convention
+
+Streaming responses send a sequence of events with a boolean `done` flag, ending with `done: true`. `cpipe` recognises this pattern and prints chunks as they arrive.
+
+```json
+{"event": "token", "text": "Hello", "done": false}
+{"event": "token", "text": " there!", "done": false}
+{"event": "token", "text": "", "done": true}
+```
+
+### Request correlation
+
+The core protocol doesn't require request IDs, because each client has its own pipe and most servers answer in order. Servers that need concurrent requests can echo an ID. The [Ardy server](/servers/ardy) echoes a `req_id` on every reply, and the TTS `speak` command takes an `id` that comes back as `utterance_id`.
+
+## Binary data
+
+`DataNamedPipe` carries raw bytes with length-prefixed frames, all integers big-endian:
+
+<CodeGroup>
+```text Upstream (client → server)
+[4-byte PID][4-byte length][payload]
+```
+
+```text Downstream (server → client)
+[4-byte length][payload]
+```
+</CodeGroup>
+
+The downstream direction needs no PID because each client has a dedicated pipe.
+
+<Tip>
+In practice the bundled servers send audio and tensors inside JSON as base64 (for example the TTS `audio` event and Ardy's `{"b64", "shape", "dtype"}` tensors), so a single text pipe carries everything.
+</Tip>
+
+## Implementing a client from scratch
+
+A minimal client in any language:
+
+```python minimal_client.py
+import json, os, select
+
+name, pid = "hello", os.getpid()
+down = f"/tmp/tool-{name}-{pid}"
+os.mkfifo(down)
+rx = os.fdopen(os.open(down, os.O_RDWR), "r", buffering=1)
+tx = os.fdopen(os.open(f"/tmp/tool-{name}", os.O_RDWR), "w", buffering=1)
+
+def send(cmd, **kw):
+    tx.write(json.dumps({"pid": pid, "cmd": cmd, **kw}) + "\n")
+
+send("subscribe");             print(rx.readline())   # {"event": "subscribed"}
+send("greet", name="Ada");     print(rx.readline())   # {"event": "greeting", ...}
+send("unsubscribe")
+rx.close(); tx.close(); os.remove(down)
+```
+
+The [C# client](/guides/csharp-client) is a complete, production-shaped example in another language.

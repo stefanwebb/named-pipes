@@ -1,0 +1,57 @@
+---
+title: "Use from Claude Code"
+description: "Let Claude Code discover and drive your running tool servers with the bundled cpipe skill."
+icon: "sparkles"
+---
+
+The repository includes a Claude Code skill at `.claude/skills/cpipe/SKILL.md`. It teaches the assistant to use `cpipe` to find live servers, read their descriptions and help, and send commands without leaving the coding session.
+
+## What it enables
+
+<CardGroup cols={2}>
+  <Card title="Discover" icon="magnifying-glass">
+    "What tools are running?" runs `cpipe --list` and reads each tool's `get_description`.
+  </Card>
+  <Card title="Learn" icon="book-open">
+    Before using an unfamiliar tool, Claude reads its `get_help` text, which is the tool's `HELP.md`.
+  </Card>
+  <Card title="Act" icon="play">
+    Query a local LLM, run a search on your vector server, or speak a status update aloud.
+  </Card>
+  <Card title="Clean up" icon="broom">
+    After a crash, Claude can remove stale FIFOs with `cpipe --clear`.
+  </Card>
+</CardGroup>
+
+## Setup
+
+1. Install named-pipes in a conda environment called `named-pipes`. The skill activates it before running `cpipe`.
+
+   ```bash
+   conda create -n named-pipes python=3.12 && conda activate named-pipes
+   pip install -e ".[tts]"
+   ```
+
+2. Open the repository in Claude Code. Project skills in `.claude/skills/` load automatically.
+3. Start a server, for example `cpipe --serve tts`, and ask Claude to use it.
+
+To use the skill in other projects, copy `.claude/skills/cpipe/` into that project's `.claude/skills/`, or into `~/.claude/skills/` to make it available everywhere.
+
+## Example prompts
+
+> Is a TTS server running? If so, say "build finished" out loud when the tests pass.
+
+> List the running tool servers and tell me what each one does.
+
+> Ask the local chat server to summarise `CHANGELOG.md`.
+
+## Make your own tools agent-friendly
+
+The assistant decides whether and how to use a tool from two strings you control:
+
+| Source | Served by | Write it as |
+|---|---|---|
+| `description` | `get_description` | One sentence saying **when** to use the tool |
+| `HELP.md` | `get_help` | The command and event reference, with JSON examples |
+
+Then publish an [interface](/reference/interfaces) so that clients and the TUI can discover argument names and types programmatically.
