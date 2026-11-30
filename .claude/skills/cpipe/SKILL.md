@@ -71,6 +71,10 @@ cpipe chat description                               # what does this tool do?
 cpipe chat help                                      # full API reference
 cpipe tts text -d "Hello, world"                     # send a text chunk to the TTS server
 cpipe tts flush                                      # drain the TTS buffer
+cpipe tts speak -d "Build finished." -n              # speak a whole sentence
+cpipe tts cancel -n                                  # stop speaking now
+cpipe tts set_voice -j '{"voice":"af_bella"}'        # change voice (see list_voices)
+cpipe --tts-models                                   # TTS models and their licences
 cpipe chat stop                                      # shut down the LLM server
 cpipe --clear                                        # clean up stale pipes after a crash
 ```

@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### New features
+
+- **Pluggable TTS backends** — `TTSServer` is now a protocol front end over a `TTSBackend` interface (`named_pipes.tts.backends`). Backends: `mlx_audio` (any mlx-audio model), `pocket_tts` (Kyutai Pocket TTS on the CPU), `vllm_omni` (Linux, over `/v1/audio/speech`) and `sine` (test tones, no model)
+- **TTS model catalogue** (`named_pipes.tts.catalog`) — aliases with licence, voices, language mapping, streaming and cloning settings: `kokoro` (default), `phonon`, `phonon-40m-multilingual`, `pocket`, `pocket-mlx`, `moss-nano`, `qwen3-tts`, `qwen3-tts-clone`, `vibevoice-rt`, `ming-0.5b`, `ming-tiny`, `chatterbox`, `voxtral`, `breeze`, `drama3`, `vllm-omni`, `sine`. Any other Hugging Face id runs through mlx-audio's loader. Restricted licences are printed at load and reported in `get_config`. The registry's TTS entries are generated from the catalogue
+- **New TTS commands** — `speak`, `cancel` (barge-in), `set_voice`, `list_voices`, `clone_voice`, `set_output` (PCM `audio` events to clients), `get_metrics`, `list_models`. New events: `tts_metrics` (time to first audio, RTFx), `audio`, `voice`, `voices`, `voice_cloned`, `speaking`, `cancelled`, `output`, `models`; `speech_start`/`speech_end` now carry `utterance_id`, and `speech_end` carries `interrupted`
+- **Lower time to first audio** — the first clause of each utterance is released early (`first_chunk_min_words`), and streaming-capable models stream audio in sub-second chunks. Optional `idle_flush_ms`
+- **Text normalisation for speech** — strips Markdown, code fences, links and emoji; spells out numbers, years, ordinals, percentages and currency in English
+- **Process isolation** — `TTSConfig(isolate=True)` runs the backend in a spawned child and streams PCM back
+- **`cpipe --serve tts` options** — `--tts-model`, `--tts-voice`, `--isolate`, `--no-speakers`; `cpipe --tts-models` lists the catalogue
+- **`named-pipes[pocket]` extra** (`pocket-tts>=4`); `[tts]` now needs `mlx-audio>=0.6.8`
+- `src/examples/tts_barge_in.py` — cancels TTS when the STT server hears the user
+
+### Fixes
+
+- **MLX thread affinity** — the TTS model was loaded on the constructor thread and run on a worker thread, which fails on current MLX ("There is no Stream(gpu, 0) in current thread"). Loading, warm-up and synthesis now all run on one owner thread
+- The TTS server no longer imports `mlx_audio` or `sounddevice` at module import, so `named_pipes.tts` imports on Linux and in the TUI without the model stack. Model loading happens in the background (state `loading`); a load failure sets state `error` and is reported to clients instead of crashing the constructor
+- The TTS server falls back to no speakers (instead of failing) when no audio device is available
+- Voice, language and speed are no longer hard-coded (`lang_code="a"`, `speed=1.0`)
+- `tts_client.py` example no longer exits on a speech underrun before the utterance is finished
+
+### Changed
+
+- `TTSConfig.model_id` is replaced by `model` (alias or Hugging Face id); `model_id` still works. `voice` defaults to the model's default voice, and `sample_rate` defaults to the model's native rate
+- The TUI's TTS launcher has model, voice, language, speakers and isolate fields
+
 ## 0.7.0 — 2026-09-14
 
 ### New features

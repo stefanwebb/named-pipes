@@ -175,7 +175,15 @@ def _resolve_pipe(pipe: str) -> tuple[str, bool]:
 _SERVE_CHOICES = ("chat", "tts", "stt")
 
 
-def _serve(kind: str, verbose: bool = False, align: bool = False) -> None:
+def _serve(
+    kind: str,
+    verbose: bool = False,
+    align: bool = False,
+    tts_model: str | None = None,
+    tts_voice: str | None = None,
+    isolate: bool = False,
+    no_speakers: bool = False,
+) -> None:
     """Launch a server with default config and block until interrupted."""
     if kind == "chat":
         from named_pipes.chat import ChatServer, ChatConfig
@@ -185,7 +193,14 @@ def _serve(kind: str, verbose: bool = False, align: bool = False) -> None:
     elif kind == "tts":
         from named_pipes.tts import TTSServer, TTSConfig
 
-        cls = lambda: TTSServer(TTSConfig(verbose=verbose))
+        tts_kwargs = {"verbose": verbose, "isolate": isolate}
+        if tts_model:
+            tts_kwargs["model"] = tts_model
+        if tts_voice:
+            tts_kwargs["voice"] = tts_voice
+        if no_speakers:
+            tts_kwargs["play_audio"] = False
+        cls = lambda: TTSServer(TTSConfig(**tts_kwargs))
         pipe_path = "/tmp/tool-tts"
     elif kind == "stt":
         from named_pipes.stt import STTServer, STTConfig
@@ -205,6 +220,20 @@ def _serve(kind: str, verbose: bool = False, align: bool = False) -> None:
         print(f"\n{kind.upper()} server shutting down.")
 
 
+def _list_tts_models() -> None:
+    """Print the TTS catalogue: alias, backend, licence, description."""
+    from named_pipes.tts.catalog import DEFAULT_MODEL, list_models
+
+    rows = [("MODEL", "BACKEND", "COMMERCIAL", "LICENCE", "DESCRIPTION")]
+    for p in list_models():
+        alias = p.alias + (" *" if p.alias == DEFAULT_MODEL else "")
+        rows.append((alias, p.backend, p.commercial, p.license, p.description))
+    widths = [max(len(r[i]) for r in rows) for i in range(4)]
+    for r in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(r[:4], widths)) + "  " + r[4])
+    print("\n* default. Any other Hugging Face id runs through mlx-audio's loader.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="cpipe",
@@ -214,6 +243,10 @@ def main(argv=None):
 Examples:
   cpipe --serve chat                           start the chat server with defaults
   cpipe --serve tts                            start the TTS server with defaults
+  cpipe --serve tts --tts-model phonon         TTS with another model (see --tts-models)
+  cpipe --tts-models                           list TTS models and their licences
+  cpipe tts speak -d "Hello there."            speak a sentence
+  cpipe tts cancel --no-wait                   stop speaking (barge-in)
   cpipe --serve stt                            start the STT server with defaults
   cpipe --serve stt --align                    start STT with per-word timestamps
   cpipe --list                                 list tool pipes (tool-*) under /tmp
@@ -314,6 +347,31 @@ Examples:
         help="with --serve stt: attach per-word forced-alignment timestamps to speech events",
     )
     parser.add_argument(
+        "--tts-model",
+        metavar="MODEL",
+        help="with --serve tts: catalogue alias (kokoro, phonon, pocket, qwen3-tts, …) or Hugging Face id",
+    )
+    parser.add_argument(
+        "--tts-voice",
+        metavar="VOICE",
+        help="with --serve tts: default voice",
+    )
+    parser.add_argument(
+        "--isolate",
+        action="store_true",
+        help="with --serve tts: run the model in a child process",
+    )
+    parser.add_argument(
+        "--no-speakers",
+        action="store_true",
+        help="with --serve tts: do not play audio locally (clients can take PCM via set_output)",
+    )
+    parser.add_argument(
+        "--tts-models",
+        action="store_true",
+        help="list the TTS model catalogue and exit",
+    )
+    parser.add_argument(
         "--list",
         metavar="DIR",
         nargs="?",
@@ -338,7 +396,19 @@ Examples:
 
     # Standalone modes — PIPE and CMD are not required.
     if args.serve is not None:
-        _serve(args.serve, verbose=args.verbose, align=args.align)
+        _serve(
+            args.serve,
+            verbose=args.verbose,
+            align=args.align,
+            tts_model=args.tts_model,
+            tts_voice=args.tts_voice,
+            isolate=args.isolate,
+            no_speakers=args.no_speakers,
+        )
+        return
+
+    if args.tts_models:
+        _list_tts_models()
         return
 
     if args.list is not None:

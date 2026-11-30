@@ -47,10 +47,13 @@ llm = [
 ]
 tts = [
     "vllm-omni; sys_platform == 'linux'",
-    "mlx-audio; sys_platform == 'darwin'",
+    "mlx-audio>=0.6.8; sys_platform == 'darwin'",
+    "numpy",
     "soundfile",
     "sounddevice",
 ]
+# Kyutai Pocket TTS on the CPU (TTSConfig(model="pocket"))
+pocket = ["pocket-tts>=4", "numpy", "sounddevice"]
 stt = [
     "sounddevice",
     "mistral-common",
@@ -58,7 +61,7 @@ stt = [
 ]
 kokoro = ["misaki[en]"]
 ardy = ["numpy"]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "numpy"]
 
 [project.scripts]
 cpipe = "named_pipes.app.cli:main"
