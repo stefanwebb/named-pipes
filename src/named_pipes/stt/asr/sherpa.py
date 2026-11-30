@@ -65,6 +65,37 @@ copies at partition boundaries); not recommended.
 There is no sherpa-onnx export of Parakeet Realtime EOU 120M, so recognizer
 end-of-utterance is not available here; ``endpoint=True`` exposes sherpa's
 *rule-based* trailing-silence endpointer as ``eou`` instead.
+
+Token timings (``emits_timings``): ``OnlineRecognizer.get_result_all`` (an
+``OnlineRecognizerResult``) gives ``tokens`` (with their leading spaces) and
+``timestamps`` (emission frame of each token, seconds from the stream
+start). Each token spans from its timestamp to the next token's, capped at
+one 80 ms step; the ``lead_pad_ms`` silence, when inserted, is subtracted.
+Delta updates carry the timings of the new characters, revisions the whole
+hypothesis. ``timing_offset_ms`` (signed; default per model, below) is added.
+
+Calibration (``timing_offset_ms`` defaults, registry chunk sizes): measured
+through ``VoicePipeline(asr=<name>, vad="energy", turn="silence")`` on 4
+clips of single words synthesised with macOS ``say`` (trimmed, joined with
+80-250 ms gaps and one 600 ms pause; 35 words). Transducers emit a token
+after hearing it, so raw times are late by the mean signed start error
+below, which the default removes (``say`` concatenations are out of domain;
+treat the residuals as indicative):
+
+=========================  =====  =====  =====================================
+alias                      chunk  raw    default (start / end MAE, %<=50/100)
+=========================  =====  =====  =====================================
+parakeet-unified-en-0.6b   560    +353   -350 ms (93 / 298 ms, 41% / 74%)
+nemotron-speech-streaming  160    +374   -370 ms (138 / 281 ms, 15% / 32%)
+nemotron-3.5-asr-streaming 560    +281   -280 ms (83 / 244 ms, 30% / 67%)
+zipformer-en               --     +380   -380 ms (45 / 184 ms, 55% / 93%)
+kroko-en                   --     +345   -350 ms (44 / 196 ms, 80% / 90%)
+=========================  =====  =====  =====================================
+
+(raw = mean signed start error in ms without an offset.) Ends come out early
+because a token spans at most 80 ms. Other chunk sizes shift the bias;
+recalibrate when changing ``chunk_ms``. Unknown models get
+``FALLBACK_TIMING_OFFSET_MS``.
 """
 
 from __future__ import annotations
@@ -74,6 +105,7 @@ from pathlib import Path
 
 import numpy as np
 
+from named_pipes.stt.asr._timing import align_text, shift, slice_from
 from named_pipes.stt.pipeline.base import SAMPLE_RATE, ASRUpdate, StreamingASR
 
 # alias -> (repo template, allowed chunk sizes in ms, default chunk)
@@ -115,6 +147,32 @@ _ALIAS_LATENCY_MS = {"zipformer-en": 320, "kroko-en": 320}
 # the last word (Kroko: the last three) without it.
 _TAIL_MS = {"zipformer-en": 400, "kroko-en": 600}
 _NEMO_HINTS = ("parakeet", "nemotron", "nemo")
+
+#: Calibrated ``timing_offset_ms`` per alias (module docstring).
+DEFAULT_TIMING_OFFSETS_MS = {
+    "parakeet-unified-en-0.6b": -350.0,
+    "nemotron-speech-streaming-en-0.6b": -370.0,
+    "nemotron-3.5-asr-streaming-0.6b": -280.0,
+    "zipformer-en": -380.0,
+    "kroko-en": -350.0,
+}
+FALLBACK_TIMING_OFFSET_MS = -350.0
+_MAX_TOKEN_S = 0.08
+
+
+def token_timings(
+    tokens: list[str], timestamps: list[float], shift_s: float = 0.0
+) -> list[tuple[str, float, float]]:
+    """``(token, start, end)``: each token runs to the next one's timestamp,
+    capped at ``_MAX_TOKEN_S``; ``shift_s`` is added to every time."""
+    out = []
+    n = min(len(tokens), len(timestamps))
+    for i in range(n):
+        t0 = float(timestamps[i])
+        nxt = float(timestamps[i + 1]) if i + 1 < n else t0 + _MAX_TOKEN_S
+        t1 = t0 + min(_MAX_TOKEN_S, max(0.0, nxt - t0))
+        out.append((tokens[i], t0 + shift_s, t1 + shift_s))
+    return out
 
 
 def default_tail_ms(model: str) -> int:
@@ -224,7 +282,11 @@ class SherpaOnlineASR(StreamingASR):
         loud (default 200). NeMo exports drop a word that starts at sample 0;
         live audio normally starts with the engine's pre-roll, so this rarely
         triggers.
+    timing_offset_ms: signed correction added to token times (default: the
+        model's calibrated value, see the module docstring).
     """
+
+    emits_timings = True
 
     #: Model used when ``model`` is None (subclasses override).
     default_model = "zipformer-en"
@@ -245,9 +307,17 @@ class SherpaOnlineASR(StreamingASR):
         hotwords_file: str = "",
         hotwords_score: float = 1.5,
         lead_pad_ms: int = 200,
+        timing_offset_ms: float | None = None,
         **_options,
     ):
         self.model = model or self.default_model
+        self.timing_offset_ms = (
+            float(timing_offset_ms)
+            if timing_offset_ms is not None
+            else DEFAULT_TIMING_OFFSETS_MS.get(
+                self.model.removeprefix("nvidia/"), FALLBACK_TIMING_OFFSET_MS
+            )
+        )
         self.int8 = int8
         self.provider = provider
         self.num_threads = int(num_threads)
@@ -306,6 +376,8 @@ class SherpaOnlineASR(StreamingASR):
         self._eou_sent = False
         self._fed = False
         self._quiet = 0
+        self._lead_s = 0.0  # lead padding inserted before the first audio
+        self._audio_s = 0.0  # real audio accepted this utterance
 
     def close(self) -> None:
         self._stream = None
@@ -315,18 +387,28 @@ class SherpaOnlineASR(StreamingASR):
         rec, s = self._rec, self._stream
         while rec.is_ready(s):
             rec.decode_stream(s)
-        new = rec.get_result(s)
+        res = rec.get_result_all(s)
+        new = res.text.strip()  # what OnlineRecognizer.get_result returns
         out: list[ASRUpdate] = []
         if new != self._text:
+            timings = self._timings(new, res)
             if new.startswith(self._text):
-                out.append(ASRUpdate(delta=new[len(self._text) :]))
+                pos = len(self._text)
+                out.append(ASRUpdate(delta=new[pos:], timings=slice_from(timings, pos)))
             else:
-                out.append(ASRUpdate(text=new))
+                out.append(ASRUpdate(text=new, timings=timings))
             self._text = new
         if self.emits_eou and not self._eou_sent and self._text and rec.is_endpoint(s):
             self._eou_sent = True
             out.append(ASRUpdate(eou=True))
         return out
+
+    def _timings(self, text: str, res):
+        toks = token_timings(list(res.tokens), list(res.timestamps), -self._lead_s)
+        off, hi = self.timing_offset_ms / 1000.0, self._audio_s
+        return align_text(
+            text, [(t, shift(a, off, hi), shift(b, off, hi)) for t, a, b in toks]
+        )
 
     def accept(self, audio: np.ndarray) -> list[ASRUpdate]:
         if self._stream is None:
@@ -334,11 +416,13 @@ class SherpaOnlineASR(StreamingASR):
         a = np.asarray(audio, dtype=np.float32).reshape(-1)
         if a.size == 0:
             return []
+        self._audio_s += a.size / SAMPLE_RATE
         if not self._fed:
             self._fed = True
             head = a[: SAMPLE_RATE // 33]
             if self.lead_pad and float(np.sqrt(np.mean(head * head))) > 3e-3:
                 a = np.concatenate([np.zeros(self.lead_pad, dtype=np.float32), a])
+                self._lead_s = self.lead_pad / SAMPLE_RATE
         self._stream.accept_waveform(SAMPLE_RATE, a)
         self._track_quiet(a)
         return self._decode()

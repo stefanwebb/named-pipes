@@ -26,7 +26,7 @@ import threading
 from enum import Enum
 
 import numpy as np
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from named_pipes.stt.alignment import (
     CoalescingAligner,
@@ -59,17 +59,24 @@ class STTState(Enum):
 class STTConfig(PipelineConfig):
     """Server configuration: pipeline choice plus server-level settings.
 
+    ``align=True`` turns on forced alignment with the registry aligner
+    ``aligner`` (``qwen3``, ``qwen3-8bit``, ``ctc-en``, ``mms``), optionally
+    with ``aligner_model`` and ``aligner_options`` (e.g. ``{"language": "fr"}``).
+
     Legacy keys are still accepted: ``model_path`` (→ ``asr_model``),
     ``temperature`` (→ ``asr_options``), ``vad_onset`` / ``vad_offset`` in
-    32 ms frames (→ ``vad_onset_ms`` / ``max_silence_ms``).
+    32 ms frames (→ ``vad_onset_ms`` / ``max_silence_ms``), ``align_model``
+    (→ ``aligner_model``) and ``align_language`` (→
+    ``aligner_options["language"]``).
     """
 
     name: str = "stt"
     description: str = "👂 Real-time speech-to-text server over a named pipe."
     device: int | None = None
     align: bool = False
-    align_language: str = "English"
-    align_model: str = "mlx-community/Qwen3-ForcedAligner-0.6B-4bit"
+    aligner: str = "qwen3"
+    aligner_model: str | None = None
+    aligner_options: dict = Field(default_factory=dict)
     #: Load the pipeline in the background at construction.
     preload: bool = True
     verbose: bool = True
@@ -95,6 +102,16 @@ class STTConfig(PipelineConfig):
         if "vad_offset" in data:
             n = data.pop("vad_offset")
             data.setdefault("max_silence_ms", int(n) * _LEGACY_FRAME_MS)
+        if "align_model" in data:
+            am = data.pop("align_model")
+            if am and not data.get("aligner_model"):
+                data["aligner_model"] = am
+        if "align_language" in data:
+            lang = data.pop("align_language")
+            opts = dict(data.get("aligner_options") or {})
+            if lang:
+                opts.setdefault("language", lang)
+            data["aligner_options"] = opts
         return data
 
     def pipeline_config(self) -> PipelineConfig:
@@ -128,6 +145,9 @@ class _ServerListener(PipelineListener):
         if revised:
             self.s._on_revision(text)
 
+    def on_words(self, words, abs_start: float) -> None:
+        self.s._on_asr_words(words, abs_start)
+
     def on_pause(self, info: dict) -> None:
         self.s._on_pause(info)
 
@@ -152,6 +172,8 @@ class STTServer(ToolServer):
         self, config: STTConfig | None = None, aligner=None, *, components=None
     ):
         config = config if config is not None else STTConfig()
+        if config.align and aligner is None:
+            registry.spec("aligner", config.aligner)  # fail fast, before any I/O
         super().__init__(config.name, description=config.description)
         self._config = config
         self._device = config.device
@@ -171,12 +193,16 @@ class STTServer(ToolServer):
         self._coalescer = None
         if config.align:
             if aligner is None:
-                # Run the MLX aligner out-of-process: it cannot share a process
-                # with the MLX recognizer (concurrent Metal use hangs). See
-                # named_pipes.stt.aligner_process.
+                # Run the aligner out-of-process: an MLX aligner cannot share a
+                # process with the MLX recognizer (concurrent Metal use hangs).
+                # See named_pipes.stt.aligner_process.
                 from named_pipes.stt.aligner_process import SubprocessAligner
 
-                aligner = SubprocessAligner(config.align_model, config.align_language)
+                aligner = SubprocessAligner(
+                    config.aligner_model,
+                    aligner=config.aligner,
+                    options=config.aligner_options,
+                )
             self._aligner = aligner
             self._coalescer = CoalescingAligner(
                 align_fn=self._aligner.align,
@@ -479,7 +505,17 @@ class STTServer(ToolServer):
             line = " ".join(f"{it.word}[{it.start:.2f}–{it.end:.2f}]" for it in items)
             print(f"[STT] words: {line}", flush=True)
         with self._broadcast_lock:
-            self.send_event("speech", text=text, words=words)
+            self.send_event("speech", text=text, words=words, words_source="aligner")
+
+    def _on_asr_words(self, items, abs_start: float) -> None:
+        """Recognizer word timings (live, before any forced alignment)."""
+        with self._broadcast_lock:
+            self.send_event(
+                "speech",
+                text=self._current_text,
+                words=to_absolute(items, abs_start),
+                words_source="asr",
+            )
 
     def _on_align_error(self, exc: Exception) -> None:
         if self._config.verbose:
@@ -490,7 +526,7 @@ class STTServer(ToolServer):
     # -----------------------------------------------------------------------
 
     def _close(self):
-        if self._closed:
+        if getattr(self, "_closed", True):  # closed, or construction failed early
             return
         if self._preload_thread is not None:
             self._preload_thread.join(timeout=30)

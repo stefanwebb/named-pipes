@@ -10,16 +10,8 @@ this module is unit-testable in CI.
 
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
 
-
-@dataclass(frozen=True)
-class WordTiming:
-    """One aligned word with timestamps in seconds (relative to aligned audio)."""
-
-    word: str
-    start: float
-    end: float
+from named_pipes.stt.pipeline.base import WordTiming  # re-exported
 
 
 def detect_word_boundary(prev_text: str, token_text: str) -> bool:

@@ -13,6 +13,7 @@ import types
 
 import numpy as np
 import pytest
+from _stt_timing_helpers import check_timings
 
 from named_pipes.stt.asr.parakeet_eou import DEFAULT_MODEL, ParakeetEOUASR, _cache_root
 
@@ -40,6 +41,16 @@ def test_control_tokens_become_eou_flag():
     assert out == [] and eou
     out, eou = asr._filter_deltas([" more"], sess)
     assert out == [" more"] and not eou
+
+
+def test_control_tokens_dropped_with_their_times():
+    asr = ParakeetEOUASR()
+    sess = types.SimpleNamespace(model=types.SimpleNamespace(blank_id=1026))
+    toks = [("the", 0.1, 0.2), (" end", 0.3, 0.4), ("<EOU>", 0.9, 1.0), (" ", 1.0, 1.1)]
+    out, eou = asr._filter_tokens(toks, sess)
+    assert eou and out == [("the", 0.1, 0.2), (" end", 0.3, 0.4), (" ", 1.0, 1.1)]
+    assert asr.timing_offset_ms == -370.0  # calibrated default
+    assert ParakeetEOUASR(timing_offset_ms=0).timing_offset_ms == 0.0
 
 
 def test_defaults():
@@ -133,3 +144,14 @@ def test_real_pipeline_asr_eou_turn(asr, speech):
     turn = stats["turns"][0]
     assert turn["reason"] == "asr_eou", turn
     assert "fox" in turn["text"]
+
+
+def test_real_token_timings(asr, speech):
+    asr.reset()
+    ups = []
+    for i in range(0, len(speech), 1280):
+        ups += asr.accept(speech[i : i + 1280])
+    ups += asr.flush()
+    assert asr.emits_timings
+    text, _ = check_timings(ups, len(speech) / 16000)
+    assert "fox" in text.split()

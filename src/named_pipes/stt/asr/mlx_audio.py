@@ -62,6 +62,45 @@ in flight; it rebuilds the same state as the constructor). Otherwise
 the engine calls right after the previous turn ends, so session construction
 stays off the latency-critical path of the next turn.
 
+Token timings (``emits_timings``, Nemotron sessions only). The session API
+returns bare text deltas, so the adapter wraps the session's model in a thin
+proxy (:class:`_JointTap`) that records, for every RNN-T joint evaluation, the
+global encoder-frame index being decoded (chunks popped so far + the
+session's ``_frame``). After each ``step`` the recorded joint outputs are
+argmax-ed in one batched call and replayed through the session's own
+emission rule (non-blank, ``tokenizer.decode``, first piece left-stripped);
+when the replayed pieces equal the step's deltas, each token gets the span
+``[frame, frame + 1) x 80 ms`` (encoder frame = subsampling x hop). If they
+ever disagree (an mlx-audio change), the step's tokens fall back to the last
+recorded frame. Times then follow the text through the adapter's cleaning
+(tag stripping, whitespace collapsing) via
+:class:`~named_pipes.stt.asr._timing.CharTimeline`, so the timing texts always
+concatenate to the emitted text. ``timing_offset_ms`` (signed, default: the
+per-model calibration below) is added to every time. Voxtral sessions and
+unknown session types emit no timings.
+
+Calibration: ``VoicePipeline(asr=<name>, vad="energy", turn="silence")`` over
+4 clips of single words synthesised with macOS ``say`` (trimmed, joined with
+80-250 ms gaps and one 600 ms pause; 35 words), registry-default delays.
+Raw frame times were early/late by the mean signed start error below, which
+the default offset removes (residuals after calibration in parentheses;
+``say`` concatenations are out of domain, so treat them as indicative):
+
+=================  ========  ======  ==========================================
+registry name      delay     raw     default (start MAE / end MAE, %<=50/100 ms)
+=================  ========  ======  ==========================================
+nemotron-en        160 ms    +520    -520 ms (120 / 285 ms, 26% / 44%)
+nemotron-3.5       560 ms    +456    -460 ms (113 / 283 ms, 29% / 56%)
+nemotron-unified   560 ms    +320    -320 ms (58 / 290 ms, 55% / 91%)
+parakeet-eou       160 ms    +373    -370 ms (148 / 271 ms, 20% / 40%)
+=================  ========  ======  ==========================================
+
+(raw = mean signed start error in ms without an offset.) RNN-T emits a
+token after hearing it, so the bias is large and positive; ends come out
+early by roughly the word length minus 80 ms. Other delays shift the bias;
+recalibrate when changing ``transcription_delay_ms``. Models not in
+``DEFAULT_TIMING_OFFSETS_MS`` get ``FALLBACK_TIMING_OFFSET_MS``.
+
 Caveats: everything runs on the caller's thread (mlx-audio allows ``feed`` on
 another thread, but this pipeline keeps all Metal work on one). Nemotron
 sessions refuse more than 30 s of queued input, so very large ``accept`` calls
@@ -75,6 +114,7 @@ import re
 
 import numpy as np
 
+from named_pipes.stt.asr._timing import CharTimeline, shift
 from named_pipes.stt.pipeline.base import (
     SAMPLE_RATE,
     ASRUpdate,
@@ -89,6 +129,83 @@ _TAG_RE = re.compile(
 _WS_RE = re.compile(r"\s+")
 _MAX_FEED_S = 8.0  # slice size for very large accepts (Nemotron caps its queue at 30 s)
 
+#: Calibrated ``timing_offset_ms`` per model (see the module docstring).
+DEFAULT_TIMING_OFFSETS_MS: dict[str, float] = {
+    "nvidia/nemotron-speech-streaming-en-0.6b": -520.0,
+    "mlx-community/nemotron-3.5-asr-streaming-0.6b-8bit": -460.0,
+    "mlx-community/nemotron-labs-unified-asr-0.6b-8bit": -320.0,
+}
+#: Fallback for models without a calibration.
+FALLBACK_TIMING_OFFSET_MS = -400.0
+
+
+def _n_nonspace(text: str) -> int:
+    return sum(1 for ch in text if not ch.isspace())
+
+
+class _JointTap:
+    """Proxy for a ``NemotronStreamingSession``'s model that records the global
+    encoder frame (and output) of every RNN-T joint evaluation.
+
+    Everything except ``joint`` is forwarded to the wrapped model, so the
+    session (and its buffered encoder state) behave exactly as before.
+    """
+
+    def __init__(self, model, session):
+        self._model = model
+        self._session = session
+        self.reset()
+
+    def reset(self) -> None:
+        self.frames: list[int] = []
+        self.outs: list = []
+        self._head = None  # chunk currently being decoded (identity)
+        self._base = 0  # frames in the chunks before it
+
+    def clear(self) -> None:
+        self.frames = []
+        self.outs = []
+
+    def __getattr__(self, name):
+        if name.startswith("__") or name in ("_model", "_session"):
+            raise AttributeError(name)
+        return getattr(self._model, name)
+
+    def joint(self, feature, output):
+        out = self._model.joint(feature, output)
+        s = self._session
+        head = s._encoded[0]
+        if head is not self._head:
+            if self._head is not None:
+                self._base += int(self._head.shape[1])
+            self._head = head
+        self.frames.append(self._base + int(s._frame))
+        self.outs.append(out)
+        return out
+
+    def replay(self, has_text: bool) -> list[tuple[str, int]]:
+        """``(piece, frame)`` for the evaluations since :meth:`clear` that
+        emitted text, by the session's own rule."""
+        if not self.outs:
+            return []
+        import mlx.core as mx
+        from mlx_audio.stt.models.nemotron_asr import tokenizer
+
+        flat = mx.concatenate([o.reshape(1, -1) for o in self.outs], axis=0)
+        preds = mx.argmax(flat, axis=-1).tolist()
+        blank, vocab = self._model.blank_id, self._model.vocabulary
+        out = []
+        for frame, pred in zip(self.frames, preds):
+            if pred == blank:
+                continue
+            text = tokenizer.decode([pred], vocab)
+            if not has_text:
+                text = text.lstrip()
+            if text:
+                has_text = True
+                out.append((text, frame))
+        return out
+
 
 class MLXAudioStreamingASR(StreamingASR):
     """Any mlx-audio model exposing ``create_streaming_session``.
@@ -102,6 +219,8 @@ class MLXAudioStreamingASR(StreamingASR):
             or LM tokens). Larger means fewer Python round trips.
         max_steps: hard cap on ``step`` calls per ``accept``/``flush``.
         patience: empty steps tolerated by the generic stopping rule.
+        timing_offset_ms: signed correction added to token times (default:
+            the model's calibrated value, see the module docstring).
         Any other option is forwarded to ``create_streaming_session`` if the
         factory accepts it (e.g. ``att_context_size`` for Unified,
         ``max_tokens`` for Voxtral), otherwise ignored.
@@ -119,9 +238,15 @@ class MLXAudioStreamingASR(StreamingASR):
         max_decode_tokens: int = 64,
         max_steps: int = 4096,
         patience: int = 2,
+        timing_offset_ms: float | None = None,
         **options,
     ):
         self.model = model or "nvidia/nemotron-speech-streaming-en-0.6b"
+        self.timing_offset_ms = (
+            float(timing_offset_ms)
+            if timing_offset_ms is not None
+            else self._default_timing_offset_ms()
+        )
         self.transcription_delay_ms = transcription_delay_ms
         self.language = language
         self.max_decode_tokens = int(max_decode_tokens)
@@ -135,6 +260,9 @@ class MLXAudioStreamingASR(StreamingASR):
         self._resampler: StreamResampler | None = None
         self._native_sr = SAMPLE_RATE
         self._kind = "generic"
+        self._frame_s = 0.08
+        self._fed_s = 0.0  # native audio fed this utterance, seconds
+        self._tl = CharTimeline()
         self._reset_text()
 
     # ------------------------------------------------------------------
@@ -176,6 +304,15 @@ class MLXAudioStreamingASR(StreamingASR):
         self.emits_eou = self._kind == "voxtral"
         self.latency_ms = self._infer_latency(session)
         self._session = session
+        self.emits_timings = self._tap(session) is not None
+        if self.emits_timings:
+            try:
+                pre, enc = m.preprocessor_config, m.encoder_config
+                self._frame_s = (
+                    enc.subsampling_factor * pre.hop_length / pre.sample_rate
+                )
+            except AttributeError:
+                self._frame_s = 0.08
 
     def reset(self) -> None:
         self._reset_text()
@@ -186,8 +323,12 @@ class MLXAudioStreamingASR(StreamingASR):
         s = self._session
         if s is not None and hasattr(s, "reset"):
             s.reset()
+            tap = getattr(s, "model", None)
+            if isinstance(tap, _JointTap):
+                tap.reset()
         else:
             self._session = self._new_session()
+            self._tap(self._session)
 
     def close(self) -> None:
         self._session = None
@@ -221,8 +362,10 @@ class MLXAudioStreamingASR(StreamingASR):
             if self._session is None or self._session.done:
                 # Previous session ended on a model EOS: continue in a new one.
                 self._session = self._new_session()
+                self._tap(self._session)
                 self._segment_break = bool(self._text)
             self._session.feed(piece)
+            self._fed_s += piece.size / self._native_sr
             updates.extend(self._drain(final=False))
         return updates
 
@@ -244,6 +387,24 @@ class MLXAudioStreamingASR(StreamingASR):
         self._pending_prefix = ""  # held back while it may be a language tag
         self._segment_break = False
         self._ws = ""  # trailing whitespace held back until more text follows
+        self._fed_s = 0.0
+        self._tl.reset()
+
+    def _default_timing_offset_ms(self) -> float:
+        return DEFAULT_TIMING_OFFSETS_MS.get(self.model, FALLBACK_TIMING_OFFSET_MS)
+
+    def _tap(self, session) -> _JointTap | None:
+        """Install the frame-recording proxy on a Nemotron session (once)."""
+        if self._kind != "nemotron":
+            return None
+        m = getattr(session, "model", None)
+        if isinstance(m, _JointTap):
+            return m
+        if m is None or not hasattr(m, "joint") or not hasattr(session, "_frame"):
+            return None
+        tap = _JointTap(m, session)
+        session.model = tap
+        return tap
 
     def _load_source(self) -> str:
         """Path or repo handed to ``mlx_audio.stt.load`` (subclasses may convert)."""
@@ -256,6 +417,46 @@ class MLXAudioStreamingASR(StreamingASR):
     def _filter_deltas(self, deltas: list[str], session) -> tuple[list[str], bool]:
         """Hook: drop control tokens from raw deltas; return (deltas, eou)."""
         return deltas, False
+
+    def _filter_tokens(
+        self, tokens: list[tuple[str, float, float]], session
+    ) -> tuple[list[tuple[str, float, float]], bool]:
+        """Hook: like :meth:`_filter_deltas` on ``(text, start, end)`` tokens.
+
+        The default runs :meth:`_filter_deltas` and keeps the times when it
+        returns one delta per token (else the times of the last token)."""
+        texts = [t[0] for t in tokens]
+        out, eou = self._filter_deltas(texts, session)
+        if out == texts:
+            return tokens, eou
+        if len(out) == len(tokens):
+            return [(o, t[1], t[2]) for o, t in zip(out, tokens)], eou
+        last = tokens[-1][1:] if tokens else (0.0, 0.0)
+        return [(o, *last) for o in out], eou
+
+    def _step_tokens(self, s, budget: int) -> list[tuple[str, float, float]]:
+        """One ``step``; returns its deltas as ``(text, start, end)`` (times in
+        seconds on the session clock, offset applied; 0 when untimed)."""
+        tap = getattr(s, "model", None) if self.emits_timings else None
+        if not isinstance(tap, _JointTap):
+            return [(d, 0.0, 0.0) for d in s.step(max_decode_tokens=budget)]
+        has_text = bool(getattr(s, "_has_text", False))
+        tap.clear()
+        out = s.step(max_decode_tokens=budget)
+        if not out:
+            tap.clear()
+            return []
+        pieces = tap.replay(has_text)
+        if [p[0] for p in pieces] == list(out):
+            frames = [p[1] for p in pieces]
+        else:  # replay disagrees with the session: coarse fallback
+            frames = [tap.frames[-1] if tap.frames else 0] * len(out)
+        tap.clear()
+        off, fs, hi = self.timing_offset_ms / 1000.0, self._frame_s, self._fed_s
+        return [
+            (d, shift(f * fs, off, hi), shift((f + 1) * fs, off, hi))
+            for d, f in zip(out, frames)
+        ]
 
     def _new_session(self):
         return self._m.create_streaming_session(**self._session_kwargs)
@@ -305,12 +506,16 @@ class MLXAudioStreamingASR(StreamingASR):
         empty = 0
         budget = max(self.max_decode_tokens, 1)
         eou = False
+        timed = self.emits_timings
         for _ in range(self.max_steps):
-            out = s.step(max_decode_tokens=budget)
+            out = self._step_tokens(s, budget)
             if out:
-                out, tok_eou = self._filter_deltas(out, s)
+                out, tok_eou = self._filter_tokens(out, s)
                 eou = eou or tok_eou
-                deltas.extend(out)
+                for d, t0, t1 in out:
+                    deltas.append(d)
+                    if timed:
+                        self._tl.push(d, t0, t1)
             if s.done:
                 eou = eou or not final  # model EOS mid-stream
                 break
@@ -326,7 +531,13 @@ class MLXAudioStreamingASR(StreamingASR):
         text = self._clean("".join(deltas))
         updates: list[ASRUpdate] = []
         if text or eou:
-            updates.append(ASRUpdate(delta=text, eou=eou and self.emits_eou))
+            updates.append(
+                ASRUpdate(
+                    delta=text,
+                    eou=eou and self.emits_eou,
+                    timings=self._tl.take(text) if timed and text else None,
+                )
+            )
         if final and self._pending_prefix:
             # Stream ended while holding a tag-like prefix: release it.
             rest = _WS_RE.sub(" ", self._pending_prefix).strip()
@@ -335,7 +546,11 @@ class MLXAudioStreamingASR(StreamingASR):
                 rest = " " + rest
             if rest:
                 self._text += rest
-                updates.append(ASRUpdate(delta=rest))
+                updates.append(
+                    ASRUpdate(
+                        delta=rest, timings=self._tl.take(rest) if timed else None
+                    )
+                )
         return updates
 
     def _clean(self, delta: str) -> str:
@@ -355,7 +570,10 @@ class MLXAudioStreamingASR(StreamingASR):
                 self._pending_prefix = buf  # may be a tag split across deltas
                 return ""
             self._pending_prefix = ""
-            delta = _TAG_RE.sub("", buf, count=1).lstrip()
+            tag = _TAG_RE.match(buf)
+            if tag:
+                self._tl.drop(_n_nonspace(tag.group(0)))
+            delta = (buf[tag.end() :] if tag else buf).lstrip()
             if not delta:
                 return ""
         elif self._segment_break:

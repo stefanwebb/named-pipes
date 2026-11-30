@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import types
 
 import pytest
+from _stt_timing_helpers import check_timings
 
 from named_pipes.stt.asr.parakeet_tdt import ParakeetTDTASR
 
@@ -33,6 +35,34 @@ def test_join():
     assert ParakeetTDTASR._join("a b", " c ") == "a b c"
     assert ParakeetTDTASR._join("", "c") == "c"
     assert ParakeetTDTASR._join("a", "") == "a"
+
+
+def test_timings_cover_committed_and_current_tokens():
+    asr = ParakeetTDTASR(timing_offset_ms=-100)
+    asr._audio_len = 16000 * 3
+    asr._committed_toks = [(" Hello", 0.2, 0.5), (" world.", 0.6, 0.9)]
+    asr._cur_toks = [(" Ag", 1.5, 1.6), ("ain", 1.6, 1.8)]
+    got = asr._timings("Hello world. Again")
+    assert [t.text for t in got] == ["Hello", " world.", " Ag", "ain"]
+    assert got[0].start == pytest.approx(0.1) and got[-1].end == pytest.approx(1.7)
+
+
+def test_stream_tokens_map_mel_frames_back_to_audio():
+    asr = ParakeetTDTASR(timing_offset_ms=0)
+    asr._m = types.SimpleNamespace(
+        preprocessor_config=types.SimpleNamespace(hop_length=160, sample_rate=16000),
+        encoder_config=types.SimpleNamespace(subsampling_factor=8),
+    )
+    # Two add_audio calls: the first produced mel frames 0-64 from sample 0,
+    # the second starts at mel 65 but at sample 10240 (one centring frame).
+    asr._mel_segs = [(0, 0), (65, 10240)]
+    tok = types.SimpleNamespace(text=" a", start=0.0, end=0.08)
+    ((text, t0, t1),) = asr._stream_toks([tok], frame0=9)  # mel 72
+    assert text == " a"
+    assert t0 == pytest.approx(0.64 + 7 * 0.01)
+    assert t1 == pytest.approx(t0 + 0.08)
+    ((_, t0, _),) = asr._stream_toks([tok], frame0=2)  # mel 16, first call
+    assert t0 == pytest.approx(0.16)
 
 
 def _cached() -> bool:
@@ -125,3 +155,19 @@ def _check_transcript(asr, speech):
         got = _words(text)
         for w in ("quick", "brown", "fox", "lazy", "dog", "table", "seven"):
             assert w in got, text
+
+
+@pytest.mark.parametrize("mode", ["rerun", "stream"])
+def test_real_token_timings(mode, speech, loaded):
+    asr = _with_mode(loaded, mode)
+    try:
+        asr.reset()
+        ups = []
+        for i in range(0, len(speech), 1280):
+            ups += asr.accept(speech[i : i + 1280])
+        ups += asr.flush()
+        text, _ = check_timings(ups, len(speech) / 16000)
+        assert {"quick", "fox", "dog"} <= _words(text)
+    finally:
+        if mode == "stream":
+            asr._m.encoder.set_attention_model("rel_pos")

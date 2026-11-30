@@ -134,7 +134,7 @@ work immediately.
 |---|---|
 | `speech_start` | The VAD opens a turn |
 | `token` | One transcribed fragment (`text`) |
-| `speech` | Running transcript for the turn (`text`). `revised: true` when the recognizer rewrote earlier text. `words` when alignment is on |
+| `speech` | Running transcript for the turn (`text`). `revised: true` when the recognizer rewrote earlier text. `words` with per-word timings, tagged `words_source`: `asr` (live, from the recognizer) or `aligner` (refined) |
 | `speech_pause` | A pause happened but the turn was judged incomplete (`turn_prob`, `silence_ms`) |
 | `speech_resume` | Speech continued after a `speech_pause` |
 | `speech_end` | The turn is complete and its final text has been sent (fields below) |
@@ -144,6 +144,7 @@ work immediately.
 - `turn_prob`, `text`, `abs_start`, `abs_end`, `speech_ms`
 - `endpoint_ms`: silence between the last voiced frame and the decision
 - `first_token_ms`, `flush_ms`, `asr_compute_ms`, `turn_compute_ms`, `pauses`
+- `asr_words`: the recognizer's final word timings (absolute epoch seconds), when it emits timings
 
 **Response events**
 
@@ -178,7 +179,8 @@ Extends `PipelineConfig` (`named_pipes.stt.pipeline`) with server-level settings
 | `max_turn_s` | `120.0` | Safety cap on one turn's length |
 | `device` | `None` | Initial input device (`None` = host default) |
 | `align` | `False` | Attach per-word forced-alignment timestamps to `speech` events |
-| `align_language` / `align_model` | `"English"` / `"mlx-community/Qwen3-ForcedAligner-0.6B-4bit"` | Forced-aligner settings |
+| `aligner` | `"qwen3"` | Forced aligner for `align=True`: `qwen3`, `qwen3-8bit`, `ctc-en`, `mms` |
+| `aligner_model` / `aligner_options` | `None` / `{}` | Override the aligner's model; constructor options (e.g. `{"language": "fr"}`) |
 | `preload` | `True` | Load the pipeline in the background at construction |
 | `verbose` | `True` | Print loading, status and per-turn latency |
 
@@ -186,6 +188,7 @@ Legacy keys are still accepted:
 - `model_path` maps to `asr_model`.
 - `temperature` goes into `asr_options`.
 - `vad_onset` and `vad_offset`, counted in 32 ms frames, map to `vad_onset_ms` and `max_silence_ms`.
+- `align_model` maps to `aligner_model`; `align_language` goes into `aligner_options["language"]`.
 
 ---
 
@@ -290,6 +293,11 @@ each component.
 - **CC-BY-4.0 models (Parakeet TDT, Kyutai):** require attribution.
 - **`hush`:** downloads a prebuilt native library. It is pinned by SHA-256 and
   built for macOS arm64 only.
+- **`mms` aligner:** MMS-FA weights are CC-BY-NC-4.0 (non-commercial). Use
+  `ctc-en` or `qwen3` commercially.
+- **`ctc-forced-aligner`** (optional Viterbi speed-up): the Deskpai licence asks
+  for attribution and the licence file when redistributed. `num2words`
+  (number normalisation, optional) is LGPL.
 
 ## Wire example
 
@@ -324,27 +332,108 @@ with ToolClient("stt") as client:
     client.wait()  # block until server stops
 ```
 
+## Word timings
+
+Word timestamps come from two places, following the "two-tier refine" pattern:
+
+1. **The recognizer, live.** Recognizers with `emits_timings` attach per-token
+   times to their output. The server groups them into words and sends `speech`
+   events with `words` and `words_source: "asr"` as the transcript grows; the
+   final list is also in `speech_end` as `asr_words`.
+2. **A forced aligner, after the fact** (`align=True`, below). It replaces the
+   live timings with `words_source: "aligner"`.
+
+Recognizer timings are good for word **starts**. Most models emit a token
+after hearing the word, so their word **ends** are early (about 250–300 ms);
+use an aligner when ends matter. Each recognizer has a signed
+`timing_offset_ms` option, calibrated at its registry defaults.
+
+Measured on clips of single macOS `say` words joined with known gaps (exact
+labels; out of domain, so treat as a rough ranking):
+
+| Recognizer | Word-start error (mean) | Starts within 100 ms |
+|---|---|---|
+| `kroko-en` | 44 ms | 90% |
+| `zipformer-en` | 45 ms | 93% |
+| `kyutai` 1B | 50 ms | 91% |
+| `nemotron-unified` | 58 ms | 91% |
+| `parakeet-tdt` | 64 ms | 86% (the only one with accurate ends: 105 ms) |
+| `parakeet-unified`, `nemotron-3.5-streaming` | 83–93 ms | 67–74% |
+| `voxtral` | 91 ms | 57% |
+| `nemotron-3.5`, `nemotron-en`, `nemotron-streaming-sherpa`, `parakeet-eou` | 113–148 ms | 32–56% |
+
+No timings: `voxtral-mlx-audio`, and `moonshine-v2` unless
+`word_timestamps=True` (needs an extra model download; uncalibrated).
+
 ## Per-word timestamps (forced alignment)
 
-Set `align=True` to attach per-word absolute timestamps to `speech` events. The
-server re-aligns the utterance-so-far on each word boundary (coalesced, in a
-background thread) plus once at `speech_end`, using the MLX
-`mlx-community/Qwen3-ForcedAligner-0.6B-4bit` model via `mlx-audio`.
+Set `align=True` (or `cpipe --serve stt --aligner NAME`) to attach per-word
+absolute timestamps to `speech` events. The server re-aligns the
+utterance-so-far on each word boundary (coalesced, in a background thread)
+plus once at `speech_end`. The aligner runs in a spawned child process
+(`named_pipes.stt.aligner_process`), because two threads driving Metal in one
+process hang.
 
-Download the aligner model once:
+| `aligner` | Model | Licence | Notes |
+|---|---|---|---|
+| `qwen3` (default) | Qwen3-ForcedAligner-0.6B 4-bit, MLX | Apache-2.0 | 11 languages, 80 ms grid, ≤300 s; weakest in noise |
+| `qwen3-8bit` | same, 8-bit | Apache-2.0 | no measured accuracy gain over 4-bit |
+| `ctc-en` | wav2vec2-base-960h, CPU | Apache-2.0 | English; noise-robust |
+| `mms` | MMS-FA 300M, CPU | CC-BY-NC-4.0 | 1,130 languages via uroman; most accurate here; non-commercial |
 
-    hf download mlx-community/Qwen3-ForcedAligner-0.6B-4bit
+`ctc-en` and `mms` need `pip install "named-pipes[align]"`
+(`ctc-forced-aligner` optionally speeds up their Viterbi step). Download weights
+once, e.g. `hf download mlx-community/Qwen3-ForcedAligner-0.6B-4bit`.
+
+Every aligner returns one timing per whitespace word of the transcript,
+spelled as given (numbers and punctuation are normalised internally and mapped
+back), then applies `named_pipes.stt.align.postprocess`: outlier repair
+(`repair=False` to disable) and a calibrated per-model offset (`offset_ms`,
+`end_offset_ms`). Batch alignment of files: `python -m named_pipes.stt.align`.
+
+Accuracy on the same labelled clips (word-start / word-end error in ms, after
+postprocessing):
+
+| `aligner` | Clean | White noise 10 dB | White noise 0 dB | Speed (ms per s of audio) |
+|---|---|---|---|---|
+| `qwen3` | 28 / 32 | 49 / 117 | 152 / 284 | 10 (MLX) |
+| `ctc-en` | 34 / 36 | 34 / 44 | 35 / 72 | 13 (CPU) |
+| `mms` | 25 / 44 | 26 / 43 | 39 / 68 | 37 (CPU) |
+
+Qwen3 is fastest and best on clean audio but degrades sharply in noise (a few
+words more than 1 s off at 0 dB); the CTC aligners barely move.
 
 `speech` events then include a `words` array:
 
-    {"event": "speech", "text": "hello world",
+    {"event": "speech", "text": "hello world", "words_source": "aligner",
      "words": [{"word": "hello", "start": 1750540000.080, "end": 1750540000.480},
                {"word": "world", "start": 1750540000.560, "end": 1750540000.800}]}
 
-`start`/`end` are absolute Unix epoch seconds (millisecond precision). The
-aligner's intrinsic resolution is 80 ms. If alignment is disabled or the model
-is unavailable, `speech` events are emitted without `words` and transcription is
-unaffected.
+`start`/`end` are absolute Unix epoch seconds (millisecond precision). If
+alignment is disabled or the model is unavailable, `speech` events carry only
+the recognizer's own timings (`words_source: "asr"`, where supported) and
+transcription is unaffected.
+
+## Batch alignment
+
+`python -m named_pipes.stt.align` aligns whole files with any aligner:
+
+```bash
+python -m named_pipes.stt.align talk.wav --text-file talk.txt --format srt
+python -m named_pipes.stt.align clips/*.wav --aligner ctc-en --format ctm   # sibling .txt transcripts
+python -m named_pipes.stt.align meeting.wav --asr parakeet-tdt -o meeting.json  # no transcript
+```
+
+- **Transcript:** `--text`, `--text-file`, a sibling `<audio>.txt`, or else the
+  recognizer given by `--asr`.
+- **Long audio** (over the aligner's limit, or `--max-chunk-s`) is cut at the
+  longest silences found by `--vad` (default `silero`). With a known
+  transcript, a recognizer pass (`--asr`) decides which words fall in which
+  chunk; the known words are what get aligned.
+- **Output:** `--format json|srt|vtt|ctm|tsv`, to stdout for one file or
+  `<audio>.<format>` beside each file.
+
+From Python: `named_pipes.stt.align.batch.align_audio(audio, aligner, text, asr=..., vad=...)`.
 
 ## Legacy Moonshine server
 

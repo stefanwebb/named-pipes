@@ -67,6 +67,26 @@ huggingface-hub 2.5.0 and numpy 2.3.5 (the main environment's versions).
    (``weakref.finalize``) send quit and then kill + reap it, and the worker
    exits by itself when its stdin closes (parent died).
 
+Token timings (``emits_timings``): text token ``k`` (the ``k``-th 80 ms
+frame after :meth:`reset`, excluding the 2.6B's silence prefix) gets the raw
+span ``[k x 80 ms - delay, +80 ms)`` (``delay`` = ``audio_delay_seconds``
+from the model config), computed in the engine and carried on the worker's
+``text`` events as ``t0``/``t1``. A whitespace-only token is held and
+prepended to the next one, so word boundaries survive
+:func:`~named_pipes.stt.pipeline.base.tokens_to_words`. ``timing_offset_ms``
+(signed) is added to every time.
+
+Calibration (``timing_offset_ms`` default, 1B, worker mode): measured through
+``VoicePipeline(asr="kyutai", vad="energy", turn="silence")`` on 4 clips of
+single words synthesised with macOS ``say`` (trimmed, joined with 80-250 ms
+gaps and one 600 ms pause; 35 words). Raw times (already minus the 0.5 s
+delay) were still +440 ms late on average at word starts, so the default is
+-440 ms; after it, start MAE 50 ms (58% within 50 ms, 91% within 100 ms),
+end MAE 279 ms (one 80 ms span per token under-estimates word ends). ``say``
+concatenations are out of domain; treat the numbers as indicative. The 2.6B
+was not measured (it reuses the 1B default, which is likely wrong for its
+2.5 s delay).
+
 Both modes share the Hugging Face cache. Measured for the 1B on an M5
 (16 GB), 7.1 s ``say`` clip, 80 ms chunks, MLX Mimi: RTF 0.32-0.36 in both
 modes; first text ~0.85 s after speech onset (0.5 s model delay + the first
@@ -92,11 +112,19 @@ import weakref
 
 import numpy as np
 
-from named_pipes.stt.pipeline.base import ASRUpdate, StreamingASR, StreamResampler
+from named_pipes.stt.asr._timing import shift
+from named_pipes.stt.pipeline.base import (
+    ASRUpdate,
+    StreamingASR,
+    StreamResampler,
+    TokenTiming,
+)
 
 _KYUTAI_SR = 24000
 _WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kyutai_worker.py")
 _ENV_PYTHON = "NAMED_PIPES_KYUTAI_PYTHON"
+#: Calibrated ``timing_offset_ms`` (module docstring).
+DEFAULT_TIMING_OFFSET_MS = -440.0
 
 
 def _terminate(proc: subprocess.Popen, grace_s: float = 5.0) -> None:
@@ -132,7 +160,10 @@ class KyutaiASR(StreamingASR):
     silence_credit: count already-fed trailing silence towards the drain.
     sync: worker mode only — wait for each chunk to be processed (True).
     timeout_s / load_timeout_s: worker response timeouts.
+    timing_offset_ms: signed correction added to token times (calibrated).
     """
+
+    emits_timings = True
 
     def __init__(
         self,
@@ -148,6 +179,7 @@ class KyutaiASR(StreamingASR):
         sync: bool = True,
         timeout_s: float = 60.0,
         load_timeout_s: float = 1800.0,
+        timing_offset_ms: float = DEFAULT_TIMING_OFFSET_MS,
         **_options,
     ):
         self.model = model or "kyutai/stt-1b-en_fr-mlx"
@@ -162,6 +194,9 @@ class KyutaiASR(StreamingASR):
         self.sync = bool(sync)
         self.timeout_s = float(timeout_s)
         self.load_timeout_s = float(load_timeout_s)
+        self.timing_offset_ms = float(timing_offset_ms)
+        self._ws_hold: dict | None = None  # whitespace-only token held back
+        self._audio_s = 0.0  # audio accepted since reset
         big = "2.6b" in self.model.lower()
         self.latency_ms = 2500 if big else 500
         self.emits_eou = self.vad and not big
@@ -339,20 +374,46 @@ class KyutaiASR(StreamingASR):
     # Streaming
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _to_updates(events: list[dict]) -> list[ASRUpdate]:
+    def _text_update(self, e: dict) -> ASRUpdate | None:
+        """Delta (with its timing when the event carries one) for a text event.
+
+        Whitespace-only pieces are held and prepended to the next piece."""
+        if self._ws_hold is not None:
+            held, self._ws_hold = self._ws_hold, None
+            e = {**e, "s": held["s"] + e["s"], "t0": held.get("t0", e.get("t0"))}
+        text = e["s"]
+        if not text.strip():
+            self._ws_hold = e
+            return None
+        if "t0" not in e or e["t0"] is None:  # older worker: no times
+            return ASRUpdate(delta=text)
+        off, hi = self.timing_offset_ms / 1000.0, self._audio_s
+        t0 = shift(float(e["t0"]), off, hi)
+        t1 = shift(float(e.get("t1", e["t0"])), off, hi)
+        return ASRUpdate(delta=text, timings=[TokenTiming(text, t0, max(t0, t1))])
+
+    def _to_updates(self, events: list[dict], final: bool = False) -> list[ASRUpdate]:
         out = []
         for e in events:
             if e["ev"] == "text":
-                out.append(ASRUpdate(delta=e["s"]))
+                u = self._text_update(e)
+                if u is not None:
+                    out.append(u)
             elif e["ev"] == "eou":
                 out.append(ASRUpdate(eou=True))
             elif e["ev"] == "error":
                 raise RuntimeError(f"Kyutai worker error: {e.get('msg')}")
+        if final and self._ws_hold is not None:
+            held, self._ws_hold = self._ws_hold, None
+            t = shift(float(held.get("t0") or 0.0), self.timing_offset_ms / 1000.0)
+            timings = [TokenTiming(held["s"], t, t)] if "t0" in held else None
+            out.append(ASRUpdate(delta=held["s"], timings=timings))
         return out
 
     def reset(self) -> None:
         self._rs.reset()
+        self._ws_hold = None
+        self._audio_s = 0.0
         if self._engine is not None:
             self._engine.reset()
         elif self._proc is not None:
@@ -368,6 +429,7 @@ class KyutaiASR(StreamingASR):
         a = np.asarray(audio, dtype=np.float32).reshape(-1)
         if a.size == 0:
             return []
+        self._audio_s += a.size / 16000
         pcm = self._rs(a)
         if self._engine is not None:
             return self._to_updates(self._engine.feed(pcm))
@@ -382,14 +444,14 @@ class KyutaiASR(StreamingASR):
 
     def flush(self) -> list[ASRUpdate]:
         if self._engine is not None:
-            return self._to_updates(self._engine.flush())
+            return self._to_updates(self._engine.flush(), final=True)
         if self._proc is None:
             return []
         return self._guard(self._flush_worker)
 
     def _flush_worker(self) -> list[ASRUpdate]:
         self._send(b"F")
-        return self._to_updates(self._wait({"flushed"}, self.timeout_s))
+        return self._to_updates(self._wait({"flushed"}, self.timeout_s), final=True)
 
     def describe(self) -> dict:
         d = super().describe()

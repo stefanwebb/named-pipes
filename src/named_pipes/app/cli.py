@@ -184,6 +184,7 @@ def _print_stt_components() -> None:
         "turn": "End-of-turn detectors (--turn)",
         "denoiser": "Denoisers, VAD/turn path (--denoiser)",
         "isolator": "Target-speaker isolators (--isolator)",
+        "aligner": "Forced aligners (--aligner)",
     }
     for kind, entries in catalogue().items():
         print(titles.get(kind, kind))
@@ -272,6 +273,7 @@ Examples:
   cpipe tts cancel --no-wait                   stop speaking (barge-in)
   cpipe --serve stt                            start the STT server with defaults
   cpipe --serve stt --align                    start STT with per-word timestamps
+  cpipe --serve stt --aligner ctc-en           ... aligned by wav2vec2 CTC (CPU)
   cpipe --serve stt --asr nemotron-en --turn smart-turn --denoiser gtcrn
                                                STT with a custom voice pipeline
   cpipe --stt-components                       list STT pipeline components
@@ -373,6 +375,12 @@ Examples:
         action="store_true",
         help="with --serve stt: attach per-word forced-alignment timestamps to speech events",
     )
+    parser.add_argument(
+        "--aligner",
+        metavar="NAME",
+        help="with --serve stt: forced aligner for --align (qwen3, qwen3-8bit, ctc-en, "
+        "mms; see --stt-components); implies --align",
+    )
     for flag, kind in (
         ("--asr", "streaming recognizer"),
         ("--vad", "voice activity detector"),
@@ -453,12 +461,14 @@ Examples:
             value = getattr(args, key)
             if value:
                 overrides[key] = value
+        if args.aligner:
+            overrides["aligner"] = args.aligner
         if args.stt_json:
             overrides.update(json.loads(args.stt_json))
         _serve(
             args.serve,
             verbose=args.verbose,
-            align=args.align,
+            align=args.align or bool(args.aligner),
             tts_model=args.tts_model,
             tts_voice=args.tts_voice,
             isolate=args.isolate,

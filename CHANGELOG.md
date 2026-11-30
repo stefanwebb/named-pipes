@@ -13,9 +13,13 @@
 - **`cpipe --serve tts` options** — `--tts-model`, `--tts-voice`, `--isolate`, `--no-speakers`; `cpipe --tts-models` lists the catalogue
 - **`named-pipes[pocket]` extra** (`pocket-tts>=4`); `[tts]` now needs `mlx-audio>=0.6.8`
 - `src/examples/tts_barge_in.py` — cancels TTS when the STT server hears the user
+- **Word timings from streaming recognizers** — `ASRUpdate.timings` (`TokenTiming`) and `StreamingASR.emits_timings`. Voxtral, Nemotron EN/3.5/Unified, Parakeet TDT/EOU, the sherpa-onnx recognizers and Kyutai now report per-token times, each with a calibrated `timing_offset_ms`. The server sends them live as `speech` events with `words` and `words_source: "asr"`, and `speech_end` carries `asr_words`. Word starts are accurate to roughly 45–150 ms depending on the model; ends are early for all but Parakeet TDT
+- **Forced aligners as registry components** (`kind="aligner"`): `qwen3` (default, MLX 4-bit), `qwen3-8bit`, `ctc-en` (wav2vec2, Apache-2.0) and `mms` (1,130 languages, non-commercial). Shared postprocessing normalises numbers and punctuation (mapped back to the original words), repairs outliers such as Qwen3's occasional >1 s misplacements, and applies calibrated offsets. Choose one with `STTConfig(aligner=...)` or `cpipe --serve stt --aligner NAME`; aligned words are sent with `words_source: "aligner"`. New `align` extra
+- **Batch forced alignment** — `python -m named_pipes.stt.align` aligns files to a given transcript (or a recognizer's), cuts long audio at silences, and writes JSON, SRT, VTT, CTM or TSV
 
 ### Fixes
 
+- **Parakeet TDT memory** — the MLX buffer cache is released between utterances and capped at 1 GB between re-decoding passes; an 18 s utterance peaked at 6.6 GB of memory before and 2.8 GB after
 - **MLX thread affinity** — the TTS model was loaded on the constructor thread and run on a worker thread, which fails on current MLX ("There is no Stream(gpu, 0) in current thread"). Loading, warm-up and synthesis now all run on one owner thread
 - The TTS server no longer imports `mlx_audio` or `sounddevice` at module import, so `named_pipes.tts` imports on Linux and in the TUI without the model stack. Model loading happens in the background (state `loading`); a load failure sets state `error` and is reported to clients instead of crashing the constructor
 - The TTS server falls back to no speakers (instead of failing) when no audio device is available

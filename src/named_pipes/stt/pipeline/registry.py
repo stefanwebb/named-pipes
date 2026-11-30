@@ -20,7 +20,7 @@ import importlib
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
-Kind = Literal["asr", "vad", "turn", "denoiser", "isolator"]
+Kind = Literal["asr", "vad", "turn", "denoiser", "isolator", "aligner"]
 
 
 @dataclass(frozen=True)
@@ -577,6 +577,74 @@ _add(
             "onto whoever talks first — call enroll() if that may be a competitor."
         ),
         requires=("sherpa-onnx",),
+    ),
+)
+
+
+# ---------------------------------------------------------------------------
+# Forced aligners (server ``align=True`` and ``python -m named_pipes.stt.align``)
+# ---------------------------------------------------------------------------
+
+_add(
+    "qwen3",
+    ComponentSpec(
+        kind="aligner",
+        target="named_pipes.stt.align.qwen3:Qwen3Aligner",
+        default_model="mlx-community/Qwen3-ForcedAligner-0.6B-4bit",
+        license="Apache-2.0",
+        languages="zh, en, yue, fr, de, it, ja, ko, pt, ru, es",
+        runtime=_MLX + ", mlx-audio",
+        description="Qwen3-ForcedAligner 0.6B, 4-bit — one forward pass, up to 300 s, 80 ms grid (default).",
+        caution=(
+            "Weak in noise: ends collapse and drift early (start MAE ~50 ms at 10 dB, "
+            "~150 ms at 0 dB on synthetic clips); outliers are repaired, not prevented."
+        ),
+        requires=("mlx-audio",),
+    ),
+)
+_add(
+    "qwen3-8bit",
+    ComponentSpec(
+        kind="aligner",
+        target="named_pipes.stt.align.qwen3:Qwen3Aligner",
+        default_model="mlx-community/Qwen3-ForcedAligner-0.6B-8bit",
+        license="Apache-2.0",
+        languages="zh, en, yue, fr, de, it, ja, ko, pt, ru, es",
+        runtime=_MLX + ", mlx-audio",
+        description="Qwen3-ForcedAligner 0.6B, 8-bit — same timing accuracy as 4-bit in our tests.",
+        caution="~0.3 GB more Metal memory than 4-bit for no measured accuracy gain.",
+        requires=("mlx-audio",),
+    ),
+)
+_add(
+    "ctc-en",
+    ComponentSpec(
+        kind="aligner",
+        target="named_pipes.stt.align.ctc:CTCAligner",
+        default_model="facebook/wav2vec2-base-960h",
+        license="Apache-2.0",
+        languages="English",
+        runtime="PyTorch (CPU); Viterbi via ctc-forced-aligner if installed, else NumPy",
+        description="wav2vec2 CTC + Viterbi — commercially safe English aligner, noise-robust.",
+        requires=("transformers", "torch"),
+    ),
+)
+_add(
+    "mms",
+    ComponentSpec(
+        kind="aligner",
+        target="named_pipes.stt.align.ctc:CTCAligner",
+        default_model="MahmoudAshraf/mms-300m-1130-forced-aligner",
+        license="CC-BY-NC-4.0",
+        languages="1,130 (romanised with uroman)",
+        runtime="PyTorch (CPU); Viterbi via ctc-forced-aligner if installed, else NumPy",
+        description="MMS-FA 300M — widest language coverage, most accurate and noise-robust here.",
+        caution=(
+            "Non-commercial licence (CC-BY-NC-4.0). ~2.5 GB peak RSS; ~40 ms per "
+            "second of audio on CPU. Pass language (ISO code) for uroman and numbers."
+        ),
+        requires=("transformers", "torch", "uroman"),
+        preset={"romanize": True},
     ),
 )
 

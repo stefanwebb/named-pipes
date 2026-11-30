@@ -12,9 +12,11 @@ import os
 import shutil
 import subprocess
 import tempfile
+import types
 
 import numpy as np
 import pytest
+from _stt_timing_helpers import check_timings, replay
 
 from named_pipes.stt.asr.sherpa import (
     SherpaOnlineASR,
@@ -23,6 +25,7 @@ from named_pipes.stt.asr.sherpa import (
     cached_snapshot_dir,
     default_tail_ms,
     resolve_repo,
+    token_timings,
 )
 
 SENTENCE = (
@@ -104,6 +107,38 @@ def test_registry_entry_builds():
     assert asr.repo == UNIFIED_560
 
 
+def test_token_timings_span_to_next_token_capped():
+    toks = token_timings([" HE", "LLO", " WORLD"], [0.40, 0.44, 1.00], -0.2)
+    assert toks[0] == (" HE", pytest.approx(0.2), pytest.approx(0.24))
+    assert toks[1] == ("LLO", pytest.approx(0.24), pytest.approx(0.32))  # capped
+    assert toks[2] == (" WORLD", pytest.approx(0.8), pytest.approx(0.88))
+    assert token_timings(["A"], []) == []
+
+
+def test_delta_timings_follow_text_and_lead_pad():
+    asr = SherpaOnlineASR("zipformer-en", timing_offset_ms=-100)
+    assert SherpaOnlineASR("kroko-en").timing_offset_ms == -350.0
+    asr.reset()
+    asr._lead_s, asr._audio_s = 0.2, 3.0
+    results = [
+        ("HELLO", [" HE", "LLO"], [0.6, 0.64]),
+        ("HELLO WORLD", [" HE", "LLO", " ", "WORLD"], [0.6, 0.64, 1.2, 1.2]),
+        ("YELLOW WORLD", [" YE", "LLOW", " WORLD"], [0.6, 0.64, 1.2]),
+    ]
+    rec = types.SimpleNamespace(is_ready=lambda s: False, is_endpoint=lambda s: False)
+    asr._rec, ups = rec, []
+    for text, tokens, ts in results:
+        rec.get_result_all = lambda s, r=(text, tokens, ts): types.SimpleNamespace(
+            text=r[0], tokens=r[1], timestamps=r[2]
+        )
+        ups += asr._decode()
+    assert ups[1].delta == " WORLD" and ups[1].timings[0].text == " WORLD"
+    assert ups[1].timings[0].start == pytest.approx(1.2 - 0.2 - 0.1)
+    assert ups[2].text == "YELLOW WORLD"  # revision: whole hypothesis
+    text, timings = replay(ups)
+    assert text == "YELLOW WORLD" and timings[0].start == pytest.approx(0.3)
+
+
 def _local(repo: str) -> str | None:
     d = cached_snapshot_dir(repo)
     if d is None:
@@ -150,6 +185,27 @@ def _stream(asr, audio):
     return text, deltas
 
 
+def test_real_token_timings_zipformer(wav_path):
+    from named_pipes.stt.pipeline.audio_io import load_audio
+
+    local = _local(ZIPFORMER)
+    if local is None:
+        pytest.skip(f"{ZIPFORMER} not in the Hugging Face cache")
+    asr = SherpaOnlineASR(model=local, tail_pad_ms=300)
+    asr.load()
+    try:
+        asr.reset()
+        audio = load_audio(wav_path)
+        ups = []
+        for i in range(0, len(audio), 1280):
+            ups += asr.accept(audio[i : i + 1280])
+        ups += asr.flush()
+        text, _ = check_timings(ups, len(audio) / 16000)
+        assert {"quick", "fox"} <= _words(text)
+    finally:
+        asr.close()
+
+
 def test_real_streaming_zipformer(wav_path):
     """Generic class on the small icefall Zipformer (runs before the 0.6B fixture loads)."""
     from named_pipes.stt.pipeline.audio_io import load_audio
@@ -190,6 +246,19 @@ def test_real_streaming_unified(unified, wav_path):
         assert {"quick", "brown", "fox", "lazy", "table"} <= _words(text), text
     unified.reset()
     assert unified.accept(np.zeros(8000, np.float32)) == []
+
+
+def test_real_token_timings_unified(unified, wav_path):
+    from named_pipes.stt.pipeline.audio_io import load_audio
+
+    audio = load_audio(wav_path)
+    unified.reset()
+    ups = []
+    for i in range(0, len(audio), 1280):
+        ups += unified.accept(audio[i : i + 1280])
+    ups += unified.flush()
+    text, _ = check_timings(ups, len(audio) / 16000)
+    assert {"quick", "fox"} <= _words(text)
 
 
 def test_pipeline_parakeet_unified(unified, wav_path, monkeypatch):

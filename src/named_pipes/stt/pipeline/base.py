@@ -131,6 +131,62 @@ class Component(ABC):
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class TokenTiming:
+    """One recognizer token (or word) with its time span.
+
+    ``text`` is the token exactly as it appears in the transcript, so that
+    concatenating the texts of an utterance's timings reproduces the transcript
+    (a word-initial token carries its leading space). ``start`` / ``end`` are
+    seconds from the first sample passed to ``accept()`` after ``reset()`` —
+    the recognizer's own clock for the utterance, pre-roll included.
+    """
+
+    text: str
+    start: float
+    end: float
+
+
+@dataclass(frozen=True)
+class WordTiming:
+    """One word with timestamps in seconds (relative to the audio it came from)."""
+
+    word: str
+    start: float
+    end: float
+
+
+def tokens_to_words(tokens: list[TokenTiming]) -> list[WordTiming]:
+    """Group transcript-ordered tokens into words.
+
+    A token starts a new word when it begins with whitespace, follows a
+    whitespace-only token, or is the first non-blank token. Punctuation-only
+    tokens attach to the preceding word.
+    Word text is stripped of surrounding whitespace.
+    """
+    words: list[WordTiming] = []
+    cur, start, end = "", 0.0, 0.0
+    space = False  # a whitespace-only token marks a boundary for the next one
+    for t in tokens:
+        piece = t.text
+        if not piece.strip():
+            space = space or bool(piece)
+            continue
+        new_word = (space or piece[:1].isspace()) and any(ch.isalnum() for ch in piece)
+        space = False
+        if cur and new_word:
+            words.append(WordTiming(cur.strip(), start, end))
+            cur = ""
+        if not cur:
+            start, end = t.start, t.end
+        else:
+            end = max(end, t.end)
+        cur += piece
+    if cur.strip():
+        words.append(WordTiming(cur.strip(), start, end))
+    return words
+
+
 @dataclass
 class ASRUpdate:
     """One increment of recognizer output.
@@ -141,11 +197,17 @@ class ASRUpdate:
     revision and derives a delta when the new text extends the old.
     ``eou`` marks an end-of-utterance signal from the recognizer itself (e.g.
     Parakeet Realtime EOU's ``<EOU>`` token or Voxtral's EOS).
+
+    ``timings`` (recognizers with ``emits_timings=True``) gives per-token time
+    spans: for a ``delta`` update, the timings of the tokens in that delta; for
+    a ``text`` update, the timings of the whole hypothesis (replacing any
+    earlier ones). ``None`` means no timing information in this update.
     """
 
     delta: str = ""
     text: str | None = None
     eou: bool = False
+    timings: list[TokenTiming] | None = None
 
 
 class StreamingASR(Component):
@@ -163,6 +225,8 @@ class StreamingASR(Component):
     sample_rate: int = SAMPLE_RATE
     #: True if ``ASRUpdate.eou`` is meaningful for this recognizer.
     emits_eou: bool = False
+    #: True if ``ASRUpdate.timings`` is filled (per-token time spans).
+    emits_timings: bool = False
     #: Algorithmic latency (lookahead) in ms, informational.
     latency_ms: int | None = None
 
@@ -176,7 +240,11 @@ class StreamingASR(Component):
 
     def describe(self) -> dict:
         d = super().describe()
-        d.update(emits_eou=self.emits_eou, latency_ms=self.latency_ms)
+        d.update(
+            emits_eou=self.emits_eou,
+            emits_timings=self.emits_timings,
+            latency_ms=self.latency_ms,
+        )
         return d
 
 
@@ -333,3 +401,37 @@ class BufferedEnhancer(Enhancer):
         if len(out) < len(audio):  # cannot happen with the initial pad, but be safe
             out = np.concatenate([out, np.zeros(len(audio) - len(out), np.float32)])
         return out
+
+
+# ---------------------------------------------------------------------------
+# Forced alignment
+# ---------------------------------------------------------------------------
+
+
+class Aligner(Component):
+    """Forced aligner: (audio, known transcript) → per-word time spans.
+
+    Batch, not streaming: each call aligns one whole segment. The server uses
+    one to refine recognizer timings after each turn (``align=True``), and
+    ``python -m named_pipes.stt.align`` uses one over files.
+
+    ``align`` returns one ``WordTiming`` per whitespace-separated word of
+    ``text``, in order, with the word spelled exactly as in ``text`` (aligners
+    that normalise internally — numbers spelled out, romanisation — map their
+    output back). Times are seconds relative to the start of ``audio``.
+    """
+
+    sample_rate: int = SAMPLE_RATE
+    #: Longest segment one call accepts, in seconds (``None``: no limit).
+    max_audio_s: float | None = None
+    #: Languages the aligner supports (informational, e.g. ``"11"``).
+    languages: str | None = None
+
+    @abstractmethod
+    def align(self, audio: np.ndarray, text: str) -> list[WordTiming]:
+        """Align ``text`` to 16 kHz mono float32 ``audio``."""
+
+    def describe(self) -> dict:
+        d = super().describe()
+        d.update(max_audio_s=self.max_audio_s, languages=self.languages)
+        return d

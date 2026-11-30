@@ -295,7 +295,7 @@ def test_stream_resampler_rate():
 
 def test_registry_lists_every_kind_and_builds_baselines():
     cat = registry.catalogue()
-    assert set(cat) == {"asr", "vad", "turn", "denoiser", "isolator"}
+    assert set(cat) == {"asr", "vad", "turn", "denoiser", "isolator", "aligner"}
     assert "voxtral" in cat["asr"] and "silero" in cat["vad"]
     vad = registry.build("vad", "energy")
     assert vad.name == "energy" and vad.frame_samples > 0

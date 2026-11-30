@@ -16,21 +16,49 @@ languages). One audio token is 80 ms; the decoder runs ``num_delay_tokens`` (6,
 ~480 ms) behind the audio, and ``flush`` feeds 17 tokens of right padding so the
 tail of the utterance is decoded. On a model EOS mid-utterance the decoder
 resets and re-prefills on the next audio, and the update carries ``eou=True``.
+
+Token timings (``emits_timings``). Decoder position ``p`` reads audio token
+``p`` (the first ``N_LEFT_PAD_TOKENS`` are left padding) and, with the fixed
+``num_delay_tokens`` delay, the text token it writes belongs to audio token
+``p - num_delay_tokens``. A text token sampled at position ``q`` therefore
+gets the raw time ``(q - N_LEFT_PAD_TOKENS - num_delay_tokens) x 80 ms`` from
+the first sample after ``reset()``, spanning one 80 ms token; after a
+mid-utterance EOS the clock continues from the audio consumed so far.
+``timing_offset_ms`` (signed) is added to every time.
+
+Calibration (``timing_offset_ms`` default): measured through
+``VoicePipeline(asr="voxtral", vad="energy", turn="silence")`` on 4 clips of
+single words synthesised with macOS ``say`` and concatenated with known gaps
+(80-250 ms, one 600 ms pause; 35 words). The raw grid times were late by
++457 ms on average (word starts): the text token appears around the end of
+the word plus ~170 ms, not at its onset, so the default is -460 ms. After it:
+start MAE 91 ms (43% within 50 ms, 57% within 100 ms); end MAE 299 ms (one
+80 ms token span per token under-estimates word ends). ``say`` concatenations
+are out of domain; treat the numbers as indicative.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-from named_pipes.stt.pipeline.base import ASRUpdate, StreamingASR
+from named_pipes.stt.asr._timing import shift
+from named_pipes.stt.pipeline.base import (
+    SAMPLE_RATE,
+    ASRUpdate,
+    StreamingASR,
+    TokenTiming,
+)
 
 N_LEFT_PAD_TOKENS = 32
 N_RIGHT_PAD_TOKENS = 17
 SLIDING_WINDOW = 8192
+TOKEN_S = 0.08  # one audio (and text) token
+DEFAULT_TIMING_OFFSET_MS = -460.0
 
 
 class VoxtralASR(StreamingASR):
     emits_eou = True
+    emits_timings = True
     latency_ms = 480
 
     def __init__(
@@ -38,10 +66,12 @@ class VoxtralASR(StreamingASR):
         model: str | None = None,
         temperature: float = 0.0,
         model_cache: dict | None = None,
+        timing_offset_ms: float = DEFAULT_TIMING_OFFSET_MS,
         **_options,
     ):
         self.model = model or "mlx-community/Voxtral-Mini-4B-Realtime-6bit"
         self.temperature = temperature
+        self.timing_offset_ms = float(timing_offset_ms)
         # Shared with the legacy stream_transcribe path so both reuse one load.
         self._cache = model_cache if model_cache is not None else {}
         self._ready = False
@@ -74,6 +104,12 @@ class VoxtralASR(StreamingASR):
         self.reset()
 
     def reset(self) -> None:
+        self._t_base = 0  # samples consumed by streams ended on a model EOS
+        self._n_in = 0  # samples passed to accept() since reset()
+        self._ws_hold: tuple[str, float] | None = None  # held blank token
+        self._reset_stream()
+
+    def _reset_stream(self) -> None:
         self._kv = None
         self._y = None
         self._audio_tail = None
@@ -116,6 +152,36 @@ class VoxtralASR(StreamingASR):
             self._mx.eval(new)
         return new
 
+    def _emit(self, text: str, pos: int, out: list[ASRUpdate]) -> None:
+        """Append the delta for ``text``, the token fed back at decoder position
+        ``pos`` (i.e. sampled at ``pos - 1``), with its timing.
+
+        A whitespace-only token is held and prepended to the next token, so a
+        word boundary is never carried by a token that
+        :func:`~named_pipes.stt.pipeline.base.tokens_to_words` skips.
+        """
+        t0 = (self._t_base + (pos - self._prefix_len) * self._spt) / SAMPLE_RATE
+        if self._ws_hold is not None:
+            held, h0 = self._ws_hold
+            self._ws_hold = None
+            text, t0 = held + text, h0
+        if not text.strip():
+            self._ws_hold = (text, t0)
+            return
+        out.append(self._timed(text, t0, t0 + TOKEN_S))
+
+    def _timed(self, text: str, t0: float, t1: float) -> ASRUpdate:
+        off = self.timing_offset_ms / 1000.0
+        hi = self._n_in / SAMPLE_RATE
+        timing = TokenTiming(text, shift(t0, off, hi), shift(t1, off, hi))
+        return ASRUpdate(delta=text, timings=[timing])
+
+    def _release_ws(self, out: list[ASRUpdate]) -> None:
+        if self._ws_hold is not None:
+            held, h0 = self._ws_hold
+            self._ws_hold = None
+            out.append(self._timed(held, h0, h0))
+
     def _decode_steps(self, embeds, n: int, out: list[ASRUpdate]) -> tuple[int, bool]:
         mx = self._mx
         for i in range(n):
@@ -129,7 +195,7 @@ class VoxtralASR(StreamingASR):
                 return i, True
             text = self._decode_text(token_id)
             if text:
-                out.append(ASRUpdate(delta=text))
+                self._emit(text, self._n_decoded + i, out)
             if i > 0 and i % 256 == 0:
                 mx.clear_cache()
             self._y = next_y
@@ -138,7 +204,8 @@ class VoxtralASR(StreamingASR):
     def _restart_after_eos(self, out: list[ASRUpdate]) -> None:
         out.append(ASRUpdate(eou=True))
         pending = self._pending
-        self.reset()
+        self._t_base += self._n_fed
+        self._reset_stream()
         self._pending = pending
 
     def accept(self, audio: np.ndarray) -> list[ASRUpdate]:
@@ -148,6 +215,7 @@ class VoxtralASR(StreamingASR):
         from named_pipes.stt.voxtral.cache import RotatingKVCache
 
         out: list[ASRUpdate] = []
+        self._n_in += len(audio)
         self._pending = np.concatenate([self._pending, audio.astype(np.float32)])
         spt = self._spt
         if len(self._pending) < spt:
@@ -208,20 +276,24 @@ class VoxtralASR(StreamingASR):
                 final = (
                     new if self._embeds is None else mx.concatenate([self._embeds, new])
                 )
-                _, hit_eos = self._decode_steps(final, final.shape[0], out)
+                n = final.shape[0]
+                _, hit_eos = self._decode_steps(final, n, out)
                 if not hit_eos and self._y is not None:
                     token_id = self._y.item()
                     if token_id != self._eos:
                         text = self._decode_text(token_id)
                         if text:
-                            out.append(ASRUpdate(delta=text))
+                            self._emit(text, self._n_decoded + n, out)
         elif len(self._pending) or self._embeds is not None:
             # Utterance shorter than the prefill (~3 s incl. left pad): feed
             # right padding so the prefix fills, then decode everything.
             right = np.zeros(N_RIGHT_PAD_TOKENS * self._spt, dtype=np.float32)
+            n_in = self._n_in
             out.extend(self.accept(right))
+            self._n_in = n_in  # padding is not audio: keep the clamp
             if self._kv is not None:
                 out.extend(self.flush())
                 return out
+        self._release_ws(out)
         self.reset()
         return out
