@@ -18,7 +18,7 @@ jobs:
           python-version: "3.13"
 
       - name: Check formatting (ruff format)
-        run: uvx ruff format --check .
+        run: uvx ruff@0.17.6 format --check .
 
       - name: Check linting (ruff check)
-        run: uvx ruff check .
+        run: uvx ruff@0.17.6 check .

@@ -11,9 +11,8 @@ Unit tests for tool_named_pipe.ToolServer (no real FIFOs created).
 import json
 from unittest.mock import MagicMock, patch
 
-from named_pipes import text_named_pipe
-from named_pipes.tool_server import ToolServer
-
+from named_pipes.pipes import text as text_named_pipe
+from named_pipes.tools.server import ToolServer
 
 # ---------------------------------------------------------------------------
 # Helper
@@ -30,7 +29,7 @@ def make_tool(**kwargs):
         patch.object(text_named_pipe.os, "open", return_value=3),
         patch.object(text_named_pipe.os, "fdopen", return_value=MagicMock()),
         patch(
-            "named_pipes.tool_server.scan_pipes",
+            "named_pipes.tools.server.scan_pipes",
             return_value={"connected": [], "orphaned": []},
         ),
     ):

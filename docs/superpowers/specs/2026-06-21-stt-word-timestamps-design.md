@@ -22,10 +22,11 @@ the current utterance as it is transcribed by Voxtral.
   path and its `transformers==4.57.6` pin conflict):
   ```python
   from mlx_audio.stt.utils import load_model
+
   model = load_model("mlx-community/Qwen3-ForcedAligner-0.6B-4bit")
   result = model.generate(audio_np_16k_f32, text="hello world", language="English")
-  for item in result:        # ForcedAlignItem(text, start_time, end_time)
-      item.text, item.start_time, item.end_time   # seconds, RELATIVE to passed audio
+  for item in result:  # ForcedAlignItem(text, start_time, end_time)
+      item.text, item.start_time, item.end_time  # seconds, RELATIVE to passed audio
   ```
   - Accepts a numpy array directly (no file I/O); 16 kHz mono float32 matches the
     Voxtral capture exactly.
@@ -61,9 +62,10 @@ pure and unit-testable.
 
 ```python
 class ForcedAligner:
-    def __init__(self, model_id="mlx-community/Qwen3-ForcedAligner-0.6B-4bit",
-                 language="English"): ...
-    def load(self) -> None:               # lazy; raises if model/lib unavailable
+    def __init__(
+        self, model_id="mlx-community/Qwen3-ForcedAligner-0.6B-4bit", language="English"
+    ): ...
+    def load(self) -> None:  # lazy; raises if model/lib unavailable
         ...
     @property
     def available(self) -> bool: ...

@@ -31,6 +31,7 @@ def get_version() -> str:
                 src_dir = direct_url.get("url", "").removeprefix("file://")
                 result = subprocess.run(
                     ["git", "describe", "--tags", "--long"],
+                    check=False,
                     cwd=src_dir,
                     capture_output=True,
                     text=True,
@@ -199,6 +200,7 @@ def scan_pipes(folder: str = "/tmp", *, with_pids: bool = False) -> dict:
         try:
             result = subprocess.run(
                 ["lsof", "-F", "pn"],
+                check=False,
                 capture_output=True,
                 text=True,
                 timeout=30,

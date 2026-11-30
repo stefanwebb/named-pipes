@@ -152,7 +152,7 @@ class SynthesisWorker:
             self.backend.load()
             if self._warmup:
                 self.backend.warmup()
-        except BaseException as exc:  # noqa: BLE001 — report, keep serving calls
+        except BaseException as exc:
             self.load_error = exc
             self._on_error("load", exc)
         finally:
@@ -175,7 +175,7 @@ class SynthesisWorker:
         finally:
             try:
                 self.backend.close()
-            except Exception as exc:  # noqa: BLE001 — shutting down anyway
+            except Exception as exc:
                 self._on_error("close", exc)
 
     def _run_call(self, job: _Call) -> None:
@@ -185,7 +185,7 @@ class SynthesisWorker:
             if self.load_error is not None:
                 raise RuntimeError(f"model failed to load: {self.load_error}")
             job.future.set_result(job.fn(self.backend))
-        except BaseException as exc:  # noqa: BLE001 — handed to the caller
+        except BaseException as exc:
             job.future.set_exception(exc)
 
     def _run_segment(self, seg: Segment) -> None:
@@ -210,7 +210,7 @@ class SynthesisWorker:
                 audio_s += chunk.seconds
                 chunks += 1
                 self._on_chunk(seg, chunk)
-        except Exception as exc:  # noqa: BLE001 — reported; the server keeps going
+        except Exception as exc:
             self._on_error("synthesize", exc)
         finally:
             self.busy = False

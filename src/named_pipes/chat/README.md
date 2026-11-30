@@ -49,9 +49,9 @@ Additional kwargs are forwarded directly to the backend's generation call.
 ```python
 class Backend(Enum):
     TRANSFORMERS = "transformers"
-    VLLM         = "vllm"
-    VLLM_MLX     = "vllm_mlx"
-    MLX_LM       = "mlx_lm"
+    VLLM = "vllm"
+    VLLM_MLX = "vllm_mlx"
+    MLX_LM = "mlx_lm"
 ```
 
 Backend imports are deferred so unused backends don't need to be installed.
@@ -62,10 +62,10 @@ Backend imports are deferred so unused backends don't need to be installed.
 
 ```python
 class ChatState(Enum):
-    LOADING    = "loading"
-    IDLE       = "idle"
-    INFERRING  = "inferring"
-    ERROR      = "error"
+    LOADING = "loading"
+    IDLE = "idle"
+    INFERRING = "inferring"
+    ERROR = "error"
 ```
 
 ## Backend Behaviour

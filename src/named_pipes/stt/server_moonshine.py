@@ -18,15 +18,13 @@ import threading
 from enum import Enum
 
 import sounddevice as sd
-from pydantic import BaseModel
-
 from moonshine_voice import (
     MicTranscriber,
     TranscriptEventListener,
     get_model_for_language,
 )
-
 from moonshine_voice.download import ModelArch
+from pydantic import BaseModel
 
 from named_pipes.tools.server import ToolServer, ToolState
 
@@ -77,7 +75,8 @@ class STTServer(ToolServer):
     microphone stream is only opened once a "start" command is received.
     """
 
-    def __init__(self, config: STTConfig = STTConfig()):
+    def __init__(self, config: STTConfig | None = None):
+        config = config if config is not None else STTConfig()
         super().__init__(config.name, description=config.description)
         self._verbose = config.verbose
         self._device = config.device
@@ -91,7 +90,8 @@ class STTServer(ToolServer):
                 )
             model_path, model_arch = get_model_for_language(
                 wanted_language=config.language,
-                wanted_model_arch=ModelArch.MEDIUM_STREAMING)
+                wanted_model_arch=ModelArch.MEDIUM_STREAMING,
+            )
             self._transcriber = MicTranscriber(
                 model_path=model_path,
                 model_arch=model_arch,

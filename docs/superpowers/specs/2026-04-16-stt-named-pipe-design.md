@@ -153,11 +153,13 @@ The `sounddevice.InputStream` is owned by `stream_transcribe`, which stops and c
 ```python
 from named_pipes.stt import STTNamedPipe
 
+
 def main():
     with STTNamedPipe("stt") as ch:
         done = ch.listen()
         print("STT server listening on /tmp/tool-stt ...")
         done.wait()
+
 
 if __name__ == "__main__":
     try:

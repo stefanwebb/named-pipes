@@ -123,7 +123,7 @@ class SileroVAD(VAD):
             from importlib.metadata import version
 
             self.version = version("silero-vad")
-        except Exception:  # noqa: BLE001 - metadata is informational only
+        except Exception:
             self.version = None
 
         if self.backend == "onnx":

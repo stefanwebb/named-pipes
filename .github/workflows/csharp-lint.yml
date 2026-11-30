@@ -18,7 +18,7 @@ jobs:
           dotnet-version: "10.x"
 
       - name: Install CSharpier
-        run: dotnet tool install --global csharpier
+        run: dotnet tool install --global csharpier --version 1.4.2
 
       - name: Check formatting (csharpier)
         run: csharpier check .

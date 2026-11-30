@@ -73,10 +73,12 @@ cpipe /tmp/tool-chat chat --data '{"messages": [{"role":"user","content":"Hello!
 from named_pipes.tool_client import ToolClient
 import threading
 
+
 class _ChatClient(ToolClient):
     def on_message(self, msg):
         if msg.get("done") is not True:
             print(msg.get("result", ""), end="", flush=True)
+
 
 done = threading.Event()
 with _ChatClient("chat") as ch:

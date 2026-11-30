@@ -20,13 +20,18 @@ from named_pipes.chat.server import ChatConfig, ChatServer
 
 def main():
     if len(sys.argv) < 2:
-        print("usage: python -m named_pipes.chat.launch '<config json>'", file=sys.stderr)
+        print(
+            "usage: python -m named_pipes.chat.launch '<config json>'", file=sys.stderr
+        )
         sys.exit(1)
 
     config = ChatConfig(**json.loads(sys.argv[1]))
     with ChatServer(config) as server:
         done = server.listen()
-        print(f"Chat server '{config.name}' listening on /tmp/tool-{config.name}", flush=True)
+        print(
+            f"Chat server '{config.name}' listening on /tmp/tool-{config.name}",
+            flush=True,
+        )
         done.wait()
 
 

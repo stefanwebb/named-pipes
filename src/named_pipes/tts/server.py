@@ -266,7 +266,7 @@ class TTSServer(ToolServer):
         rate = self.config.sample_rate or self._backend.sample_rate
         try:
             self._player.start(rate)
-        except Exception as exc:  # noqa: BLE001 — no device, or no PortAudio
+        except Exception as exc:
             self._log(f"Audio output unavailable ({exc}); speakers off.", force=True)
             self._player = NullPlayer(self._on_speech_start, self._on_speech_end)
             self._player.start(rate)
@@ -521,7 +521,7 @@ class TTSServer(ToolServer):
         def wait():
             try:
                 result = fut.result(timeout=600)
-            except Exception as exc:  # noqa: BLE001 — reported to the client
+            except Exception as exc:
                 self.send_event("error", pid, message=f"{type(exc).__name__}: {exc}")
                 return
             self.send_event(ok_event, pid, **build(result))

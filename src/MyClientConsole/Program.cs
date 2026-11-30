@@ -22,7 +22,8 @@ var pipePath = $"/tmp/tool-{ToolName}";
 if (!File.Exists(pipePath))
 {
     Console.Error.WriteLine(
-        $"STT server not running (no pipe at {pipePath}). Start it first with:\n  cpipe --serve stt");
+        $"STT server not running (no pipe at {pipePath}). Start it first with:\n  cpipe --serve stt"
+    );
     return 1;
 }
 
@@ -47,18 +48,23 @@ client.On("devices", msg =>
     {
         foreach (var node in arr)
         {
-            if (node is not JsonObject d) continue;
-            devices.Add((
-                d["index"]?.GetValue<int>() ?? -1,
-                d["name"]?.GetValue<string>() ?? "",
-                d["channels"]?.GetValue<int>() ?? 0));
+            if (node is not JsonObject d)
+                continue;
+            devices.Add(
+                (
+                    d["index"]?.GetValue<int>() ?? -1,
+                    d["name"]?.GetValue<string>() ?? "",
+                    d["channels"]?.GetValue<int>() ?? 0
+                )
+            );
         }
     }
     devicesReceived.Set();
 });
 
 client.On("device", msg =>
-    Console.WriteLine($"[device] using index {msg["device"]?.ToJsonString() ?? "null"}"));
+    Console.WriteLine($"[device] using index {msg["device"]?.ToJsonString() ?? "null"}")
+);
 
 client.On("state", msg =>
 {
@@ -115,7 +121,8 @@ client.On("state_changed", msg =>
 });
 
 client.On("error", msg =>
-    Console.Error.WriteLine($"[error] {msg["message"]?.GetValue<string>() ?? ""}"));
+    Console.Error.WriteLine($"[error] {msg["message"]?.GetValue<string>() ?? ""}")
+);
 
 client.StartListening();
 client.Subscribe();
@@ -131,7 +138,8 @@ var attached = activeStates.Contains(currentState);
 if (attached)
 {
     Console.WriteLine(
-        $"STT server already running (state: {currentState}); attaching to the existing session.\n");
+        $"STT server already running (state: {currentState}); attaching to the existing session.\n"
+    );
     started.Set();
 }
 else
@@ -151,8 +159,10 @@ else
     Console.Write("\nSelect a device index (blank = server default): ");
     var choice = Console.ReadLine()?.Trim();
     int? device = string.IsNullOrEmpty(choice) ? null : int.Parse(choice);
-    client.SendCommand("set_device",
-        new JsonObject { ["device"] = device.HasValue ? JsonValue.Create(device.Value) : null });
+    client.SendCommand(
+        "set_device",
+        new JsonObject { ["device"] = device.HasValue ? JsonValue.Create(device.Value) : null }
+    );
 
     Console.WriteLine("\nStarting transcription. Speak into the mic; Ctrl+C to stop.\n");
     client.SendCommand("start");
@@ -163,7 +173,7 @@ else
 var stop = new ManualResetEventSlim(false);
 Console.CancelKeyPress += (_, e) =>
 {
-    e.Cancel = true;   // don't let the runtime kill us before we pause
+    e.Cancel = true; // don't let the runtime kill us before we pause
     stop.Set();
 };
 

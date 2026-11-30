@@ -30,7 +30,11 @@ ARDY = Interface(
             name="tokenize",
             description="Encode explicit motion frames into hybrid (root + latent body) tokens.",
             args=[
-                ArgSpec(name="motion", description="Explicit motion frames [B, T, D].", type=_TENSOR),
+                ArgSpec(
+                    name="motion",
+                    description="Explicit motion frames [B, T, D].",
+                    type=_TENSOR,
+                ),
                 ArgSpec(
                     name="req_id",
                     description="Correlation id echoed back on the response event.",
@@ -43,7 +47,11 @@ ARDY = Interface(
             name="detokenize",
             description="Decode hybrid tokens back into explicit motion frames.",
             args=[
-                ArgSpec(name="tokens", description="Hybrid tokens [B, N, D_token].", type=_TENSOR),
+                ArgSpec(
+                    name="tokens",
+                    description="Hybrid tokens [B, N, D_token].",
+                    type=_TENSOR,
+                ),
                 ArgSpec(
                     name="req_id",
                     description="Correlation id echoed back on the response event.",
@@ -59,7 +67,11 @@ ARDY = Interface(
                 "client recenters its history, when the autoencoder quantizes."
             ),
             args=[
-                ArgSpec(name="latent", description="Latent body motion [B, N, D_latent].", type=_TENSOR),
+                ArgSpec(
+                    name="latent",
+                    description="Latent body motion [B, N, D_latent].",
+                    type=_TENSOR,
+                ),
                 ArgSpec(
                     name="req_id",
                     description="Correlation id echoed back on the response event.",
@@ -76,15 +88,31 @@ ARDY = Interface(
                 "history tokens pass through untouched. Call once per timestep, descending."
             ),
             args=[
-                ArgSpec(name="x", description="Current noisy token sequence [B, N, D_token].", type=_TENSOR),
-                ArgSpec(name="t", description="Diffusion timestep index for this step.", type="int"),
+                ArgSpec(
+                    name="x",
+                    description="Current noisy token sequence [B, N, D_token].",
+                    type=_TENSOR,
+                ),
+                ArgSpec(
+                    name="t",
+                    description="Diffusion timestep index for this step.",
+                    type="int",
+                ),
                 ArgSpec(
                     name="num_denoising_steps",
                     description="Total steps in the schedule, so the server can space timesteps.",
                     type="int",
                 ),
-                ArgSpec(name="text_feat", description="Text conditioning features [B, L, D_llm].", type=_TENSOR),
-                ArgSpec(name="text_pad_mask", description="Text padding mask [B, L].", type=_TENSOR),
+                ArgSpec(
+                    name="text_feat",
+                    description="Text conditioning features [B, L, D_llm].",
+                    type=_TENSOR,
+                ),
+                ArgSpec(
+                    name="text_pad_mask",
+                    description="Text padding mask [B, L].",
+                    type=_TENSOR,
+                ),
                 ArgSpec(
                     name="masks",
                     description=(
@@ -139,16 +167,54 @@ ARDY = Interface(
             name="model_info",
             description="Response to model_info.",
             fields=[
-                ArgSpec(name="req_id", description="Correlation id of the request.", type="int"),
-                ArgSpec(name="model_name", description="Loaded checkpoint name.", type="str"),
-                ArgSpec(name="skeleton", description="Skeleton name, e.g. cskel27.", type="str"),
-                ArgSpec(name="fps", description="Motion frame rate of the model.", type="float"),
-                ArgSpec(name="gen_horizon_len", description="Frames generated per step.", type="int"),
-                ArgSpec(name="num_frames_per_token", description="Frames collapsed into one token.", type="int"),
-                ArgSpec(name="nframe_root_dim", description="Explicit root dims per token.", type="int"),
-                ArgSpec(name="latent_embedding_dim", description="Latent body dims per token.", type="int"),
-                ArgSpec(name="motion_rep_dim", description="Explicit motion feature width.", type="int"),
-                ArgSpec(name="num_base_steps", description="Diffusion steps the model was trained with.", type="int"),
+                ArgSpec(
+                    name="req_id",
+                    description="Correlation id of the request.",
+                    type="int",
+                ),
+                ArgSpec(
+                    name="model_name", description="Loaded checkpoint name.", type="str"
+                ),
+                ArgSpec(
+                    name="skeleton",
+                    description="Skeleton name, e.g. cskel27.",
+                    type="str",
+                ),
+                ArgSpec(
+                    name="fps",
+                    description="Motion frame rate of the model.",
+                    type="float",
+                ),
+                ArgSpec(
+                    name="gen_horizon_len",
+                    description="Frames generated per step.",
+                    type="int",
+                ),
+                ArgSpec(
+                    name="num_frames_per_token",
+                    description="Frames collapsed into one token.",
+                    type="int",
+                ),
+                ArgSpec(
+                    name="nframe_root_dim",
+                    description="Explicit root dims per token.",
+                    type="int",
+                ),
+                ArgSpec(
+                    name="latent_embedding_dim",
+                    description="Latent body dims per token.",
+                    type="int",
+                ),
+                ArgSpec(
+                    name="motion_rep_dim",
+                    description="Explicit motion feature width.",
+                    type="int",
+                ),
+                ArgSpec(
+                    name="num_base_steps",
+                    description="Diffusion steps the model was trained with.",
+                    type="int",
+                ),
                 ArgSpec(
                     name="encode_with_quantization",
                     description="Whether the autoencoder quantizes, i.e. whether requantize is required.",
@@ -160,42 +226,92 @@ ARDY = Interface(
             name="tokenized",
             description="Response to tokenize.",
             fields=[
-                ArgSpec(name="req_id", description="Correlation id of the request.", type="int"),
-                ArgSpec(name="tokens", description="Hybrid tokens [B, N, D_token].", type=_TENSOR),
+                ArgSpec(
+                    name="req_id",
+                    description="Correlation id of the request.",
+                    type="int",
+                ),
+                ArgSpec(
+                    name="tokens",
+                    description="Hybrid tokens [B, N, D_token].",
+                    type=_TENSOR,
+                ),
             ],
         ),
         EventSpec(
             name="detokenized",
             description="Response to detokenize.",
             fields=[
-                ArgSpec(name="req_id", description="Correlation id of the request.", type="int"),
-                ArgSpec(name="motion", description="Explicit motion frames [B, T, D].", type=_TENSOR),
+                ArgSpec(
+                    name="req_id",
+                    description="Correlation id of the request.",
+                    type="int",
+                ),
+                ArgSpec(
+                    name="motion",
+                    description="Explicit motion frames [B, T, D].",
+                    type=_TENSOR,
+                ),
             ],
         ),
         EventSpec(
             name="requantized",
             description="Response to requantize.",
             fields=[
-                ArgSpec(name="req_id", description="Correlation id of the request.", type="int"),
-                ArgSpec(name="latent", description="Re-quantized latent body motion [B, N, D_latent].", type=_TENSOR),
+                ArgSpec(
+                    name="req_id",
+                    description="Correlation id of the request.",
+                    type="int",
+                ),
+                ArgSpec(
+                    name="latent",
+                    description="Re-quantized latent body motion [B, N, D_latent].",
+                    type=_TENSOR,
+                ),
             ],
         ),
         EventSpec(
             name="denoised",
             description="Response to denoise.",
             fields=[
-                ArgSpec(name="req_id", description="Correlation id of the request.", type="int"),
-                ArgSpec(name="x", description="Token sequence after one sampler step [B, N, D_token].", type=_TENSOR),
-                ArgSpec(name="t", description="Timestep this result corresponds to.", type="int"),
+                ArgSpec(
+                    name="req_id",
+                    description="Correlation id of the request.",
+                    type="int",
+                ),
+                ArgSpec(
+                    name="x",
+                    description="Token sequence after one sampler step [B, N, D_token].",
+                    type=_TENSOR,
+                ),
+                ArgSpec(
+                    name="t",
+                    description="Timestep this result corresponds to.",
+                    type="int",
+                ),
             ],
         ),
         EventSpec(
             name="error",
             description="A command failed. Carries the req_id of the request that failed, when known.",
             fields=[
-                ArgSpec(name="req_id", description="Correlation id of the failed request.", type="int", required=False),
-                ArgSpec(name="cmd", description="Command that failed.", type="str", required=False),
-                ArgSpec(name="message", description="Human-readable failure description.", type="str"),
+                ArgSpec(
+                    name="req_id",
+                    description="Correlation id of the failed request.",
+                    type="int",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="cmd",
+                    description="Command that failed.",
+                    type="str",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="message",
+                    description="Human-readable failure description.",
+                    type="str",
+                ),
             ],
         ),
     ],

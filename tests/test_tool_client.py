@@ -11,8 +11,8 @@ Unit tests for ToolClient (no real FIFOs created).
 import threading
 from unittest.mock import MagicMock, patch
 
-from named_pipes import text_named_pipe
-from named_pipes.tool_client import ToolClient
+from named_pipes.pipes import text as text_named_pipe
+from named_pipes.tools.client import ToolClient
 
 
 def make_client(name="chat"):

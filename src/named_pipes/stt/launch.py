@@ -20,13 +20,18 @@ from named_pipes.stt.server import STTConfig, STTServer
 
 def main():
     if len(sys.argv) < 2:
-        print("usage: python -m named_pipes.stt.launch '<config json>'", file=sys.stderr)
+        print(
+            "usage: python -m named_pipes.stt.launch '<config json>'", file=sys.stderr
+        )
         sys.exit(1)
 
     config = STTConfig(**json.loads(sys.argv[1]))
     with STTServer(config) as server:
         done = server.listen()
-        print(f"STT server '{config.name}' listening on /tmp/tool-{config.name}", flush=True)
+        print(
+            f"STT server '{config.name}' listening on /tmp/tool-{config.name}",
+            flush=True,
+        )
         done.wait()
 
 

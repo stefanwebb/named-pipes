@@ -14,7 +14,8 @@ from mistral_common.tokens.tokenizers.base import SpecialTokenPolicy
 from mistral_common.tokens.tokenizers.tekken import Tekkenizer
 
 from .generate import generate
-from .weights import download_model, load_model as _load_weights
+from .weights import download_model
+from .weights import load_model as _load_weights
 
 
 def _load_tokenizer(model_path: Path) -> Tekkenizer:
@@ -49,7 +50,7 @@ def transcribe(
     model_path: str = "mlx-community/Voxtral-Mini-4B-Realtime-6bit",
     temperature: float = 0.0,
 ) -> str:
-    model, sp, config = load_model(model_path)
+    model, sp, _config = load_model(model_path)
 
     prompt_tokens, n_delay_tokens = _build_prompt_tokens(sp)
 

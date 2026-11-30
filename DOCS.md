@@ -92,6 +92,7 @@ Subclass it and override `on_message(msg)` to handle server responses:
 from named_pipes.tool_client import ToolClient
 import threading
 
+
 class _ChatClient(ToolClient):
     def __init__(self):
         super().__init__("chat")
@@ -102,6 +103,7 @@ class _ChatClient(ToolClient):
             self.done.set()
         elif "done" in msg:
             print(msg.get("result", ""), end="", flush=True)
+
 
 with _ChatClient() as client:
     client.send_command("chat", messages=[{"role": "user", "content": "Hello"}])

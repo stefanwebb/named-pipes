@@ -72,7 +72,7 @@ def _child_main(conn, profile, options, cancel) -> None:
                     return
                 else:
                     conn.send(("error", f"unknown op {op!r}"))
-            except Exception as exc:  # noqa: BLE001 — every failure goes to the parent
+            except Exception as exc:
                 conn.send(("error", f"{type(exc).__name__}: {exc}"))
     finally:
         if backend is not None:

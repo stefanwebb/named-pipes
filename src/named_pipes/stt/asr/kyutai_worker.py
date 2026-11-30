@@ -168,7 +168,7 @@ class KyutaiEngine:
                     heads = fetch_extra_heads(src)
                     cfg["extra_heads_num_heads"] = len(heads)
                     cfg["extra_heads_dim"] = int(next(iter(heads.values())).shape[0])
-                except Exception as exc:  # noqa: BLE001 - VAD is optional
+                except Exception as exc:
                     _log(f"VAD heads unavailable ({exc!r}); continuing without eou")
                     heads = None
         stt = cfg.get("stt_config", {})
@@ -379,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
         info = eng.load()
         info["load_s"] = round(time.perf_counter() - t, 2)
         send({"ev": "ready", **info})
-    except Exception as exc:  # noqa: BLE001 - report to the parent
+    except Exception as exc:
         send({"ev": "error", "msg": repr(exc)})
         return 1
 
@@ -407,7 +407,7 @@ def main(argv: list[str] | None = None) -> int:
                 send({"ev": "flushed"})
             elif cmd == b"Q":
                 return 0
-        except Exception as exc:  # noqa: BLE001 - keep serving
+        except Exception as exc:
             send({"ev": "error", "msg": repr(exc)})
             # Still complete the exchange so the parent never waits on a timeout.
             if cmd == b"A":

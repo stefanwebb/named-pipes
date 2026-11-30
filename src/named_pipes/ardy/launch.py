@@ -20,10 +20,15 @@ from named_pipes.ardy.server import ArdyConfig, ArdyServer
 
 
 def main():
-    config = ArdyConfig(**json.loads(sys.argv[1])) if len(sys.argv) > 1 else ArdyConfig()
+    config = (
+        ArdyConfig(**json.loads(sys.argv[1])) if len(sys.argv) > 1 else ArdyConfig()
+    )
     with ArdyServer(config) as server:
         done = server.listen()
-        print(f"ARDY server '{config.name}' listening on /tmp/tool-{config.name}", flush=True)
+        print(
+            f"ARDY server '{config.name}' listening on /tmp/tool-{config.name}",
+            flush=True,
+        )
         done.wait()
 
 

@@ -21,7 +21,7 @@ and the module re-imports cheaply inside the spawn child.
 import multiprocessing as mp
 import queue
 import threading
-from typing import Callable, Optional
+from collections.abc import Callable
 
 import numpy as np
 
@@ -67,14 +67,14 @@ def run_alignment_worker(aligner, requests, responses) -> None:
             if callable(load):
                 try:
                     load()
-                except Exception:  # noqa: BLE001 - a real align will surface it
+                except Exception:
                     pass
             continue
         audio, text = job
         try:
             items = aligner.align(audio, text)
             responses.put(("ok", [(w.word, w.start, w.end) for w in items]))
-        except Exception as exc:  # noqa: BLE001 - forward, never kill the worker
+        except Exception as exc:
             responses.put(("err", repr(exc)))
 
 
@@ -82,7 +82,7 @@ def _worker_main(model_id, language, factory, requests, responses) -> None:
     factory = factory or _default_factory
     try:
         aligner = factory(model_id, language)
-    except Exception as exc:  # noqa: BLE001 - degrade; report on every job
+    except Exception as exc:
         aligner = _FailedAligner(exc)
     run_alignment_worker(aligner, requests, responses)
 
@@ -99,7 +99,7 @@ class SubprocessAligner:
         self,
         model_id: str,
         language: str = "English",
-        factory: Optional[Callable[[str, str], object]] = None,
+        factory: Callable[[str, str], object] | None = None,
         timeout: float = 120.0,
     ):
         self._model_id = model_id
@@ -160,7 +160,7 @@ class SubprocessAligner:
             return
         try:
             requests.put(None)
-        except Exception:  # noqa: BLE001 - best-effort graceful stop
+        except Exception:
             pass
         proc.join(timeout=5)
         if proc.is_alive():

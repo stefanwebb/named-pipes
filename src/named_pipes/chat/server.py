@@ -85,7 +85,8 @@ class ChatServer(ToolServer):
     Replies with a single ``{"event": "reply", "text": "<full text>"}`` event.
     """
 
-    def __init__(self, config: ChatConfig = ChatConfig()):
+    def __init__(self, config: ChatConfig | None = None):
+        config = config if config is not None else ChatConfig()
         super().__init__(
             config.name,
             description=config.description,

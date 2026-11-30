@@ -209,20 +209,33 @@ def _cond():
 class TestDenoise:
     def test_history_passes_through_untouched(self, client):
         x = np.ones((1, 12, 148), np.float32)
-        out = client.denoise(x, t=99, num_denoising_steps=100,
-                             masks=_masks(12, 2), cfg_weight=(2.0, 2.0), **_cond())
+        out = client.denoise(
+            x,
+            t=99,
+            num_denoising_steps=100,
+            masks=_masks(12, 2),
+            cfg_weight=(2.0, 2.0),
+            **_cond(),
+        )
         np.testing.assert_array_equal(out[0, :2], np.ones((2, 148), np.float32))
 
     def test_generation_tokens_are_stepped(self, client):
         x = np.ones((1, 12, 148), np.float32)
-        out = client.denoise(x, t=99, num_denoising_steps=100,
-                             masks=_masks(12, 2), **_cond())
+        out = client.denoise(
+            x, t=99, num_denoising_steps=100, masks=_masks(12, 2), **_cond()
+        )
         assert np.allclose(out[0, 2:], 0.5)
 
     def test_scalar_cfg_weight_accepted(self, client):
         x = np.ones((1, 12, 148), np.float32)
-        out = client.denoise(x, t=0, num_denoising_steps=1,
-                             masks=_masks(12, 2), cfg_weight=2.5, **_cond())
+        out = client.denoise(
+            x,
+            t=0,
+            num_denoising_steps=1,
+            masks=_masks(12, 2),
+            cfg_weight=2.5,
+            **_cond(),
+        )
         assert out.shape == x.shape
 
     def test_denoise_loop_runs_every_step(self, client):
@@ -233,9 +246,13 @@ class TestDenoise:
 
     def test_denoise_loop_reports_progress(self, client):
         seen = []
-        client.denoise_loop(np.ones((1, 12, 148), np.float32), 3,
-                            progress=lambda i, n: seen.append((i, n)),
-                            masks=_masks(12, 2), **_cond())
+        client.denoise_loop(
+            np.ones((1, 12, 148), np.float32),
+            3,
+            progress=lambda i, n: seen.append((i, n)),
+            masks=_masks(12, 2),
+            **_cond(),
+        )
         assert seen == [(1, 3), (2, 3), (3, 3)]
 
 

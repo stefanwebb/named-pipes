@@ -41,6 +41,7 @@ def msg_handler_fn(self, msg: dict, pid: int | None): ...
 def send_message(self, data: str, pid: int | None = None):
     """Send to one subscriber (pid given) or all subscribers (pid=None)."""
 
+
 def broadcast_message(self, data: str):
     """Convenience alias: send to all subscribers."""
     self.send_message(data, pid=None)
@@ -67,15 +68,19 @@ The downstream direction needs no PID because the server already targets a speci
 # CLIENT: prepends own PID automatically
 def send_data(self, data: bytes): ...
 
+
 # SERVER: returns (pid, bytes); CLIENT: returns (None, bytes)
 def recv_data(self) -> tuple[int | None, bytes]: ...
+
 
 # Abstract method gains pid
 @abstractmethod
 def data_handler_fn(self, data: bytes, pid: int | None): ...
 
+
 # SERVER: send to one subscriber
 def send_data(self, data: bytes, pid: int): ...
+
 
 # SERVER: send to all subscribers
 def broadcast_data(self, data: bytes): ...

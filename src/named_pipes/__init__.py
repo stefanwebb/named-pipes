@@ -8,18 +8,17 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 """
 
 from named_pipes.pipes.data import DataNamedPipe
-from named_pipes.pipes.text import TextNamedPipe
-from named_pipes.pipes.text import Role
+from named_pipes.pipes.text import Role, TextNamedPipe
 from named_pipes.tools.client import ToolClient
 from named_pipes.tools.server import ToolServer
 from named_pipes.utils import get_pids_for_pipe, get_version
 
 __all__ = [
     "DataNamedPipe",
+    "Role",
     "TextNamedPipe",
     "ToolClient",
     "ToolServer",
-    "Role",
     "get_pids_for_pipe",
     "get_version",
 ]

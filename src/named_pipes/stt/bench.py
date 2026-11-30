@@ -131,8 +131,8 @@ def run(args) -> list[dict]:
             )
         all_turns = [t for r in rows for t in r["turns"]]
 
-        def med(key):
-            vals = [t[key] for t in all_turns if t.get(key) is not None]
+        def med(key, turns=all_turns):
+            vals = [t[key] for t in turns if t.get(key) is not None]
             return float(np.median(vals)) if vals else None
 
         summary = {

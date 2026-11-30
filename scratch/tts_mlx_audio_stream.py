@@ -13,7 +13,6 @@ import threading
 
 import numpy as np
 import sounddevice as sd
-
 from mlx_audio.tts.utils import load_model
 
 TEXT = "Hello, world! This is a test of the mlx-audio text-to-speech library. It streams audio directly to the speakers as each chunk is generated."

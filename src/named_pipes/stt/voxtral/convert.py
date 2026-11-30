@@ -13,7 +13,7 @@ import shutil
 from pathlib import Path
 
 import mlx.core as mx
-import mlx.nn as nn
+from mlx import nn
 from mlx.utils import tree_flatten, tree_reduce
 
 from .weights import download_model, load_model
@@ -86,7 +86,7 @@ def _save_model(save_path: Path, model: nn.Module):
 
         mx.save_safetensors(str(shard_path), shard, metadata={"format": "mlx"})
 
-        for weight_name in shard.keys():
+        for weight_name in shard:
             index_data["weight_map"][weight_name] = shard_name
         del shard
 
@@ -102,9 +102,7 @@ def _quantize_model(model: nn.Module, group_size: int = 64, bits: int = 4):
     def predicate(path, module):
         if not hasattr(module, "to_quantized"):
             return False
-        if module.weight.shape[-1] % group_size != 0:
-            return False
-        return True
+        return module.weight.shape[-1] % group_size == 0
 
     nn.quantize(model, group_size=group_size, bits=bits, class_predicate=predicate)
     bpw = _compute_bits_per_weight(model)

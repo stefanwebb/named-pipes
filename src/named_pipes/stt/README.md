@@ -193,12 +193,12 @@ Legacy keys are still accepted:
 
 ```python
 class STTState(Enum):
-    READY        = "ready"        # constructed, mic not yet started
-    LOADING      = "loading"      # pipeline loading
-    LISTENING    = "listening"
+    READY = "ready"  # constructed, mic not yet started
+    LOADING = "loading"  # pipeline loading
+    LISTENING = "listening"
     TRANSCRIBING = "transcribing"
-    PAUSED       = "paused"
-    ERROR        = "error"
+    PAUSED = "paused"
+    ERROR = "error"
 ```
 
 ## Launching
@@ -230,7 +230,9 @@ comparisons:
 ```python
 from named_pipes.stt.pipeline import PipelineConfig, VoicePipeline
 
-pipe = VoicePipeline(PipelineConfig(asr="moonshine-v2", vad="silero", turn="smart-turn"))
+pipe = VoicePipeline(
+    PipelineConfig(asr="moonshine-v2", vad="silero", turn="smart-turn")
+)
 result = pipe.run_file("clip.wav", trailing_silence_ms=1500)
 ```
 

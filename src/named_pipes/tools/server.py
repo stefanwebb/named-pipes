@@ -16,8 +16,8 @@ import os
 from enum import Enum
 from pathlib import Path
 
+from named_pipes.pipes.text import Role, TextNamedPipe
 from named_pipes.registry import INTERFACES
-from named_pipes.pipes.text import TextNamedPipe, Role
 from named_pipes.utils import scan_pipes
 
 
@@ -151,7 +151,11 @@ class ToolServer(TextNamedPipe):
                 self.send_event("error", pid, message=f"unknown interface '{name}'")
                 return
             if name not in self._list_interfaces():
-                self.send_event("error", pid, message=f"interface '{name}' not supported by this tool")
+                self.send_event(
+                    "error",
+                    pid,
+                    message=f"interface '{name}' not supported by this tool",
+                )
                 return
             self.send_event("interface", pid, interface=INTERFACES[name].model_dump())
 

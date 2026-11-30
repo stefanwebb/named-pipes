@@ -88,7 +88,11 @@ def _seg_mean(p: np.ndarray, f: int, seg, trim: int = 0) -> float:
 
 def _need(*modules: str) -> None:
     for m in modules:
-        if importlib.util.find_spec(m) is None:
+        try:
+            found = importlib.util.find_spec(m) is not None
+        except ModuleNotFoundError:  # dotted name whose parent package is missing
+            found = False
+        if not found:
             pytest.skip(f"{m} not installed")
 
 

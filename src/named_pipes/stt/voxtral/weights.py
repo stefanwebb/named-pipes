@@ -10,8 +10,8 @@ import re
 from pathlib import Path
 
 import mlx.core as mx
-import mlx.nn as nn
 from huggingface_hub import snapshot_download
+from mlx import nn
 
 from .model import VoxtralRealtime
 
@@ -164,9 +164,7 @@ def _load_converted(model_path: Path) -> tuple[VoxtralRealtime, dict]:
         def predicate(path, module):
             if not hasattr(module, "to_quantized"):
                 return False
-            if module.weight.shape[-1] % group_size != 0:
-                return False
-            return True
+            return module.weight.shape[-1] % group_size == 0
 
         nn.quantize(
             model,

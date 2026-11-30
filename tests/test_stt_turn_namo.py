@@ -22,7 +22,7 @@ def det():
     for f in ("model_quant.onnx", "tokenizer.json"):
         try:
             hub.hf_hub_download(namo.REPO, f, local_files_only=True)
-        except Exception:  # noqa: BLE001 - any cache miss means skip
+        except Exception:
             pytest.skip(f"{namo.REPO}/{f} not in the Hugging Face cache")
     d = namo.NamoTurn()
     d.load()
@@ -63,7 +63,7 @@ def test_tokenizer_matches_transformers(det):
         ref = transformers.AutoTokenizer.from_pretrained(
             namo.REPO, local_files_only=True
         )
-    except Exception:  # noqa: BLE001 - any cache miss means skip
+    except Exception:
         pytest.skip("tokenizer config not cached")
     for text in ("I'd like to book a table for", "Wait — what's 5,000 × 3?"):
         assert det.encode(text)[0][0].tolist() == ref(text)["input_ids"]

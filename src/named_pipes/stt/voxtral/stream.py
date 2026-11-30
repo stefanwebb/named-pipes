@@ -10,7 +10,7 @@ import collections
 import enum
 import threading
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
 
 import mlx.core as mx
 import numpy as np
@@ -90,13 +90,13 @@ def stream_transcribe(
     notify_on_eos: bool = False,
     on_speaking_started=lambda abs_start: print("\non_speaking_started", flush=True),
     on_speaking_finished=lambda: print("on_speaking_finished", flush=True),
-    on_token: Optional[Callable[[str], None]] = None,
-    on_ready: Optional[Callable[[], None]] = None,
-    on_audio: Optional[Callable[[np.ndarray], None]] = None,
-    stop_event: Optional[threading.Event] = None,
-    device: Optional[int] = None,
+    on_token: Callable[[str], None] | None = None,
+    on_ready: Callable[[], None] | None = None,
+    on_audio: Callable[[np.ndarray], None] | None = None,
+    stop_event: threading.Event | None = None,
+    device: int | None = None,
     verbose: bool = True,
-    model_cache: Optional[dict] = None,
+    model_cache: dict | None = None,
 ):
     """Run one listening session until ``stop_event`` is set.
 
@@ -107,7 +107,7 @@ def stream_transcribe(
     """
     cache = model_cache if model_cache is not None else {}
     load_into_cache(cache, model_path, verbose=verbose)
-    model, sp, config = cache["model"], cache["sp"], cache["config"]
+    model, sp, _config = cache["model"], cache["sp"], cache["config"]
 
     prompt_tokens, n_delay_tokens = _build_prompt_tokens(sp)
     prefix_len = len(prompt_tokens)

@@ -27,7 +27,7 @@ mock_output = MagicMock()
 mock_output.outputs[0].text = "Mock LLM reply."
 mock_vllm.LLM.return_value.chat.return_value = [mock_output]
 
-from named_pipes.llm_pipe_channel import LLMPipeChannel  # noqa: E402 (import after stub)
+from named_pipes.llm_pipe_channel import LLMPipeChannel
 
 
 def main():

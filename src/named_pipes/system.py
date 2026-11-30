@@ -30,6 +30,7 @@ def _cpu_info() -> str:
         try:
             result = subprocess.run(
                 ["sysctl", "-n", "machdep.cpu.brand_string"],
+                check=False,
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -48,7 +49,9 @@ def _gpu_info() -> list[str]:
         import torch
 
         if torch.cuda.is_available():
-            return [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
+            return [
+                torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())
+            ]
     except ImportError:
         pass
 
@@ -110,7 +113,9 @@ class SystemInfo:
         lines = [
             f"  Platform:      {self.platform}",
             f"  CPU:           {self.cpu}",
-            f"  RAM:           {self.ram_gb} GB" if self.ram_gb is not None else "  RAM:           unknown",
+            f"  RAM:           {self.ram_gb} GB"
+            if self.ram_gb is not None
+            else "  RAM:           unknown",
             f"  GPUs:          {', '.join(self.gpus) if self.gpus else 'none detected'}",
         ]
         if not is_mac:
@@ -153,7 +158,7 @@ def _tool_name_from_path(path: str) -> str | None:
     basename = os.path.basename(path)
     if not basename.startswith("tool-"):
         return None
-    suffix = basename[len("tool-"):]
+    suffix = basename[len("tool-") :]
     # per-pid downstream pipes end with -<digits>
     parts = suffix.rsplit("-", 1)
     if len(parts) == 2 and parts[1].isdigit():
