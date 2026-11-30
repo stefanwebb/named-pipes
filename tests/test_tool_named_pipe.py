@@ -11,9 +11,8 @@ Unit tests for tool_named_pipe.ToolServer (no real FIFOs created).
 import json
 from unittest.mock import MagicMock, patch
 
-from named_pipes.tools.server import ToolServer
-
 from named_pipes.pipes import text as text_named_pipe
+from named_pipes.tools.server import ToolServer
 
 # ---------------------------------------------------------------------------
 # Helper
