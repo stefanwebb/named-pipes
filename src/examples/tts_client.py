@@ -52,6 +52,7 @@ class _TTSClient(ToolClient):
     def __init__(self):
         super().__init__("tts")
         self.speech_ended = threading.Event()
+        self._synth_done = threading.Event()
 
         @self.on("state_changed")
         def _(msg):
@@ -64,7 +65,18 @@ class _TTSClient(ToolClient):
         @self.on("speech_end")
         def _(_msg):
             print("[tts] speaking ended")
-            self.speech_ended.set()
+            # speech_end can also fire on a brief underrun between chunks;
+            # only finish once the whole utterance has been synthesised.
+            if self._synth_done.is_set():
+                self.speech_ended.set()
+
+        @self.on("tts_metrics")
+        def _(msg):
+            print(
+                f"[tts] first audio after {msg.get('ttfa_ms')} ms, "
+                f"{msg.get('rtfx')}x real time"
+            )
+            self._synth_done.set()
 
     def send_text(self, token: str):
         """Send a text chunk to the TTS server."""

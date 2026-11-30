@@ -145,27 +145,45 @@ See [`src/examples/chat_client.py`](src/examples/chat_client.py) for a working c
 
 ### TTSServer
 
-`TTSServer` inherits from `ToolServer` and implements a real-time text-to-speech tool. It accumulates incoming text tokens, splits on sentence boundaries (`. ! ?`), and synthesises each sentence as audio played through the system speakers. Synthesis and playback run on background threads so the pipe stays responsive during generation.
+`TTSServer` inherits from `ToolServer` and implements a real-time text-to-speech tool. It accumulates incoming text tokens, normalises them for speech (Markdown, URLs, numbers), releases the first clause early and then whole sentences, and synthesises each chunk on a dedicated owner thread. Audio plays through the speakers and, on request, streams to clients as PCM `audio` events.
 
-Backend: [mlx-audio](https://github.com/Blaizzy/mlx-audio) with the Kokoro-82M model (macOS / Apple Silicon).
+Synthesis runs behind a pluggable backend chosen by `TTSConfig.model` — a catalogue alias or any Hugging Face id (`cpipe --tts-models` lists them with their licences):
+
+| Alias | Backend | Notes |
+|-------|---------|-------|
+| `kokoro` (default) | mlx-audio | 82M, 8 languages, preset voices |
+| `phonon` | mlx-audio | Gradium Phonon 31M, English, very low latency, Apache-2.0 |
+| `pocket` / `pocket-mlx` | pocket-tts (CPU) / mlx-audio | Kyutai Pocket TTS, streaming + voice cloning, keeps the GPU free |
+| `qwen3-tts`, `qwen3-tts-clone` | mlx-audio | 10 languages, voice design / 3-second cloning |
+| `ming-0.5b`, `ming-tiny` | mlx-audio | Ant Ming-3.0, MIT, cloning |
+| `vibevoice-rt`, `chatterbox`, `moss-nano` | mlx-audio | see `cpipe --tts-models` |
+| `voxtral`, `breeze`, `drama3` | mlx-audio | top quality; non-commercial or revenue-capped licences |
+| `vllm-omni` | HTTP | Linux: any model served by vLLM-Omni |
+| `sine` | none | test tones, for development |
 
 Commands (in addition to `ToolServer` builtins):
 
 | Command | Data | Description |
 |---------|------|-------------|
-| `text` | token string | Append tokens to the text buffer; flush automatically at sentence boundaries |
-| `flush` | — | Force-synthesise whatever remains in the buffer (call at end of generation) |
+| `text` | token string | Append tokens; speech starts at the first clause |
+| `flush` | — | Speak what remains and close the utterance |
+| `speak` | text, optional `id`/`voice`/`lang`/`speed` | One-shot utterance |
+| `cancel` | — | Stop now (barge-in) |
+| `set_voice` | `voice`, `lang`, `speed` | Change defaults |
+| `list_voices` / `clone_voice` | — / `name`, `wav`, `text` | Voices and voice cloning |
+| `set_output` | `pcm: bool` | Receive PCM `audio` events |
+| `get_metrics` / `list_models` | — | Latency of the last utterance / the catalogue |
 
 ```python
-from named_pipes.tts import TTSServer
+from named_pipes.tts import TTSConfig, TTSServer
 
-with TTSServer() as ch:
+with TTSServer(TTSConfig(model="phonon")) as ch:
     done = ch.listen()
     print("TTS server listening on /tmp/tool-tts ...")
     done.wait()
 ```
 
-See [`src/examples/tts_client.py`](src/examples/tts_client.py) for an LLM→TTS pipeline client that streams tokens directly into the TTS server.
+See [`src/examples/tts_client.py`](src/examples/tts_client.py) for an LLM→TTS pipeline client that streams tokens directly into the TTS server, and [`src/examples/tts_barge_in.py`](src/examples/tts_barge_in.py) for cancelling speech when STT hears the user.
 
 ### STTServer
 
@@ -239,6 +257,7 @@ For the Claude Code skill that teaches the assistant to use `cpipe`, see [`.clau
 pip install -e .            # core library only
 pip install -e ".[llm]"     # LLM inference support
 pip install -e ".[tts]"     # TTS (macOS: mlx-audio + sounddevice)
+pip install -e ".[pocket]"  # Kyutai Pocket TTS on the CPU (TTSConfig(model="pocket"))
 pip install -e ".[stt]"     # STT (sounddevice; Voxtral weights vendored)
 pip install -e ".[kokoro]"  # Kokoro phonemiser (English misaki frontend)
 pip install -e ".[dev]"     # dev tools
@@ -249,5 +268,6 @@ pip install -e ".[dev]"     # dev tools
 | Extra | macOS | Linux |
 |-------|-------|-------|
 | `[llm]` | `mlx-lm`, `transformers>=5.5.0`, `torch` | `vllm`, `transformers>=5.5.0`, `torch` |
-| `[tts]` | `mlx-audio`, `sounddevice` | — |
+| `[tts]` | `mlx-audio>=0.6.8`, `sounddevice` | `vllm-omni`, `sounddevice` |
+| `[pocket]` | `pocket-tts>=4` | `pocket-tts>=4` |
 | `[stt]` | `sounddevice` (Voxtral vendored under `named_pipes/stt/voxtral/`) | — |

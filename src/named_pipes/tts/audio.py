@@ -1,0 +1,179 @@
+"""
+© 2025–2026, Stefan Webb. Some Rights Reserved.
+
+Except where otherwise noted, this work is licensed under a
+Creative Commons Attribution-ShareAlike 4.0 International License
+https://creativecommons.org/licenses/by-sa/4.0/deed.en
+
+Audio output for the TTS server.
+
+``SpeakerPlayer`` plays chunks through ``sounddevice`` at exactly playback
+rate and pads underruns with silence, as the original server did, and adds
+``clear()`` so ``cancel`` can stop speech mid-sentence.
+
+``NullPlayer`` is used when speakers are off (headless servers, tests, or
+clients that take PCM over the pipe). It reports speech start/end from the
+synthesis timeline instead of playback.
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+from collections.abc import Callable
+
+import numpy as np
+
+StartCallback = Callable[[str | None], None]
+EndCallback = Callable[[str | None, bool], None]
+
+
+def resample(pcm: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
+    """Linear-interpolation resample (adequate for speech playback)."""
+    if src_rate == dst_rate or pcm.size == 0:
+        return pcm
+    n_out = max(1, round(len(pcm) * dst_rate / src_rate))
+    x_old = np.linspace(0.0, 1.0, num=len(pcm), endpoint=False)
+    x_new = np.linspace(0.0, 1.0, num=n_out, endpoint=False)
+    return np.interp(x_new, x_old, pcm).astype(np.float32)
+
+
+def _fire(fn, *args) -> None:
+    # Never block the audio thread on pipe I/O.
+    threading.Thread(target=fn, args=args, daemon=True).start()
+
+
+class NullPlayer:
+    """Tracks speaking state without playing anything."""
+
+    def __init__(self, on_start: StartCallback, on_end: EndCallback):
+        self._on_start = on_start
+        self._on_end = on_end
+        self._lock = threading.Lock()
+        self._current: str | None = None
+        self.sample_rate: int | None = None
+
+    @property
+    def is_speaking(self) -> bool:
+        return self._current is not None
+
+    def start(self, sample_rate: int) -> None:
+        self.sample_rate = sample_rate
+
+    def enqueue(self, utterance_id: str | None, pcm: np.ndarray, rate: int) -> None:
+        with self._lock:
+            if self._current == utterance_id:
+                return
+            self._current = utterance_id
+        self._on_start(utterance_id)
+
+    def end_utterance(self, utterance_id: str | None) -> None:
+        with self._lock:
+            if self._current != utterance_id:
+                return
+            self._current = None
+        self._on_end(utterance_id, False)
+
+    def clear(self) -> str | None:
+        """Stop; return the id that was speaking (if any)."""
+        with self._lock:
+            uid, self._current = self._current, None
+        return uid
+
+    def close(self) -> None:
+        pass
+
+
+class SpeakerPlayer:
+    """Plays chunks through the default output device."""
+
+    def __init__(
+        self,
+        on_start: StartCallback,
+        on_end: EndCallback,
+        blocksize: int = 1024,
+        device=None,
+    ):
+        self._on_start = on_start
+        self._on_end = on_end
+        self._blocksize = blocksize
+        self._device = device
+        self._queue: queue.Queue[tuple[str | None, np.ndarray]] = queue.Queue()
+        self._lock = threading.Lock()
+        self._remainder = np.zeros(0, dtype=np.float32)
+        self._remainder_uid: str | None = None
+        self._speaking_uid: str | None = None
+        self._is_speaking = False
+        self._stream = None
+        self.sample_rate: int | None = None
+
+    @property
+    def is_speaking(self) -> bool:
+        return self._is_speaking
+
+    def start(self, sample_rate: int) -> None:
+        import sounddevice as sd
+
+        self.sample_rate = sample_rate
+        self._stream = sd.OutputStream(
+            samplerate=sample_rate,
+            channels=1,
+            dtype="float32",
+            blocksize=self._blocksize,
+            device=self._device,
+            callback=self._callback,
+        )
+        self._stream.start()
+
+    def enqueue(self, utterance_id: str | None, pcm: np.ndarray, rate: int) -> None:
+        if self.sample_rate and rate != self.sample_rate:
+            pcm = resample(pcm, rate, self.sample_rate)
+        self._queue.put((utterance_id, pcm))
+
+    def end_utterance(self, utterance_id: str | None) -> None:
+        pass  # speech_end comes from the callback when the queue drains
+
+    def clear(self) -> str | None:
+        with self._lock:
+            while True:
+                try:
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    break
+            self._remainder = np.zeros(0, dtype=np.float32)
+            uid = self._speaking_uid if self._is_speaking else None
+            self._is_speaking = False
+            self._speaking_uid = None
+        return uid
+
+    def _callback(self, outdata, frames, _time, _status) -> None:
+        out = np.zeros(frames, dtype=np.float32)
+        pos = 0
+        with self._lock:
+            while pos < frames:
+                if self._remainder.size:
+                    if not self._is_speaking:
+                        self._is_speaking = True
+                        self._speaking_uid = self._remainder_uid
+                        _fire(self._on_start, self._speaking_uid)
+                    take = min(frames - pos, self._remainder.size)
+                    out[pos : pos + take] = self._remainder[:take]
+                    self._remainder = self._remainder[take:]
+                    pos += take
+                    continue
+                try:
+                    uid, chunk = self._queue.get_nowait()
+                except queue.Empty:
+                    break  # underrun: pad with silence
+                self._remainder = chunk
+                self._remainder_uid = uid
+            if self._is_speaking and not self._remainder.size and self._queue.empty():
+                self._is_speaking = False
+                _fire(self._on_end, self._speaking_uid, False)
+        outdata[:, 0] = out
+
+    def close(self) -> None:
+        if self._stream is not None:
+            self._stream.stop()
+            self._stream.close()
+            self._stream = None

@@ -290,20 +290,25 @@ class LaunchModal(ModalScreen):
             self.app.notify(f"Tool '{name}' is already running", severity="error")
             return
         try:
-            sample_rate = int(self.query_one("#tts-sample-rate", Input).value.strip())
+            rate_text = self.query_one("#tts-sample-rate", Input).value.strip()
+            sample_rate = int(rate_text) if rate_text else None
             blocksize = int(self.query_one("#tts-blocksize", Input).value.strip())
         except ValueError:
             self.app.notify(
-                "sample_rate and blocksize must be integers", severity="error"
+                "sample_rate (or blank) and blocksize must be integers",
+                severity="error",
             )
             return
         config = {
             "name": name,
             "description": self.query_one("#tts-description", Input).value.strip(),
-            "model_id": self.query_one("#tts-model-id", Input).value.strip(),
-            "voice": self.query_one("#tts-voice", Input).value.strip(),
+            "model": self.query_one("#tts-model", Input).value.strip(),
+            "voice": self.query_one("#tts-voice", Input).value.strip() or None,
+            "lang": self.query_one("#tts-lang", Input).value.strip() or None,
             "sample_rate": sample_rate,
             "blocksize": blocksize,
+            "play_audio": self.query_one("#tts-play-audio", Switch).value,
+            "isolate": self.query_one("#tts-isolate", Switch).value,
             "verbose": self.query_one("#tts-verbose", Switch).value,
         }
         log_path = f"/tmp/tool-{name}.log"
@@ -428,21 +433,31 @@ class LaunchModal(ModalScreen):
                         id="tts-description",
                     )
                 with Horizontal(classes="field-row"):
-                    yield Label("model_id:")
+                    yield Label("model:")
                     yield _Input(
-                        value=TTSConfig.model_fields["model_id"].default,
-                        id="tts-model-id",
+                        value=TTSConfig.model_fields["model"].default,
+                        placeholder="kokoro, phonon, pocket, qwen3-tts, … or HF id",
+                        id="tts-model",
                     )
                 with Horizontal(classes="field-row"):
                     yield Label("voice:")
                     yield _Input(
-                        value=TTSConfig.model_fields["voice"].default,
+                        value="",
+                        placeholder="model default",
                         id="tts-voice",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("lang:")
+                    yield _Input(
+                        value="",
+                        placeholder="model default (e.g. en, fr)",
+                        id="tts-lang",
                     )
                 with Horizontal(classes="field-row"):
                     yield Label("sample_rate:")
                     yield _Input(
-                        value=str(TTSConfig.model_fields["sample_rate"].default),
+                        value="",
+                        placeholder="model native rate",
                         id="tts-sample-rate",
                     )
                 with Horizontal(classes="field-row"):
@@ -450,6 +465,18 @@ class LaunchModal(ModalScreen):
                     yield _Input(
                         value=str(TTSConfig.model_fields["blocksize"].default),
                         id="tts-blocksize",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("speakers:")
+                    yield Switch(
+                        value=TTSConfig.model_fields["play_audio"].default,
+                        id="tts-play-audio",
+                    )
+                with Horizontal(classes="field-row"):
+                    yield Label("isolate:")
+                    yield Switch(
+                        value=TTSConfig.model_fields["isolate"].default,
+                        id="tts-isolate",
                     )
                 with Horizontal(classes="field-row"):
                     yield Label("verbose:")

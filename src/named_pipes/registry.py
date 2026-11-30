@@ -32,6 +32,9 @@ class Backend(str, Enum):
     MLX_LM = "mlx_lm"
     # TTS backends
     MLX_AUDIO = "mlx_audio"
+    POCKET_TTS = "pocket_tts"
+    VLLM_OMNI = "vllm_omni"
+    SINE = "sine"
     # STT backends
     VOXTRAL = "voxtral"
 
@@ -68,6 +71,21 @@ BACKENDS: dict[Backend, BackendEntry] = {
         name="mlx_audio",
         servers=[ServerType.TTS],
         platforms=["Darwin"],
+    ),
+    Backend.POCKET_TTS: BackendEntry(
+        name="pocket_tts",
+        servers=[ServerType.TTS],
+        platforms=["Darwin", "Linux"],
+    ),
+    Backend.VLLM_OMNI: BackendEntry(
+        name="vllm_omni",
+        servers=[ServerType.TTS],
+        platforms=["Linux"],
+    ),
+    Backend.SINE: BackendEntry(
+        name="sine",
+        servers=[ServerType.TTS],
+        platforms=["Darwin", "Linux"],
     ),
     Backend.VOXTRAL: BackendEntry(
         name="voxtral",
@@ -116,13 +134,6 @@ REGISTRY: list[ModelEntry] = [
         description="SmolLM 360M-Instruct",
     ),
     ModelEntry(
-        hub_id="mlx-community/Kokoro-82M-bf16",
-        servers=[ServerType.TTS],
-        backends=[Backend.MLX_AUDIO],
-        default=True,
-        description="Kokoro 82M (bfloat16) — default TTS model",
-    ),
-    ModelEntry(
         hub_id="mlx-community/Voxtral-Mini-4B-Realtime-6bit",
         servers=[ServerType.STT],
         backends=[Backend.VOXTRAL],
@@ -130,6 +141,25 @@ REGISTRY: list[ModelEntry] = [
         description="Voxtral Mini 4B Realtime (6-bit) — default STT model",
     ),
 ]
+
+
+def _tts_entries() -> list[ModelEntry]:
+    """TTS models come from the TTS catalogue, so the two never drift."""
+    from named_pipes.tts.catalog import DEFAULT_MODEL, list_models
+
+    return [
+        ModelEntry(
+            hub_id=p.hub_id,
+            servers=[ServerType.TTS],
+            backends=[Backend(p.backend)],
+            default=p.alias == DEFAULT_MODEL,
+            description=f"{p.description} [{p.license}]",
+        )
+        for p in list_models()
+    ]
+
+
+REGISTRY.extend(_tts_entries())
 
 
 INTERFACES: dict[str, Interface] = {
