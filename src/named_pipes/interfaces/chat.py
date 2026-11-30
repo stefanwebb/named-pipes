@@ -13,7 +13,7 @@ CHAT = Interface(
     commands=[
         CommandSpec(
             name="chat",
-            description="Stream an LLM response; emits chunk events followed by a done event.",
+            description="Stream an LLM response; emits token events, the last with done=true.",
             args=[
                 ArgSpec(
                     name="messages",
@@ -38,11 +38,19 @@ CHAT = Interface(
     ],
     events=[
         EventSpec(
-            name="chunk",
-            description="A streamed token from an in-progress response.",
-            fields=[ArgSpec(name="text", description="Token text.")],
+            name="token",
+            description="A streamed chunk of an in-progress chat response.",
+            fields=[
+                ArgSpec(
+                    name="text", description="Chunk text; empty on the final event."
+                ),
+                ArgSpec(
+                    name="done",
+                    description="True on the final event of the stream.",
+                    type="bool",
+                ),
+            ],
         ),
-        EventSpec(name="done", description="Signals the end of a streaming response."),
         EventSpec(
             name="reply",
             description="Complete reply returned by chat_blocking.",

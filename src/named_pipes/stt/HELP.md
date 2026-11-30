@@ -1,6 +1,6 @@
 # stt — real-time speech-to-text over a named pipe
 
-Captures audio from the default microphone and broadcasts transcribed tokens in real time, using **Voxtral Mini 4B Realtime** (vendored MLX implementation under `named_pipes.stt.voxtral`). Speech onset and end are detected with Silero VAD; subscribers see an utterance-bracketed stream of token messages.
+Captures audio from a microphone, runs it through a configurable voice pipeline (isolator → denoiser → VAD → streaming recognizer → end-of-turn), and broadcasts transcripts and turn events to every subscriber. The default pipeline is Voxtral Mini 4B Realtime (MLX), Silero VAD and silence endpointing; `get_pipeline` reports the loaded components.
 
 Pipe: `/tmp/tool-stt`
 
@@ -11,30 +11,49 @@ Pipe: `/tmp/tool-stt`
 | `subscribe` | `{"pid": <int>, "cmd": "subscribe"}` | `{"event": "subscribed"}` |
 | `unsubscribe` | `{"pid": <int>, "cmd": "unsubscribe"}` | *(none)* |
 | `ping` | `{"pid": <int>, "cmd": "ping"}` | `{"event": "pong"}` |
-| `get_state` | `{"pid": <int>, "cmd": "get_state"}` | `{"event": "state", "state": "<value>"}` e.g. `"running"` |
+| `get_state` | `{"pid": <int>, "cmd": "get_state"}` | `{"event": "state", "state": "<value>"}` — `loading`, `ready`, `listening`, `transcribing`, `paused` or `error` |
 | `get_description` | `{"pid": <int>, "cmd": "get_description"}` | `{"event": "description", "description": "<one-line description>"}` |
 | `get_help` | `{"pid": <int>, "cmd": "get_help"}` | `{"event": "help", "help": "<this text>"}` |
 | `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", ...}` |
 | `stop` | `{"pid": <int>, "cmd": "stop"}` | `{"event": "state_changed", "state": "stopping"}` broadcast to all subscribers, then server exits |
 
-## Broadcasts
+## STT commands
 
-The tool is producer-only; it has no custom request commands. While subscribed, a client receives the following events in order for each utterance:
+Every request also carries `"pid": <int>`.
 
-| When | Event |
-|---|---|
-| VAD detects start of speech | `{"event": "speech_start"}` |
-| Per token emitted by the decoder | `{"event": "token", "text": "<token>"}` |
-| All tokens for the utterance have been emitted and VAD has detected end of speech | `{"event": "speech_end"}` |
+| Command | Request | Response event |
+|---|---|---|
+| `start` | `{"cmd": "start"}` | `state_changed` → `listening` (broadcast) |
+| `pause` | `{"cmd": "pause"}` | `state_changed` → `paused`; audio already captured is still transcribed |
+| `list_devices` | `{"cmd": "list_devices"}` | `{"event": "devices", "devices": [{"index", "name", "channels"}]}` |
+| `get_device` | `{"cmd": "get_device"}` | `{"event": "device", "device": <int or null>}` |
+| `set_device` | `{"cmd": "set_device", "device": 2}` (index or name substring) | `{"event": "device", "device": ...}` |
+| `get_pipeline` | `{"cmd": "get_pipeline"}` | `{"event": "pipeline", "pipeline": {...}, "config": {...}, "loaded": true}` |
+| `set_pipeline` | `{"cmd": "set_pipeline", "asr": "nemotron-3.5", "turn": "smart-turn-mlx"}` (any subset) | `pipeline`; the server pauses, reloads, then resumes |
+| `list_components` | `{"cmd": "list_components", "kind": "asr"}` (`kind` optional) | `{"event": "components", "components": {kind: {name: spec}}}` |
+| `reset_speaker` | `{"cmd": "reset_speaker"}` | `{"event": "speaker_reset"}` |
+| `get_stats` | `{"cmd": "get_stats"}` | `{"event": "stats", "stats": {...}}` |
 
-Tokens are sub-word pieces as produced by the Voxtral tokenizer — subscribers that want whole words should concatenate consecutive `token` texts until the next `speech_end`.
+## Broadcast events
+
+While subscribed, a client receives these for each turn:
+
+| Event | Fields | When |
+|---|---|---|
+| `speech_start` | — | The VAD opened a turn |
+| `token` | `text` | One transcribed fragment |
+| `speech` | `text`, optional `revised`, `words`, `words_source` | The running transcript for the turn (`words`: per-word `{word, start, end}` in epoch seconds) |
+| `speech_pause` | `turn_prob`, `silence_ms` | A pause was judged mid-turn; the turn continues |
+| `speech_resume` | — | Speech continued after a `speech_pause` |
+| `speech_end` | `reason`, `text`, `turn_prob`, `endpoint_ms`, `first_token_ms`, `flush_ms`, ... | The turn is complete and its final text has been sent |
+| `error` | `message` | A load or runtime failure |
 
 ## Typical usage pattern
 
-1. Start the server (`cpipe --serve stt`) — model load takes several seconds.
+1. Start the server (`cpipe --serve stt`); models load in the background (state `loading`).
 2. Subscribe.
-3. Speak into the system default microphone.
-4. Receive a stream of `speech_start` / `token` / `speech_end` events per utterance.
-5. Send `unsubscribe` when done; send `stop` to shut the server down cleanly.
+3. Optionally `list_devices` and `set_device`, then send `start`.
+4. Use `speech` for live captions and `speech_end` (with its final `text`) as the end-of-turn trigger.
+5. Send `pause` to stop the microphone, `unsubscribe` when done, `stop` to shut the server down.
 
-Audio capture uses the system default input device; there is no audio returned over the pipe, only text.
+Only text is returned over the pipe, never audio.

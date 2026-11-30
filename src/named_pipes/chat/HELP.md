@@ -1,6 +1,6 @@
 # chat — LLM chat inference over a named pipe
 
-Serves streaming and blocking LLM chat inference using **Qwen3.5-0.8B** (HuggingFace Transformers backend).
+Serves streaming and blocking LLM chat inference. The model and backend are configurable; by default the server uses mlx-lm on macOS and vLLM on Linux. `get_config` reports the loaded model.
 
 Pipe: `/tmp/tool-chat`
 
@@ -11,7 +11,9 @@ Pipe: `/tmp/tool-chat`
 | `subscribe` | `{"pid": <int>, "cmd": "subscribe"}` | `{"event": "subscribed"}` |
 | `unsubscribe` | `{"pid": <int>, "cmd": "unsubscribe"}` | *(none)* |
 | `ping` | `{"pid": <int>, "cmd": "ping"}` | `{"event": "pong"}` |
-| `get_state` | `{"pid": <int>, "cmd": "get_state"}` | `{"event": "state", "state": "<value>"}` e.g. `"running"` |
+| `get_state` | `{"pid": <int>, "cmd": "get_state"}` | `{"event": "state", "state": "<value>"}` — `loading`, `idle`, `inferring` or `error` |
+| `list_interfaces` | `{"pid": <int>, "cmd": "list_interfaces"}` | `{"event": "interfaces", "interfaces": ["base", "chat"]}` |
+| `get_interface` | `{"pid": <int>, "cmd": "get_interface", "name": "chat"}` | `{"event": "interface", "interface": {...}}` |
 | `get_description` | `{"pid": <int>, "cmd": "get_description"}` | `{"event": "description", "description": "<one-line description>"}` |
 | `get_help` | `{"pid": <int>, "cmd": "get_help"}` | `{"event": "help", "help": "<this text>"}` |
 | `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", ...}` |

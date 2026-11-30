@@ -323,13 +323,25 @@ For continuous transcription in client code, subscribe directly using `ToolClien
 rather than `cpipe` (which is designed for one-shot use):
 
 ```python
+import threading
+
 from named_pipes.tools import ToolClient
 
 with ToolClient("stt") as client:
+
+    @client.on("speech")
+    def _(m):
+        print(f"\r{m['text']}", end="", flush=True)
+
+    @client.on("speech_end")
+    def _(m):
+        print()
+
     client.send_command("start")
-    client.on("speech", lambda m: print(f"\r{m['text']}", end="", flush=True))
-    client.on("speech_end", lambda _: print())
-    client.wait()  # block until server stops
+    try:
+        threading.Event().wait()  # run until Ctrl+C
+    except KeyboardInterrupt:
+        client.send_command("pause")
 ```
 
 ## Word timings

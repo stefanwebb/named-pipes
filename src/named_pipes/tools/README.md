@@ -9,38 +9,50 @@ Client → Server  {"pid": <int>, "cmd": "<name>", ...args}
 Server → Client  {"event": "<name>", ...fields}
 ```
 
-A client first sends `subscribe` to register its downstream FIFO, then sends arbitrary commands. The server routes replies to the correct downstream FIFO using the `pid` field.
+A client creates its downstream FIFO (`/tmp/tool-{name}-{pid}`), sends `subscribe`, then sends arbitrary commands. The server routes replies to the sender's downstream FIFO using the `pid` field; `state_changed` is broadcast to every subscriber.
+
+See [`named-pipe-tools.md`](../../../named-pipe-tools.md) for the full specification.
 
 ## Classes
 
 ### `ToolServer`
 
-Listens on `/tmp/tool-{name}`, dispatches incoming commands to handlers, and broadcasts events to subscribers.
+```python
+ToolServer(name: str, *, description: str, help_text: str | None = None)
+```
+
+Listens on `/tmp/tool-{name}`, dispatches incoming commands to handlers, and sends events to one subscriber or all of them. If `help_text` is `None`, the server serves the `HELP.md` next to the concrete subclass's module (falling back to `description`). On construction it removes orphaned `tool-*` FIFOs left behind by crashed processes.
 
 **Built-in commands** (handled automatically)
 
-| Command | Description |
+| Command | Response event |
 |---|---|
-| `subscribe` | Register a client's downstream FIFO |
-| `unsubscribe` | Deregister a client |
-| `ping` | Reply with a `pong` event |
-| `get_state` | Reply with current server state string |
-| `get_description` | Reply with the server's human-readable description |
-| `get_help` | Reply with help text loaded from `HELP.md` |
-| `get_config` | Reply with the serialised config object |
-| `get_interface` | Reply with a named interface definition |
-| `list_interfaces` | Reply with all registered interface names |
-| `stop` | Initiate graceful shutdown |
+| `subscribe` | `subscribed` — opens the client's downstream FIFO |
+| `unsubscribe` | *(none)* — closes it |
+| `ping` | `pong` |
+| `get_state` | `state` with `state` |
+| `get_description` | `description` with `description` |
+| `get_help` | `help` with `help` |
+| `get_config` | `config` with the fields returned by `_get_config()` |
+| `list_interfaces` | `interfaces` with `interfaces` |
+| `get_interface` | `interface` with `interface` (arg: `name`) |
+| `stop` | `state_changed` → `stopping` broadcast, then the listener exits |
+
+Unknown commands get `{"event": "error", "message": "unknown command '<cmd>'"}`.
 
 **Custom command handlers**
 
+Handlers take `(msg: dict, pid: int | None)`. Command names are matched case-insensitively.
+
 ```python
-server = ToolServer("myservice")
+from named_pipes import ToolServer
+
+server = ToolServer("myservice", description="Greets people by name.")
 
 
 @server.handler("greet")
-def handle_greet(pid, cmd, name="world"):
-    server.send_event({"event": "greeting", "message": f"Hello, {name}!"}, pid=pid)
+def handle_greet(msg, pid):
+    server.send_event("greeting", pid, message=f"Hello, {msg.get('name', 'world')}!")
 ```
 
 **Key methods**
@@ -48,35 +60,58 @@ def handle_greet(pid, cmd, name="world"):
 | Method | Description |
 |---|---|
 | `handler(cmd)` | Decorator to register a custom command handler |
-| `send_event(msg, pid=None)` | Send an event to one client (`pid`) or broadcast to all |
-| `broadcast(msg)` | Send an event to every subscriber |
-| `start()` / `stop()` | Lifecycle management |
-| `register_interface(iface)` | Add an `Interface` definition for introspection |
+| `send_event(event, pid=None, **fields)` | Send `{"event": event, **fields}` to one client (`pid`) or broadcast (`pid=None`) |
+| `set_state(state)` | Store the state and broadcast `state_changed` |
+| `listen()` | Start the background listener thread; returns a `threading.Event` set when it exits |
+| `stop()` | Unblock the listener loop |
 
-**State machine**
+**Hooks for subclasses**
 
-`ToolState.RUNNING` → `ToolState.STOPPING`
+| Hook | Default | Used by |
+|---|---|---|
+| `_get_config() -> dict` | `{}` | `get_config` |
+| `_list_interfaces() -> list[str]` | `["base"]` | `list_interfaces`, `get_interface` (names must exist in `registry.INTERFACES`) |
+
+Handlers run on the listener thread; hand long work to another thread so the server stays responsive.
 
 ---
 
 ### `ToolClient`
 
-Connects to a named server, creates a per-PID downstream FIFO, subscribes, and delivers events to registered handlers.
+```python
+ToolClient(name: str)
+```
+
+Creates the per-PID downstream FIFO, opens the server's upstream FIFO, and delivers events to registered handlers. Raises `SystemExit(1)` if the server pipe does not exist.
 
 ```python
-with ToolClient("myservice") as client:
-    client.on("greeting", lambda msg: print(msg["message"]))
-    client.send_command({"cmd": "greet", "name": "Alice"})
+import threading
+
+from named_pipes import ToolClient
+
+got = threading.Event()
+
+with ToolClient("myservice") as client:  # listen() + subscribe() on enter
+
+    @client.on("greeting")
+    def _(msg):
+        print(msg["message"])
+        got.set()
+
+    client.send_command("greet", name="Alice")
+    got.wait(timeout=5)
+# unsubscribe() + close on exit
 ```
 
 **Key methods**
 
 | Method | Description |
 |---|---|
-| `on(event, fn)` | Register a handler for a named event |
-| `send_command(msg)` | Send a command dict to the server |
-| `subscribe()` | Send the `subscribe` handshake (called automatically by context manager) |
-| `start_listening()` | Start the background listener thread |
+| `on(event)` | Decorator registering a handler `fn(msg)` for a named event (one per event) |
+| `send_command(cmd, **kwargs)` | Send `{"pid": ..., "cmd": cmd, **kwargs}` |
+| `subscribe()` | Send `subscribe` and block until `subscribed` (listener must be running) |
+| `unsubscribe()` | Send `unsubscribe` (no response) |
+| `listen()` | Start the background listener thread |
 
 ---
 
@@ -88,23 +123,38 @@ class ToolState(Enum):
     STOPPING = "stopping"
 ```
 
+Servers with richer lifecycles define their own enums that include these two values (e.g. `ChatState` adds `loading`, `idle`, `inferring`, `error`).
+
 ## Usage Pattern
 
 ```python
 # Server process
-server = ToolServer("demo")
+from named_pipes import ToolServer
 
+with ToolServer("demo", description="Echo server.") as server:
 
-@server.handler("echo")
-def echo(pid, cmd, message=""):
-    server.send_event({"event": "echo", "message": message}, pid=pid)
+    @server.handler("echo")
+    def _(msg, pid):
+        server.send_event("echo", pid, message=msg.get("message", ""))
 
+    server.listen().wait()  # blocks until `stop`
+```
 
-server.start()  # blocks until stop() is called
-
+```python
 # Client process
+import threading
+
+from named_pipes import ToolClient
+
+got = threading.Event()
+
 with ToolClient("demo") as client:
-    replies = []
-    client.on("echo", lambda m: replies.append(m["message"]))
-    client.send_command({"cmd": "echo", "message": "hello"})
+
+    @client.on("echo")
+    def _(msg):
+        print(msg["message"])
+        got.set()
+
+    client.send_command("echo", message="hello")
+    got.wait(timeout=5)
 ```

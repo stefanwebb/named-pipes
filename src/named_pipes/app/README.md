@@ -9,11 +9,15 @@ User-facing interfaces for managing and interacting with named-pipe tool servers
 ### Usage
 
 ```bash
-cpipe [server] [command] [options]
-cpipe --serve {chat,tts,stt}
+cpipe                                  # no PIPE/CMD: open the TUI dashboard
+cpipe [server] [command] [data] [options]
+cpipe --serve {chat,tts,stt} [server options]
+cpipe --tts-models
+cpipe --stt-components
 cpipe --list [root]
 cpipe --pid [root]
 cpipe --clear [root]
+cpipe --version
 ```
 
 ### Management flags
@@ -21,6 +25,10 @@ cpipe --clear [root]
 | Flag | Description |
 |---|---|
 | `--serve {chat,tts,stt}` | Launch a server with default config and block |
+| `--tts-model`, `--tts-voice`, `--isolate`, `--no-speakers` | With `--serve tts`: model, voice, child-process isolation, no local playback |
+| `--asr`, `--vad`, `--turn`, `--denoiser`, `--isolator`, `--align`, `--aligner`, `--stt-json` | With `--serve stt`: voice-pipeline components and extra `STTConfig` fields |
+| `--tts-models` | List the TTS model catalogue and exit |
+| `--stt-components` | List STT pipeline components and exit |
 | `--list [root]` | List all tool pipes under `root` (fast probe) |
 | `--pid [root]` | List pipes with owning PIDs (full `psutil` scan) |
 | `--clear [root]` | Delete orphaned pipe files |
@@ -34,23 +42,25 @@ cpipe chat ping
 # Pass JSON arguments
 cpipe chat chat -j '{"messages": [{"role": "user", "content": "Hello"}]}'
 
-# Pass a plain string as a single argument
+# Pass a value as the "data" field (parsed as JSON if possible, else a string)
 cpipe tts text -d "Hello, world."
 
 # Fire-and-forget (no reply expected)
 cpipe tts text -d "Hello" --no-wait
 
-# Custom timeout
+# Custom timeout (default 5 s)
 cpipe chat chat -j '{"messages": [...]}' --timeout 30
 ```
 
+Other options: `--no-subscribe` (skip the handshake), `--tool` / `--basic` (force a protocol), `-v` (log sent messages to stderr).
+
 ### Protocol detection
 
-`cpipe` probes whether the target is a full Named Pipe Tools server or a bare `TextNamedPipe`. For tool servers it performs the subscribe/unsubscribe handshake automatically. Streaming token events (`done: false` / `done: true`) are printed incrementally.
+`cpipe` decides the protocol from the pipe name: a bare name (`chat` → `/tmp/tool-chat`) or a path whose last component starts with `tool-` uses the Named Pipe Tools protocol (`subscribe` / `subscribed`); any other path uses the basic `SUBSCRIBE` / `SUBSCRIBED` handshake. Streaming events (`done: false` … `done: true`) are printed incrementally.
 
 ### `_CpipeClient`
 
-Internal single-shot `ToolClient` subclass. Sends one command, collects responses until a done-flag or timeout, and exits. Not part of the public API.
+Internal single-shot `TextNamedPipe` client. Sends one command, collects responses until a done-flag or timeout, and exits. Not part of the public API.
 
 ---
 
@@ -59,8 +69,10 @@ Internal single-shot `ToolClient` subclass. Sends one command, collects response
 Interactive dashboard built with [Textual](https://textual.textualize.io/). Launch with:
 
 ```bash
-cpipe --tui
+cpipe
 ```
+
+(i.e. `cpipe` with no `PIPE` and `CMD`).
 
 ### Layout
 

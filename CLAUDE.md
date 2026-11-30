@@ -4,36 +4,48 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-A proof-of-concept for low-latency interprocess communication (IPC) via named pipes between a Python server and a C# (.NET 10) client. The goal is lower latency than local HTTP for agent/service communication.
+Low-latency interprocess communication (IPC) via named pipes for persistent AI tool servers (LLM chat, TTS, STT, motion diffusion) on one machine, with Python servers/clients and a C# (.NET 10) client. The goal is lower latency than local HTTP for agent/service communication.
 
 ## Commands
 
-### Named Pipe Tools demo (ToolServer + ToolClient)
-
 ```bash
-# Terminal 1 — start the Python demo server
-python src/examples/demo_server.py
+pip install -e ".[dev]"            # core + pytest/ruff (add llm, tts, stt, ... extras as needed)
+pytest tests/                      # model-dependent tests skip when weights/packages are missing
+ruff check . && ruff format --check .
 
-# Terminal 2 — run the C# ToolClient demo (auto-launches server if not running)
-cd src/MyClientConsole && dotnet run
+cpipe --serve chat|tts|stt         # start a bundled server
+cpipe chat ping                    # send one command (like curl for pipes)
+cpipe --list                       # discover running tool-* servers
+cpipe                              # no args: TUI dashboard
 ```
 
-**Startup order matters:** the Python server creates the upstream FIFO
-(`/tmp/tool-demo`) before the C# client opens it.  The C# `Program.cs` will
-wait up to 5 s for the pipe to appear, so launching both simultaneously works.
-
-### Legacy PipeChannel demo
+### Minimal ToolServer demo
 
 ```bash
-python src/my_server_console/main.py   # Start the legacy Python server
-cd src/MyClientConsole && dotnet run   # Run the legacy C# client
+python src/examples/demo_server.py          # Terminal 1 — /tmp/tool-demo with a `greet` command
+cpipe demo greet -j '{"name": "Ada"}'       # Terminal 2
+```
+
+### C# client
+
+```bash
+cpipe --serve stt                           # Terminal 1
+cd src/MyClientConsole && dotnet run        # Terminal 2 — Program.cs is a streaming STT client
+```
+
+**Startup order matters:** the server creates the upstream FIFO (`/tmp/tool-{name}`) before a client opens it. Clients exit with "server pipe ... not found" otherwise.
+
+### Docs site
+
+```bash
+cd docs && npx mint dev                     # Mintlify preview; `npx mint validate` / `npx mint broken-links` to check
 ```
 
 ## Architecture
 
-### Named Pipe Tools protocol (current)
+### Named Pipe Tools protocol
 
-Each tool exposes two named pipes:
+Each tool exposes two kinds of named pipe:
 
 | Pipe path | Direction | Format |
 |---|---|---|
@@ -41,26 +53,31 @@ Each tool exposes two named pipes:
 | `/tmp/tool-{name}-{pid}` | server → client | Newline-delimited JSON `{"event": "...", ...}` |
 
 The server creates the upstream FIFO.  Each client creates its own downstream
-FIFO, which the server opens after receiving a `subscribe` command.
+FIFO, which the server opens after receiving a `subscribe` command.  Replies go
+to the sender only; `state_changed` and producer events (STT transcripts, TTS
+playback) are broadcast to all subscribers.
 
 All FIFOs are opened `O_RDWR` (using `FileAccess.ReadWrite` in C#) so open
 calls never block and the read end never sees EOF when the remote writer closes.
 
-See `named-pipe-tools.md` for the full protocol specification.
+See `named-pipe-tools.md` for the full protocol specification and `docs/` for the Mintlify site.
 
 #### Python side (`src/named_pipes/`)
-- `tool_server.py`: `ToolServer` base class — listens on `/tmp/tool-{name}`.  Register custom commands with `@server.handler("cmd")`.  Built-in: `subscribe`, `unsubscribe`, `ping`, `get_state`, `get_description`, `get_help`, `get_config`, `stop`.
-- `tool_client.py`: `ToolClient` base class — creates the per-PID downstream FIFO and subscribes.  Register event handlers with `@client.on("event")`.
-- `text_named_pipe.py`: shared transport layer (`TextNamedPipe`), role-based pipe management, background listener thread with `select`.
-- `utils.py`: `get_pids_for_pipe()` uses `psutil` to find which PIDs have a pipe path open.
+- `pipes/text.py`, `pipes/data.py`: transport layer (`TextNamedPipe`, `DataNamedPipe`, `Role`) — role-based pipe management, per-PID subscribers, background listener thread with `select`.
+- `tools/server.py`: `ToolServer` — listens on `/tmp/tool-{name}`.  Register custom commands with `@server.handler("cmd")` (handlers take `(msg, pid)`).  Built-in: `subscribe`, `unsubscribe`, `ping`, `get_state`, `get_description`, `get_help` (serves `HELP.md` beside the subclass), `get_config`, `list_interfaces`, `get_interface`, `stop`.
+- `tools/client.py`: `ToolClient` — creates the per-PID downstream FIFO and subscribes.  Register event handlers with `@client.on("event")`.
+- `interfaces/`: Pydantic `Interface` schemas (`BASE`, `CHAT`, `TTS`, `STT`, `ARDY`); `registry.INTERFACES` must contain every interface a server advertises via `_list_interfaces()`.
+- `chat/`, `tts/`, `stt/`, `ardy/`: bundled servers (each has a Pydantic config, `launch.py` subprocess entry point, `HELP.md`).
+- `app/cli.py`, `app/tui.py`: `cpipe` CLI and Textual TUI.
+- `registry.py`: server types, backends, models, interfaces.  `utils.py`: `scan_pipes()`, `get_pids_for_pipe()` (psutil), orphan detection.
 
 #### C# side (`src/MyClientConsole/`)
-- `ToolClient.cs`: mirrors `tool_client.py`.  Creates `/tmp/tool-{name}-{pid}` via `mkfifo` P/Invoke, opens both FIFOs `O_RDWR`, runs a background `ToolClientListener` thread.  Register handlers with `On("event", handler)`.  Call `StartListening()`, then `Subscribe()` before sending commands.
-- `Program.cs`: demo that optionally launches `src/examples/demo_server.py`, then exercises `ping`, `get_state`, `get_description`, a custom `greet` command, and `stop`.
+- `ToolClient.cs`: mirrors `tools/client.py`.  Creates `/tmp/tool-{name}-{pid}` via `mkfifo` P/Invoke, opens both FIFOs `O_RDWR`, runs a background `ToolClientListener` thread.  Register handlers with `On("event", handler)`.  Call `StartListening()`, then `Subscribe()` before sending commands.
+- `Program.cs`: streaming STT client (mirror of `src/examples/stt_client.py`) — lists devices, starts transcription, redraws the transcript in place.
 
 ### Legacy PipeChannel protocol
 
-Four named pipes derived from a `pipe_name` parameter (default `/tmp/agent`):
+`src/MyClientConsole/PipeChannel.cs` (tested by `tests/PipeChannel.Tests/`) predates the tool protocol and uses four named pipes derived from a `pipe_name` parameter (default `/tmp/agent`):
 
 | Pipe path | Direction | Format |
 |---|---|---|
@@ -69,5 +86,4 @@ Four named pipes derived from a `pipe_name` parameter (default `/tmp/agent`):
 | `<pipe_name>-data-upstream` | C# → Python | 4-byte big-endian length prefix + raw bytes |
 | `<pipe_name>-data-downstream` | Python → C# | Same |
 
-- `PipeChannel.cs`: wraps the four `FileStream`s with `MsgListener` and `DataListener` background threads.  `MessageReceived` and `DataReceived` events fire on listener threads — handlers must be thread-safe.
-
+`MessageReceived` and `DataReceived` events fire on listener threads — handlers must be thread-safe.

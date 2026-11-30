@@ -40,25 +40,25 @@ A named pipe (FIFO) is a special file in the filesystem that acts as a one-way c
 The library builds a hierarchy of abstractions over named pipes, from low-level I/O up to application-level protocols:
 
 ```
-TextNamedPipe (ABC)   DataNamedPipe (ABC)
-       ↓                     ↓
-  ToolServer            ToolClient
-    ↓       ↓       ↓
-ChatServer  TTSServer  STTServer
+                 TextNamedPipe (ABC)          DataNamedPipe (ABC)
+                  ↓               ↓            (binary frames, optional)
+             ToolServer       ToolClient
+   ↓          ↓          ↓          ↓              ↓
+ChatServer TTSServer STTServer ArdyServer      ArdyClient
 ```
 
 ### Pipe layout
 
-Four named pipes carry traffic between a server and its clients. Paths are derived from a `pipe_name` parameter (e.g. `tool-chat` → `/tmp/tool-chat`):
+Each tool exposes one shared upstream pipe and one downstream pipe per subscribed client. A `ToolServer` named `chat` uses:
 
 | Pipe path | Direction | Format |
 |---|---|---|
-| `/tmp/<name>` | client → server | Newline-delimited JSON `{"cmd": "...", "data": "..."}` |
-| `/tmp/<name>-<pid>` | server → client | Same (one pipe per subscribed client PID) |
-| `/tmp/<name>-data` | client → server | 4-byte big-endian length prefix + raw bytes |
-| `/tmp/<name>-data-<pid>` | server → client | Same |
+| `/tmp/tool-chat` | client → server | Newline-delimited JSON `{"pid": ..., "cmd": "...", ...}` |
+| `/tmp/tool-chat-<pid>` | server → client | Newline-delimited JSON `{"event": "...", ...}` (one pipe per subscribed client) |
 
-All FIFOs are opened `O_RDWR` on the server side so `open()` never blocks and the read end never sees EOF when the remote writer closes.
+The server creates the upstream pipe; each client creates its own downstream pipe before subscribing. `DataNamedPipe` uses the same layout for binary data, framed as `[4-byte PID][4-byte length][payload]` upstream and `[4-byte length][payload]` downstream (big-endian).
+
+All FIFOs are opened `O_RDWR`, by both servers and clients, so `open()` never blocks and the read end never sees EOF when the remote writer closes.
 
 ---
 
@@ -72,13 +72,27 @@ These are the two abstract base classes. All higher-level protocols are built on
 - Upstream pipe (`/tmp/<name>`) — shared; all clients write here
 - Downstream pipe (`/tmp/<name>-<pid>`) — one per subscribed client; the server writes here
 
-Each client subscribes with its PID, and the server creates a dedicated downstream pipe for it. This allows one server to handle multiple concurrent clients, routing responses back to the correct client. Subclasses implement `msg_handler_fn(msg: dict)` to define message handling logic.
+Each client creates its downstream pipe and subscribes with its PID; the server opens that pipe and keeps it keyed by PID. This allows one server to handle multiple concurrent clients, routing responses back to the correct client. Subclasses implement `msg_handler_fn(msg: dict, pid: int | None)` to define message handling logic.
 
-**`DataNamedPipe`** provides the same multiplexing model for binary data, using a 4-byte big-endian length prefix to frame each payload. Subclasses implement `data_handler_fn(data: bytes)`.
+**`DataNamedPipe`** provides the same multiplexing model for binary data, using length-prefixed frames. Subclasses implement `data_handler_fn(data: bytes, pid: int | None)`.
 
 ### ToolServer
 
-`ToolServer` extends `TextNamedPipe` with a standardized protocol for building **agentic tools** — persistent server processes that expose capabilities to one or more clients (e.g. an agent). It defines a set of built-in commands (`subscribe`, `unsubscribe`, `description`, `help`, `stop`) and allows tools to register custom commands via a decorator.
+`ToolServer` extends `TextNamedPipe` with a standardized protocol for building **agentic tools** — persistent server processes that expose capabilities to one or more clients (e.g. an agent). It defines a set of built-in commands (`subscribe`, `unsubscribe`, `ping`, `get_state`, `get_description`, `get_help`, `get_config`, `list_interfaces`, `get_interface`, `stop`) and allows tools to register custom commands with the `@server.handler("cmd")` decorator:
+
+```python
+from named_pipes import ToolServer
+
+with ToolServer("demo", description="Greets people by name.") as server:
+
+    @server.handler("greet")
+    def _(msg, pid):
+        server.send_event(
+            "greeting", pid, message=f"Hello, {msg.get('name', 'World')}!"
+        )
+
+    server.listen().wait()
+```
 
 The full protocol specification is in [`named-pipe-tools.md`](named-pipe-tools.md).
 
@@ -86,47 +100,49 @@ The full protocol specification is in [`named-pipe-tools.md`](named-pipe-tools.m
 
 `ToolClient` extends `TextNamedPipe` with the client side of the Named Pipe Tools protocol. It connects to a `ToolServer` at `/tmp/tool-{name}`, handles subscribe/unsubscribe automatically via the context manager, and provides `send_command` for building well-formed requests.
 
-Subclass it and override `on_message(msg)` to handle server responses:
+Register event handlers with the `@client.on("event")` decorator; each handler receives the event dict:
 
 ```python
-from named_pipes.tool_client import ToolClient
 import threading
 
+from named_pipes import ToolClient
 
-class _ChatClient(ToolClient):
-    def __init__(self):
-        super().__init__("chat")
-        self.done = threading.Event()
+done = threading.Event()
 
-    def on_message(self, msg):
-        if msg.get("done") is True:
-            self.done.set()
-        elif "done" in msg:
-            print(msg.get("result", ""), end="", flush=True)
+with ToolClient("chat") as client:
 
+    @client.on("token")
+    def _(msg):
+        if msg.get("done"):
+            done.set()
+        else:
+            print(msg.get("text", ""), end="", flush=True)
 
-with _ChatClient() as client:
     client.send_command("chat", messages=[{"role": "user", "content": "Hello"}])
-    client.done.wait()
+    done.wait()
     print()
 ```
 
-The context manager calls `listen()` and `subscribe()` on entry, and `unsubscribe()` on exit. Without the context manager, call these manually.
+Handlers run on the client's listener thread, so keep them short and thread-safe.
+
+The context manager calls `listen()` and `subscribe()` on entry, and `unsubscribe()` on exit. Without the context manager, call these manually, then `_close()` to stop the listener and remove the downstream pipe.
 
 ### ChatServer
 
 `ChatServer` inherits from `ToolServer` and implements an LLM inference tool. It registers two commands:
 
-- **`chat`** — streaming inference; sends token chunks as they are generated, followed by a `done: true` sentinel
-- **`chat_blocking`** — non-streaming inference; returns the full reply in one message
+- **`chat`** — streaming inference; sends `{"event": "token", "text": ..., "done": false}` events as chunks are generated, followed by a `done: true` sentinel
+- **`chat_blocking`** — non-streaming inference; returns the full reply in one `reply` event
 
-Two backends are supported:
+Backends:
 
+- **`Backend.MLX_LM`** — mlx-lm on Apple Silicon (default on macOS)
 - **`Backend.TRANSFORMERS`** — HuggingFace Transformers with `TextIteratorStreamer`; device is auto-detected (MPS / CUDA / CPU)
-- **`Backend.VLLM`** — vLLM for higher-throughput serving (Linux)
+- **`Backend.VLLM`** — vLLM for higher-throughput serving (default on Linux)
+- **`Backend.VLLM_MLX`** — vLLM on MLX
 
 ```python
-from named_pipes.chat import Backend, ChatServer
+from named_pipes.chat import Backend, ChatConfig, ChatServer
 
 with ChatServer(
     ChatConfig(
@@ -233,7 +249,7 @@ See [`src/examples/stt_client.py`](src/examples/stt_client.py) for a working sub
 
 ```bash
 # Send a command (subscribe → send → wait for response → unsubscribe)
-cpipe /tmp/tool-chat chat --data '{"messages": [{"role":"user","content":"Hello"}]}'
+cpipe /tmp/tool-chat chat -j '{"messages": [{"role":"user","content":"Hello"}]}'
 
 # Discover running ToolServer instances
 cpipe --list            # tool pipes (tool-*) connected / orphaned under /tmp
@@ -241,7 +257,7 @@ cpipe --pid             # same, plus the PIDs that have each pipe open
 cpipe --clear           # delete orphaned tool pipes (no process has open)
 
 # Options
-cpipe --timeout 30      # seconds to wait for response (default: 10)
+cpipe --timeout 30      # seconds to wait for response (default: 5)
 cpipe --no-subscribe    # skip subscribe/unsubscribe handshake
 cpipe --no-wait         # fire and forget
 cpipe -v                # verbose: print sent/received messages to stderr

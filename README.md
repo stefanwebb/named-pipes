@@ -64,24 +64,27 @@ cpipe --serve chat   # LLM server on /tmp/tool-chat
 **2. Query it from the CLI** (Terminal 2):
 
 ```bash
-cpipe /tmp/tool-chat chat --data '{"messages": [{"role":"user","content":"Hello!"}]}'
+cpipe /tmp/tool-chat chat -j '{"messages": [{"role":"user","content":"Hello!"}]}'
 ```
 
 **3. Or write a client in Python:**
 
 ```python
-from named_pipes.tool_client import ToolClient
 import threading
 
-
-class _ChatClient(ToolClient):
-    def on_message(self, msg):
-        if msg.get("done") is not True:
-            print(msg.get("result", ""), end="", flush=True)
-
+from named_pipes import ToolClient
 
 done = threading.Event()
-with _ChatClient("chat") as ch:
+
+with ToolClient("chat") as ch:
+
+    @ch.on("token")
+    def _(msg):
+        if msg.get("done"):
+            done.set()
+        else:
+            print(msg.get("text", ""), end="", flush=True)
+
     ch.send_command("chat", messages=[{"role": "user", "content": "Hello!"}])
     done.wait(timeout=30)
 ```
@@ -112,7 +115,7 @@ python src/examples/stt_client.py      # Terminal 2: subscriber
 ## `cpipe` — CLI tool
 
 ```bash
-cpipe /tmp/tool-chat chat --data '{"messages": [{"role":"user","content":"Hello"}]}'
+cpipe /tmp/tool-chat chat -j '{"messages": [{"role":"user","content":"Hello"}]}'
 
 cpipe --version  # show installed version
 cpipe --list     # discover running ToolServer instances (tool-* pipes)
