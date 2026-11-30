@@ -17,7 +17,7 @@ Pipe: `/tmp/tool-chat`
 | `chat` | Streaming inference — emits `token` events per token batch, then a `token` with `done: true` |
 | `chat_blocking` | Synchronous inference — emits a single `reply` event |
 
-The server enforces a state machine so only one inference runs at a time:
+The server loads the model in the background and enforces a state machine so only one inference runs at a time (chat commands during `loading` get an `error` event):
 
 ```
 LOADING → IDLE → INFERRING → IDLE
@@ -34,13 +34,13 @@ Pydantic model holding server configuration.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `model` | `str` | — | Model name or HuggingFace path |
-| `backend` | `Backend` | `TRANSFORMERS` | Inference backend |
-| `max_new_tokens` | `int` | `512` | Generation token limit |
-| `temperature` | `float` | `1.0` | Sampling temperature |
-| `verbose` | `bool` | `False` | Log inference events to stdout |
-
-Additional kwargs are forwarded directly to the backend's generation call.
+| `name` | `str` | `"chat"` | Tool name; the pipe is `/tmp/tool-{name}` |
+| `model` | `str` | `"Qwen/Qwen3.5-0.8B"` | Model name or Hugging Face path |
+| `backend` | `Backend` | `MLX_LM` on macOS, `VLLM` on Linux | Inference backend |
+| `description` | `str` | `"🤖 LLM chat server over a named pipe."` | Returned by `get_description` |
+| `help_text` | `str \| None` | `None` | Overrides `HELP.md` for `get_help` |
+| `backend_kwargs` | `dict` | `{"max_tokens": 4096}` | Forwarded to the backend's generation call (e.g. `max_new_tokens`, `do_sample` for Transformers) |
+| `verbose` | `bool` | `True` | Log inference events to stdout |
 
 ---
 
@@ -76,7 +76,7 @@ Uses `transformers.TextIteratorStreamer` in a separate thread — token events a
 
 ### `VLLM` / `VLLM_MLX`
 
-Calls the vLLM engine and forwards `SamplingParams`. Returns the full response as a single `token` event followed by `done` (no per-token streaming).
+Calls the vLLM engine and forwards `SamplingParams`. vLLM's synchronous API has no token-level streaming, so `chat` returns the full response as a single `token` event followed by the `done: true` sentinel.
 
 ### `MLX_LM`
 
@@ -87,11 +87,15 @@ Uses `mlx_lm.generate` with streaming on Apple Silicon.
 ### From Python
 
 ```python
-from named_pipes.chat import ChatServer, ChatConfig, Backend
+from named_pipes.chat import Backend, ChatConfig, ChatServer
 
-config = ChatConfig(model="Qwen/Qwen2.5-0.5B-Instruct", backend=Backend.TRANSFORMERS)
-server = ChatServer(config)
-server.start()  # blocks until stop
+config = ChatConfig(
+    model="Qwen/Qwen3.5-0.8B",
+    backend=Backend.TRANSFORMERS,
+    backend_kwargs={"max_new_tokens": 256, "do_sample": False},
+)
+with ChatServer(config) as server:
+    server.listen().wait()  # blocks until `stop`
 ```
 
 ### From the CLI

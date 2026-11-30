@@ -118,7 +118,7 @@ Returns the tool's current state (e.g. `"running"`). Subclasses may define addit
 { "pid": 1234, "cmd": "get_help" }
 
 // Event (to sender only)
-{ "event": "help", "help": "<content of SKILL.md>" }
+{ "event": "help", "help": "<full help text, usually the tool's HELP.md>" }
 ```
 
 #### `get_config`
@@ -130,6 +130,26 @@ Returns the tool's current state (e.g. `"running"`). Subclasses may define addit
 { "event": "config", "<key>": "<value>", "...": "..." }
 ```
 Returns the tool's current configuration as key-value pairs.
+
+#### `list_interfaces`
+```json
+// Command
+{ "pid": 1234, "cmd": "list_interfaces" }
+
+// Event (to sender only)
+{ "event": "interfaces", "interfaces": ["base", "chat"] }
+```
+Returns the names of the interfaces (machine-readable command/event schemas) the tool implements.
+
+#### `get_interface`
+```json
+// Command
+{ "pid": 1234, "cmd": "get_interface", "name": "chat" }
+
+// Event (to sender only)
+{ "event": "interface", "interface": { "name": "chat", "description": "...", "commands": [...], "events": [...] } }
+```
+Returns one interface definition. Unknown names, or interfaces the tool does not implement, produce an `error` event.
 
 #### `stop`
 ```json
@@ -182,14 +202,20 @@ Subclasses may define additional states. These are returned by `get_state` and i
 | | `idle` | Model loaded; no inference in progress |
 | | `inferring` | Generating tokens |
 | | `error` | Unrecoverable error during load or inference |
-| **stt** | `loading` | ASR and VAD models are being loaded |
-| | `listening` | Models loaded; waiting for speech |
+| **stt** | `loading` | Pipeline components are being loaded |
+| | `ready` | Pipeline loaded; microphone not started |
+| | `listening` | Microphone open; waiting for speech |
 | | `transcribing` | Speech detected; decoding tokens |
+| | `paused` | Microphone stopped by `pause` |
 | | `error` | Unrecoverable error |
 | **tts** | `loading` | TTS model is being loaded |
 | | `idle` | Model loaded; sentence queue empty |
 | | `synthesizing` | Generating audio for a sentence |
 | | `error` | Unrecoverable error during load |
+| **ardy** | `loading` | Motion model is being loaded |
+| | `idle` | Model loaded; no request in progress |
+| | `evaluating` | Running a forward pass |
+| | `error` | Unrecoverable error |
 
 ---
 

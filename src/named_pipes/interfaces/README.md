@@ -1,19 +1,23 @@
 # named_pipes.interfaces
 
-Protocol schema system. Defines the commands and events exposed by each service as structured `Interface` objects with typed argument/field specifications. These definitions drive introspection (`get_interface`, `list_interfaces`) and are surfaced in the TUI and CLI.
+Protocol schema system. Defines the commands and events exposed by each service as structured `Interface` objects with typed argument/field specifications. These definitions drive introspection (`list_interfaces`, `get_interface`) and are surfaced in the TUI and CLI.
+
+`named_pipes.registry.INTERFACES` maps each interface name to its object; `get_interface` looks names up there, and a server advertises the names it implements by overriding `ToolServer._list_interfaces()`.
 
 ## Classes
 
+All four are Pydantic models.
+
 ### `Interface`
 
-A named collection of command and event specs.
+A named collection of command and event specs. A server typically implements several (e.g. `base` + `chat`).
 
 ```python
-@dataclass
-class Interface:
+class Interface(BaseModel):
     name: str
-    commands: list[CommandSpec]
-    events: list[EventSpec]
+    description: str
+    commands: list[CommandSpec] = []
+    events: list[EventSpec] = []
 ```
 
 ### `CommandSpec`
@@ -21,11 +25,10 @@ class Interface:
 Describes a single command that a server accepts.
 
 ```python
-@dataclass
-class CommandSpec:
+class CommandSpec(BaseModel):
     name: str
-    args: list[ArgSpec]
-    description: str = ""
+    description: str
+    args: list[ArgSpec] = []
 ```
 
 ### `EventSpec`
@@ -33,11 +36,10 @@ class CommandSpec:
 Describes a single event that a server emits.
 
 ```python
-@dataclass
-class EventSpec:
+class EventSpec(BaseModel):
     name: str
-    fields: list[ArgSpec]
-    description: str = ""
+    description: str
+    fields: list[ArgSpec] = []
 ```
 
 ### `ArgSpec`
@@ -45,13 +47,12 @@ class EventSpec:
 Metadata for one command argument or event field.
 
 ```python
-@dataclass
-class ArgSpec:
+class ArgSpec(BaseModel):
     name: str
-    type: str  # e.g. "str", "int", "float", "bool"
+    description: str
+    type: str = "str"  # e.g. "str", "int", "float", "bool", "list", "dict"
     required: bool = True
-    default: Any = None
-    description: str = ""
+    default: str | None = None
 ```
 
 ## Predefined Interfaces
@@ -63,12 +64,12 @@ Built-in commands present on every `ToolServer`. Clients can always rely on thes
 | Command | Description |
 |---|---|
 | `ping` | Liveness check; server replies with `pong` |
-| `get_description` | Returns the server's human-readable description |
-| `get_help` | Returns help text from `HELP.md` |
-| `get_config` | Returns the serialised configuration object |
-| `get_state` | Returns current state enum value |
-| `get_interface` | Returns a named interface definition |
-| `list_interfaces` | Returns all registered interface names |
+| `get_description` | Returns the server's one-line description |
+| `get_help` | Returns help text (usually from `HELP.md`) |
+| `get_config` | Returns the current configuration |
+| `get_state` | Returns the current state value |
+| `list_interfaces` | Returns the names of the interfaces the server implements |
+| `get_interface` | Returns a named interface definition (arg: `name`) |
 | `stop` | Graceful shutdown |
 
 ---
@@ -81,44 +82,55 @@ LLM chat inference interface (`named_pipes.chat`).
 
 | Command | Args | Description |
 |---|---|---|
-| `chat` | `messages: list` | Streaming inference; emits `chunk` events then `done` |
-| `chat_blocking` | `messages: list` | Synchronous inference; emits single `reply` event |
+| `chat` | `messages: list` | Streaming inference; emits `token` events, the last with `done: true` |
+| `chat_blocking` | `messages: list` | Synchronous inference; emits a single `reply` event |
 
 **Events**
 
 | Event | Fields | Description |
 |---|---|---|
-| `chunk` | `text: str` | One streamed token or token group |
-| `done` | — | Streaming complete |
+| `token` | `text: str`, `done: bool` | One streamed chunk; `done: true` (with empty `text`) ends the stream |
 | `reply` | `text: str` | Full response (blocking mode) |
 
 ---
 
 ### `TTS`
 
-Text-to-speech interface (`named_pipes.tts`).
+Text-to-speech interface (`named_pipes.tts`). See [`tts/HELP.md`](../tts/HELP.md) for request/response examples.
 
 **Commands**
 
 | Command | Args | Description |
 |---|---|---|
-| `text` | `text: str` | Append text to the synthesis queue |
-| `flush` | — | Force synthesis of any buffered text |
-| `is_speaking` | — | Query whether audio is currently playing |
+| `text` | `data: str` | Append a text token; speech starts at the first clause |
+| `flush` | — | Speak what remains and close the utterance |
+| `speak` | `data`, `id?`, `voice?`, `lang?`, `speed?` | One-shot utterance |
+| `cancel` | — | Stop speaking now (barge-in) |
+| `set_voice` | `voice?`, `lang?`, `speed?` | Change the defaults |
+| `list_voices` | — | Built-in and cloned voices |
+| `clone_voice` | `name`, `wav`, `text?` | Clone a voice from a reference recording |
+| `set_output` | `pcm: bool` | Receive PCM `audio` events |
+| `is_speaking` | — | Query whether audio is playing |
+| `get_metrics` | — | Latency metrics for the last utterance |
+| `list_models` | — | The TTS model catalogue |
 
 **Events**
 
 | Event | Fields | Description |
 |---|---|---|
-| `is_speaking` | `value: bool` | Response to the `is_speaking` command |
-| `speech_start` | — | Audio playback has begun |
-| `speech_end` | — | Audio playback has ended |
+| `speech_start` | `utterance_id` | Broadcast: audio started |
+| `speech_end` | `utterance_id`, `interrupted` | Broadcast: audio stopped |
+| `tts_metrics` | `utterance_id`, `ttfa_ms`, `rtfx`, ... | Broadcast: an utterance finished synthesising |
+| `audio` | `utterance_id`, `sample_rate`, `format`, `data` | Base64 PCM, only to clients that enabled `set_output` |
+| `speaking` / `cancelled` | `utterance_id` | Responses to `speak` / `cancel` |
+| `is_speaking` | `speaking: bool` | Response to `is_speaking` |
+| `voice` / `voices` / `voice_cloned` / `output` / `metrics` / `models` | — | Responses to the corresponding commands |
 
 ---
 
 ### `STT`
 
-Speech-to-text interface (`named_pipes.stt`). Streams transcription tokens from the microphone over a named pipe.
+Speech-to-text interface (`named_pipes.stt`). Streams transcripts from the microphone over a named pipe. See [`stt/README.md`](../stt/README.md) for full details.
 
 **Commands**
 
@@ -128,15 +140,38 @@ Speech-to-text interface (`named_pipes.stt`). Streams transcription tokens from 
 | `pause` | — | Stop listening; finish transcribing audio already received |
 | `list_devices` | — | List available audio input devices |
 | `get_device` | — | Get the audio input device used by the current stream |
-| `set_device` | `device: str` | Set the audio input device used by the current stream |
+| `set_device` | `device` | Set the audio input device (index or name substring) |
+| `get_pipeline` | — | Current pipeline components and parameters |
+| `set_pipeline` | any pipeline field | Swap components or parameters on a live server |
+| `list_components` | `kind?` | Component catalogue |
+| `reset_speaker` | — | Make the isolator forget the enrolled speaker |
+| `get_stats` | — | Cumulative per-stage compute and RTF |
 
 **Events**
 
 | Event | Fields | Description |
 |---|---|---|
-| `token` | `text: str` | Transcribed text fragment |
-| `speech` | `text: str` | The current speech utterance has an update |
-| `speech_start` | — | VAD detected speech onset |
-| `speech_end` | — | VAD detected speech offset |
-| `devices` | `devices: list` | Response to `list_devices` |
-| `device` | `device: str` | Response to `get_device` or `set_device` |
+| `speech_start` | — | The VAD opened a turn |
+| `token` | `text` | Transcribed text fragment |
+| `speech` | `text`, `revised?`, `words?` | Running transcript for the turn |
+| `speech_pause` | `turn_prob`, `silence_ms` | Pause judged mid-turn by the end-of-turn model |
+| `speech_resume` | — | Speech continued after a pause |
+| `speech_end` | `reason`, `turn_prob`, `endpoint_ms`, ... | Turn complete |
+| `devices` / `device` | `devices: list` / `device` | Responses to the device commands |
+| `pipeline` / `components` / `speaker_reset` / `stats` | — | Responses to the pipeline commands |
+
+---
+
+### `ARDY`
+
+Autoregressive motion diffusion (`named_pipes.ardy`). The server is a stateless evaluator; the client owns session state and drives the denoising loop. Tensors travel as `{"b64": ..., "shape": [...], "dtype": "float32"}`. Every command accepts an optional `req_id` that the server echoes on its reply. See [`ardy/README.md`](../ardy/README.md).
+
+| Command | Reply event | Description |
+|---|---|---|
+| `model_info` | `model_info` | Model dimensions |
+| `tokenize` | `tokenized` | Motion frames → hybrid tokens |
+| `detokenize` | `detokenized` | Hybrid tokens → motion frames |
+| `requantize` | `requantized` | Re-quantize latent body channels |
+| `denoise` | `denoised` | One sampler step |
+
+Errors come back as an `error` event carrying the same `req_id`.
