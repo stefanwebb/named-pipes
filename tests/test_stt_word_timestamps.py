@@ -60,7 +60,7 @@ def _wait_for(predicate, timeout=2.0):
 
 
 def test_align_disabled_emits_no_words():
-    pipe = STTServer(STTConfig(name="stt-test"))
+    pipe = STTServer(STTConfig(name="stt-test", preload=False))
     try:
         assert pipe._coalescer is None
         events = _spy_events(pipe)
@@ -74,7 +74,9 @@ def test_align_disabled_emits_no_words():
 
 def test_align_enabled_emits_absolute_words_at_speech_end():
     fake = FakeAligner()
-    pipe = STTServer(STTConfig(name="stt-test", align=True), aligner=fake)
+    pipe = STTServer(
+        STTConfig(name="stt-test", align=True, preload=False), aligner=fake
+    )
     try:
         events = _spy_events(pipe)
         pipe._on_start(1000.0)
@@ -102,9 +104,11 @@ def test_align_enabled_emits_absolute_words_at_speech_end():
 
 
 def test_start_eagerly_warms_aligner(monkeypatch):
-    monkeypatch.setattr("named_pipes.stt.server.stream_transcribe", lambda **kw: None)
+    monkeypatch.setattr("named_pipes.stt.server.run_session", lambda *a, **kw: None)
     fake = WarmingAligner()
-    pipe = STTServer(STTConfig(name="stt-test", align=True), aligner=fake)
+    pipe = STTServer(
+        STTConfig(name="stt-test", align=True, preload=False), aligner=fake
+    )
     try:
         pipe._handle_start({}, None)
         assert _wait_for(lambda: fake.warmed)
@@ -113,8 +117,8 @@ def test_start_eagerly_warms_aligner(monkeypatch):
 
 
 def test_start_without_align_does_not_warm(monkeypatch):
-    monkeypatch.setattr("named_pipes.stt.server.stream_transcribe", lambda **kw: None)
-    pipe = STTServer(STTConfig(name="stt-test"))
+    monkeypatch.setattr("named_pipes.stt.server.run_session", lambda *a, **kw: None)
+    pipe = STTServer(STTConfig(name="stt-test", preload=False))
     try:
         pipe._handle_start({}, None)  # must not raise without an aligner
         assert pipe._aligner is None
@@ -124,7 +128,9 @@ def test_start_without_align_does_not_warm(monkeypatch):
 
 def test_word_boundary_triggers_incremental_alignment():
     fake = FakeAligner()
-    pipe = STTServer(STTConfig(name="stt-test", align=True), aligner=fake)
+    pipe = STTServer(
+        STTConfig(name="stt-test", align=True, preload=False), aligner=fake
+    )
     try:
         _spy_events(pipe)
         pipe._on_start(1000.0)
@@ -141,7 +147,9 @@ def test_align_error_degrades_without_words(monkeypatch):
         def align(self, audio, text):
             raise RuntimeError("model exploded")
 
-    pipe = STTServer(STTConfig(name="stt-test", align=True), aligner=BadAligner())
+    pipe = STTServer(
+        STTConfig(name="stt-test", align=True, preload=False), aligner=BadAligner()
+    )
     try:
         events = _spy_events(pipe)
         pipe._on_start(1000.0)

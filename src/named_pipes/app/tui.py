@@ -16,6 +16,7 @@ from rich.segment import Segment
 from named_pipes.chat.server import Backend, ChatConfig
 from named_pipes.tts.server import TTSConfig
 from named_pipes.stt.server import STTConfig
+from named_pipes.stt.pipeline.registry import names as stt_component_names
 from named_pipes.registry import (
     Backend as RegBackend,
     ServerType,
@@ -323,23 +324,32 @@ class LaunchModal(ModalScreen):
             return
         device_text = self.query_one("#stt-device", Input).value.strip()
         try:
-            temperature = float(self.query_one("#stt-temperature", Input).value.strip())
-            vad_onset = int(self.query_one("#stt-vad-onset", Input).value.strip())
-            vad_offset = int(self.query_one("#stt-vad-offset", Input).value.strip())
+            vad_onset_ms = int(self.query_one("#stt-vad-onset", Input).value.strip())
+            max_silence = self.query_one("#stt-max-silence", Input).value.strip()
+            max_silence_ms = int(max_silence) if max_silence else None
             device = int(device_text) if device_text else None
         except ValueError:
             self.app.notify(
-                "temperature must be a float; vad_onset/vad_offset/device must be integers",
+                "vad_onset_ms/max_silence_ms/device must be integers",
                 severity="error",
             )
             return
+
+        def _sel(widget_id):
+            value = self.query_one(widget_id, Select).value
+            return None if value in (Select.BLANK, "none") else value
+
         config = {
             "name": name,
             "description": self.query_one("#stt-description", Input).value.strip(),
-            "model_path": self.query_one("#stt-model-path", Input).value.strip(),
-            "temperature": temperature,
-            "vad_onset": vad_onset,
-            "vad_offset": vad_offset,
+            "asr": _sel("#stt-asr"),
+            "asr_model": self.query_one("#stt-asr-model", Input).value.strip() or None,
+            "vad": _sel("#stt-vad"),
+            "turn": _sel("#stt-turn"),
+            "denoiser": _sel("#stt-denoiser"),
+            "isolator": _sel("#stt-isolator"),
+            "vad_onset_ms": vad_onset_ms,
+            "max_silence_ms": max_silence_ms,
             "device": device,
             "align": self.query_one("#stt-align", Switch).value,
             "verbose": self.query_one("#stt-verbose", Switch).value,
@@ -485,32 +495,37 @@ class LaunchModal(ModalScreen):
                                 value=STTConfig.model_fields["description"].default,
                                 id="stt-description",
                             )
+                        for kind, wid, optional in (
+                            ("asr", "stt-asr", False),
+                            ("vad", "stt-vad", False),
+                            ("turn", "stt-turn", False),
+                            ("denoiser", "stt-denoiser", True),
+                            ("isolator", "stt-isolator", True),
+                        ):
+                            with Horizontal(classes="field-row"):
+                                yield Label(f"{kind}:")
+                                options = [(n, n) for n in stt_component_names(kind)]
+                                if optional:
+                                    options = [("none", "none")] + options
+                                default = STTConfig.model_fields[kind].default
+                                yield Select(
+                                    options,
+                                    value=default if default else "none",
+                                    allow_blank=False,
+                                    id=wid,
+                                )
                         with Horizontal(classes="field-row"):
-                            yield Label("model_path:")
-                            yield _Input(
-                                value=STTConfig.model_fields["model_path"].default,
-                                id="stt-model-path",
-                            )
+                            yield Label("asr_model:")
+                            yield _Input(value="", placeholder="(component default)", id="stt-asr-model")
                         with Horizontal(classes="field-row"):
-                            yield Label("temperature:")
+                            yield Label("vad_onset_ms:")
                             yield _Input(
-                                value=str(
-                                    STTConfig.model_fields["temperature"].default
-                                ),
-                                id="stt-temperature",
-                            )
-                        with Horizontal(classes="field-row"):
-                            yield Label("vad_onset:")
-                            yield _Input(
-                                value=str(STTConfig.model_fields["vad_onset"].default),
+                                value=str(STTConfig.model_fields["vad_onset_ms"].default),
                                 id="stt-vad-onset",
                             )
                         with Horizontal(classes="field-row"):
-                            yield Label("vad_offset:")
-                            yield _Input(
-                                value=str(STTConfig.model_fields["vad_offset"].default),
-                                id="stt-vad-offset",
-                            )
+                            yield Label("max_silence_ms:")
+                            yield _Input(value="", placeholder="(auto)", id="stt-max-silence")
                         with Horizontal(classes="field-row"):
                             yield Label("device:")
                             yield _Input(value="", id="stt-device")

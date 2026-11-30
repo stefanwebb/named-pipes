@@ -1,18 +1,42 @@
 ## New features
 
-- **ARDY motion-diffusion interface (`named_pipes.ardy`)** — `ArdyServer` serves NVIDIA ARDY autoregressive motion-diffusion inference over a named pipe as a stateless evaluator with five commands: `model_info`, `tokenize`, `detokenize`, `requantize`, and `denoise` (one sampler step). No text encoder is loaded, so the process stays near the ~0.8 GB motion model; `text_feat` is supplied by the caller. Model loading is inlined from the checkpoint's Hydra config so the server imports neither Hydra nor OmegaConf. Launch with `python -m named_pipes.ardy.launch`
-- **`ArdyClient` / `ArdySession`** — the client owns all session state (hybrid history tokens, accumulated world translation, first-frame heading) and runs the denoising loop itself via `denoise_loop`, so one loaded model serves many characters and the server can be restarted mid-take. Blocking request/response correlated by `req_id`; tensors travel as base64 little-endian payloads with shape/dtype
-- **`ARDY` interface spec** registered in `named_pipes.interfaces`, driving the TUI Messenger's command UI
-- **mlx_lm chat backend** — `ChatServer` gains `Backend.MLX_LM` with streaming via `stream_generate`; HuggingFace kwargs (`max_new_tokens`, `do_sample`) are remapped to mlx_lm conventions. `mlx-community/Qwen3.5-2B-OptiQ-4bit` is registered as the default Mac chat model, and `ChatConfig` / the TUI launcher default to it with `max_tokens=4096`
-- **`named-pipes[ardy]` extra** (numpy)
+- **Composable realtime voice pipeline (`named_pipes.stt.pipeline`)**
+  - `VoicePipeline` runs isolator → denoiser → VAD → streaming ASR → end-of-turn on one thread. The denoiser feeds only the VAD/turn path by default (`denoise_asr=True` to change that).
+  - When a turn model judges a pause incomplete, the server sends `speech_pause` and the turn continues instead of splitting the transcript.
+  - Every `speech_end` carries `reason`, `turn_prob`, `endpoint_ms`, `first_token_ms`, `flush_ms` and compute times.
+  - A registry (`pipeline/registry.py`) catalogues every component with licence, runtime, requirements and cautions.
+- **Streaming recognizers**
+  - On MLX via mlx-audio: Nemotron Speech Streaming EN, Nemotron 3.5, Nemotron/Parakeet Unified, Voxtral Realtime.
+  - Parakeet TDT v2/v3 (parakeet-mlx). Parakeet Realtime EOU 120M is converted from `.nemo` to MLX, and its `<EOU>` token drives `turn="asr-eou"`.
+  - On CPU via sherpa-onnx: Parakeet Unified, Nemotron Streaming, Nemotron 3.5, Zipformer, Kroko.
+  - Moonshine v2 tiny/small/medium.
+  - Kyutai STT 1B, in-process or as a worker in a pinned venv (`NAMED_PIPES_KYUTAI_PYTHON`), exposing its end-of-speech head as `eou`.
+  - Voxtral is now an incremental recognizer, and utterances shorter than about 0.5 s are flushed instead of dropped.
+- **VADs:** Silero v6 (ONNX, without torch), Silero on MLX, TEN, FireRedVAD (NumPy), Inworld SAVA, MarbleNet v2 (NumPy, without NeMo), WebRTC, and an energy baseline.
+- **End-of-turn:**
+  - Smart Turn v3.2 (ONNX and MLX)
+  - turn-1-mini (streaming; barge-in via torch)
+  - NAMO (text)
+  - SAVA turn head
+  - recognizer EOU
+  - silence
+- **Denoisers:** DPDFNet (+ lite), GTCRN, UL-UNAS, RNNoise, Hush, and a spectral-gate baseline.
+- **VoxLock target-speaker isolation:** it auto-enrolls from the call, and supports `enroll()` and `reset_speaker`.
+- **Server commands:**
+  - `set_pipeline` swaps components on a live server
+  - `get_pipeline`
+  - `list_components`
+  - `reset_speaker`
+  - `get_stats`
+- **New events:** `speech_pause`, `speech_resume`, and `speech` with `revised: true` when a recognizer rewrites earlier text.
+- **CLI:** `cpipe --serve stt --asr … --vad … --turn … --denoiser … --isolator …` and `cpipe --stt-components`. The TUI STT launcher has a selector for each component.
+- **A/B harness:** `python -m named_pipes.stt.bench` reports WER, RTF and latency for every listed combination, with optional noise mixing.
 
 ## Improvements
 
-- **Transport robustness** — `TextNamedPipe` now reassembles messages larger than one atomic pipe write (a non-blocking `readline()` can return a torn line while a large payload is still being written) and discards malformed JSON with a logged preview instead of letting a `JSONDecodeError` kill the listener thread. This affects every interface
+- `STTConfig` now extends `PipelineConfig`. Legacy keys (`model_path`, `temperature`, `vad_onset`, `vad_offset`) are still accepted.
 
 ## Infrastructure / Documentation
 
-- `named_pipes/ardy/README.md` and `HELP.md` document the protocol, wire format, and client/server division of labour
-- `src/examples/ardy_stub_server.py` stub for exercising the client without the `ardy` package; `tests/test_ardy_client.py`
-- Scratch assets: CoreSkeleton27 and Unity-humanoid joint-hierarchy SVG diagrams, FBX build/verify scripts
-- Terminal AppleScripts, Claude Code notification hooks, and Moonshine TTS scratch
+- `named_pipes/stt/README.md` rewritten for the pipeline, including measured numbers, setup notes and licence cautions.
+- Tests for every component. Each one skips cleanly when its weights or packages are missing.

@@ -108,10 +108,23 @@ def main() -> None:
                 return
             printer.overwrite(msg.get("text", ""))
 
+        @client.on("speech_pause")
+        def _(msg):
+            prob = msg.get("turn_prob")
+            printer.newline()
+            print(f"[speech_pause] turn_prob={prob}  (turn judged incomplete)")
+
         @client.on("speech_end")
         def _(msg):
             printer.newline()
-            print("[speech_end]")
+            details = ""
+            if "reason" in msg:
+                # Endpointing diagnostics from the voice pipeline.
+                details = (
+                    f" reason={msg['reason']} endpoint={msg.get('endpoint_ms')}ms"
+                    f" flush={msg.get('flush_ms')}ms first_token={msg.get('first_token_ms')}ms"
+                )
+            print(f"[speech_end]{details}")
             speech_ended.set()
 
         @client.on("state_changed")
