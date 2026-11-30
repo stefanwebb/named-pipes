@@ -186,3 +186,58 @@ class TestSendHelpers:
         tool.send_event("pong")
 
         tool.send_message.assert_called_once_with(json.dumps({"event": "pong"}), None)
+
+
+# ---------------------------------------------------------------------------
+# TestInterfaces
+# ---------------------------------------------------------------------------
+
+
+class _ArdyLikeTool(ToolServer):
+    def _list_interfaces(self) -> list[str]:
+        return ["base", "ardy"]
+
+
+def make_ardy_like_tool():
+    with (
+        patch.object(text_named_pipe, "ensure_pipe"),
+        patch.object(text_named_pipe.os, "pipe", return_value=(-1, -1)),
+        patch.object(text_named_pipe.os, "open", return_value=3),
+        patch.object(text_named_pipe.os, "fdopen", return_value=MagicMock()),
+        patch(
+            "named_pipes.tools.server.scan_pipes",
+            return_value={"connected": [], "orphaned": []},
+        ),
+    ):
+        return _ArdyLikeTool("ardy-like", description="d", help_text="h")
+
+
+class TestInterfaces:
+    def test_every_bundled_interface_is_registered(self):
+        from named_pipes.interfaces import ARDY, BASE, CHAT, STT, TTS
+        from named_pipes.registry import INTERFACES
+
+        for iface in (BASE, CHAT, TTS, STT, ARDY):
+            assert INTERFACES[iface.name] is iface
+
+    def test_get_interface_ardy(self):
+        from named_pipes.interfaces import ARDY
+
+        tool = make_ardy_like_tool()
+        tool.send_event = MagicMock()
+
+        tool.msg_handler_fn({"cmd": "get_interface", "pid": 1, "name": "ardy"}, 1)
+
+        tool.send_event.assert_called_once_with(
+            "interface", 1, interface=ARDY.model_dump()
+        )
+
+    def test_get_interface_not_supported_by_tool(self):
+        tool = make_tool()
+        tool.send_event = MagicMock()
+
+        tool.msg_handler_fn({"cmd": "get_interface", "pid": 1, "name": "ardy"}, 1)
+
+        tool.send_event.assert_called_once_with(
+            "error", 1, message="interface 'ardy' not supported by this tool"
+        )
