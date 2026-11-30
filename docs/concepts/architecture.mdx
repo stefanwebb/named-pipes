@@ -1,0 +1,124 @@
+---
+title: "Architecture"
+description: "Pipe layout, the class hierarchy, and how a message gets from client to server and back."
+icon: "sitemap"
+---
+
+## Pipe layout
+
+Each tool exposes **one shared upstream pipe** and **one downstream pipe per subscribed client**:
+
+| Pipe | Path | Writer(s) | Reader | Created by |
+|---|---|---|---|---|
+| Upstream | `/tmp/tool-NAME` | Every client | The server | Server |
+| Downstream | `/tmp/tool-NAME-PID` | The server | One client | Client |
+
+```mermaid
+flowchart LR
+    C1["Client (pid 4100)"] -- "commands" --> UP[["/tmp/tool-chat"]]
+    C2["Client (pid 4200)"] -- "commands" --> UP
+    UP --> S["ChatServer"]
+    S -- "events" --> D1[["/tmp/tool-chat-4100"]] --> C1
+    S -- "events" --> D2[["/tmp/tool-chat-4200"]] --> C2
+```
+
+Every command carries the sender's `pid`. The server uses it to route the reply to that client's downstream pipe only. The exception is broadcast events such as `state_changed`, which go to every subscriber.
+
+<Warning>
+**Naming constraint:** a tool's name must not end in `-INTEGER` (for example `chat-2`). That suffix is reserved for downstream pipes, and discovery tools would mistake it for one.
+</Warning>
+
+## Never-blocking FIFOs
+
+Opening a FIFO normally blocks until the other end is opened, and a reader sees EOF as soon as the last writer closes. Both are a pain for long-lived servers with clients coming and going.
+
+named-pipes opens **every FIFO `O_RDWR`** (`FileAccess.ReadWrite` in C#). Because each process holds both ends:
+
+- `open()` never blocks waiting for a peer
+- the read end never sees EOF when a remote writer disconnects
+- a server survives any number of clients connecting and disconnecting
+
+The listener thread uses `select()` on the pipe plus an internal stop pipe, so it can be woken and shut down cleanly.
+
+## Class hierarchy
+
+```mermaid
+classDiagram
+    class TextNamedPipe {
+        <<abstract>>
+        +send_message(data, pid)
+        +broadcast_message(data)
+        +listen() Event
+        +stop()
+        +msg_handler_fn(msg, pid)*
+    }
+    class DataNamedPipe {
+        <<abstract>>
+        +send_data(data, pid)
+        +broadcast_data(data)
+        +listen_data() Event
+        +data_handler_fn(data, pid)*
+    }
+    class ToolServer {
+        +handler(cmd)
+        +send_event(event, pid, **kw)
+        +set_state(state)
+    }
+    class ToolClient {
+        +on(event)
+        +send_command(cmd, **kw)
+        +subscribe()
+        +unsubscribe()
+    }
+    TextNamedPipe <|-- ToolServer
+    TextNamedPipe <|-- ToolClient
+    ToolServer <|-- ChatServer
+    ToolServer <|-- TTSServer
+    ToolServer <|-- STTServer
+    ToolServer <|-- ArdyServer
+    ToolClient <|-- ArdyClient
+```
+
+| Layer | Classes | Responsibility |
+|---|---|---|
+| **Transport** | [`TextNamedPipe`, `DataNamedPipe`](/reference/transport) | FIFO creation, `O_RDWR` opens, per-PID subscribers, background `select` loop, line reassembly |
+| **Protocol** | [`ToolServer`](/reference/tool-server), [`ToolClient`](/reference/tool-client) | `{pid, cmd}` / `{event}` shapes, built-in commands, state broadcasts, decorator dispatch |
+| **Servers** | [`ChatServer`](/servers/chat), [`TTSServer`](/servers/tts), [`STTServer`](/servers/stt), [`ArdyServer`](/servers/ardy) | Domain commands and events on top of the protocol |
+| **Introspection** | [`Interface`](/reference/interfaces) | Machine-readable schemas for every command and event |
+| **Tooling** | [`cpipe`](/cli/cpipe), [TUI](/cli/tui) | Discovery, ad-hoc commands, launching servers |
+
+## Life of a request
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as ToolClient (pid 4100)
+    participant K as Kernel FIFOs
+    participant S as ToolServer
+    C->>K: mkfifo /tmp/tool-chat-4100, open O_RDWR
+    C->>K: write {"pid":4100,"cmd":"subscribe"}
+    K->>S: select() wakes listener
+    S->>K: open /tmp/tool-chat-4100 O_RDWR
+    S-->>C: {"event":"subscribed"}
+    C->>S: {"pid":4100,"cmd":"chat","messages":[...]}
+    loop streaming
+        S-->>C: {"event":"token","text":"Hel","done":false}
+    end
+    S-->>C: {"event":"token","text":"","done":true}
+    C->>S: {"pid":4100,"cmd":"unsubscribe"}
+    C->>K: close + unlink /tmp/tool-chat-4100
+```
+
+1. The client creates its own downstream FIFO, so it exists before the server tries to open it.
+2. `subscribe` makes the server open that FIFO and remember it under the client's PID.
+3. Handlers run on the server's listener thread. Long-running work, like LLM generation, should go to a worker thread so the listener stays responsive.
+4. On exit the client sends `unsubscribe` and deletes its downstream FIFO. The server deletes the upstream FIFO when it stops.
+
+## Message framing
+
+- **Text pipes:** newline-delimited JSON, one object per line. Messages larger than one atomic pipe write are reassembled before parsing, and a malformed line is logged and dropped without killing the listener.
+- **Data pipes:** length-prefixed binary frames. See [Binary data](/concepts/protocol#binary-data).
+
+## Orphan cleanup
+
+If a process crashes, its FIFOs stay on disk. When a `ToolServer` starts, it removes orphaned `tool-*` pipes in its directory — pipes no live process has open. You can do the same by hand with [`cpipe --clear`](/cli/discovery).

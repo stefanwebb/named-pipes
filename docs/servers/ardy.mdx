@@ -1,0 +1,121 @@
+---
+title: "Ardy motion server"
+description: "Autoregressive motion diffusion over a named pipe: a stateless evaluator with a stateful client."
+icon: "person-running"
+---
+
+The `ardy` tool serves an NVIDIA ARDY autoregressive motion-diffusion model. It's also a worked example of a design pattern that suits named pipes well: a **stateless server** paired with a **stateful client**.
+
+```bash
+pip install "named-pipes[ardy]"                      # client side (numpy)
+python -m named_pipes.ardy.launch                    # default model, auto device
+python -m named_pipes.ardy.launch '{"model": "nvidia/ARDY-Core-RP-20FPS-Horizon8", "device": "mps"}'
+```
+
+## Division of labour
+
+<CardGroup cols={2}>
+  <Card title="Server: stateless evaluator" icon="server">
+    Holds the weights and answers five commands. It remembers nothing between calls.
+  </Card>
+  <Card title="Client: owns the session" icon="user">
+    Hybrid history tokens, accumulated world translation, first-frame heading, and the denoising loop itself.
+  </Card>
+</CardGroup>
+
+The split buys you three things:
+
+- the server can restart, or be swapped for a different checkpoint, **without losing a take**
+- one loaded model serves **many clients**, each with its own characters in flight
+- one client can keep **several independent sessions** against one server, for example `client.session("npc_3")`
+
+The cost is chattiness: a full generation is one `denoise` round trip per timestep. On a local FIFO that's roughly **20–80 µs** each, against a forward pass measured in milliseconds.
+
+## Commands
+
+| Command | Arguments | Reply event | Returns |
+|---|---|---|---|
+| `model_info` | — | `model_info` | Model dimensions, so the client can size its tensors |
+| `tokenize` | `motion` | `tokenized` | Explicit motion frames → hybrid tokens |
+| `detokenize` | `tokens` | `detokenized` | Hybrid tokens → explicit motion frames |
+| `requantize` | `latent` | `requantized` | Re-quantised latent body channels, after the client recentres history |
+| `denoise` | `x`, `t`, masks, conditioning, `cfg_weight` | `denoised` | One sampler step: `x_{t-1}` |
+
+Every command takes an optional `req_id`, which the server echoes on the reply so the client can correlate responses. Errors come back as an `error` event with the same `req_id`.
+
+## Tensors on the wire
+
+Tensors are JSON objects carrying base64 of little-endian bytes:
+
+```json
+{"b64": "AAAAAAAA...", "shape": [1, 10, 148], "dtype": "float32"}
+```
+
+`float64` is narrowed to `float32` on encode: motion data doesn't need the precision, and it halves every payload. Allowed dtypes are `float32`, `float64`, `int64`, `int32`, `uint8` and `bool`.
+
+## Client usage
+
+```python
+import numpy as np
+from named_pipes.ardy import ArdyClient
+
+with ArdyClient() as client:
+    info = client.model_info()
+    session = client.new_session("hero")
+
+    # Conditioning is the caller's business; the client just carries it.
+    session.text_feat = text_feat
+    session.text_pad_mask = text_pad_mask
+
+    x = np.random.standard_normal(
+        (1, info.num_generation_tokens, info.token_dim)
+    ).astype(np.float32)
+
+    x = client.denoise_loop(
+        x,
+        info.num_base_steps,
+        text_feat=session.text_feat,
+        text_pad_mask=session.text_pad_mask,
+        masks=masks,
+        first_heading_angle=session.first_heading_angle,
+        cfg_weight=(2.0, 2.0),        # (text, constraint)
+        progress=lambda step, total: print(f"{step}/{total}"),
+    )
+
+    session.append_tokens(x, info.num_frames_per_token)
+    motion = client.detokenize(session.history)
+```
+
+To continue a take, pass `session.history_window(max_tokens)` as the history portion of the next window. A short window adapts to a new prompt quickly; a long one gives smoother motion.
+
+## API
+
+<AccordionGroup>
+  <Accordion title="ArdyClient(name='ardy', timeout=60.0)" icon="plug">
+    Extends `ToolClient`. Every command is a blocking request/response correlated by `req_id`, so the denoising loop reads as straight-line code. Handlers registered with `@client.on(...)` still fire for broadcasts without a `req_id`. Closing the client fails any in-flight request instead of leaving a thread parked on its timeout.
+
+    Methods: `model_info(refresh=False)`, `tokenize(motion)`, `detokenize(tokens)`, `requantize(latent)`, `denoise(...)`, `denoise_loop(...)`, `new_session(id)`, `session(id="default")`.
+  </Accordion>
+  <Accordion title="ArdySession" icon="film">
+    Client-owned state for one character: `history`, `global_transl`, `first_heading_angle`, `frames_emitted`, plus `text_feat` and `text_pad_mask` for convenience and a free-form `meta` dict.
+
+    Helpers: `reset()`, `append_tokens(tokens, frames_per_token)`, `history_window(max_tokens)`.
+  </Accordion>
+  <Accordion title="ModelInfo" icon="ruler">
+    Server-reported dimensions, with derived properties `token_dim` (`nframe_root_dim + latent_embedding_dim`), `num_generation_tokens` and `horizon_seconds`.
+  </Accordion>
+  <Accordion title="Exceptions" icon="triangle-exclamation">
+    - `ArdyError`: the server replied with an `error` event, or a reply was missing its tensor payload
+    - `ArdyTimeout`: no response within the timeout
+  </Accordion>
+</AccordionGroup>
+
+## Config — `ArdyConfig`
+
+<ParamField body="name" type="str" default="ardy">Tool name.</ParamField>
+<ParamField body="model" type="str" default="nvidia/ARDY-Core-RP-20FPS-Horizon40">Hugging Face repo id or local checkpoint folder.</ParamField>
+<ParamField body="device" type="str | None">`None` picks automatically: CUDA, then MPS, then CPU.</ParamField>
+
+<Tip>
+The same stateless-server, stateful-client pattern fits any iterative model, such as diffusion samplers, beam search or agents that replan. Keep the weights in the server and the loop in the client.
+</Tip>

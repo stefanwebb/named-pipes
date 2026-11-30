@@ -1,0 +1,44 @@
+---
+title: "TUI dashboard"
+description: "A Textual dashboard to watch, poke and launch tool servers."
+icon: "table-columns"
+---
+
+Run `cpipe` with no arguments to open an interactive dashboard built with [Textual](https://textual.textualize.io/).
+
+```bash
+cpipe
+```
+
+```text
+┌──────────────────────────────────────────────┐
+│  Tools │ Launch │ Info                       │
+├──────────────────────────────────────────────┤
+│  ┌────────────────────┐  ┌────────────────┐  │
+│  │ Tools table        │  │ Output log     │  │
+│  │ name · state · ms  │  │ live events    │  │
+│  └────────────────────┘  └────────────────┘  │
+└──────────────────────────────────────────────┘
+```
+
+<CardGroup cols={3}>
+  <Card title="Tools" icon="list">
+    A live table of discovered servers, with state, description and ping latency. Select a row to watch its events in real time and send commands from forms built from the server's [interfaces](/reference/interfaces).
+  </Card>
+  <Card title="Launch" icon="rocket">
+    A config builder that starts chat, TTS or STT servers as subprocesses. It has selectors for the TTS model, voice and language, and for each STT pipeline component.
+  </Card>
+  <Card title="Info" icon="circle-info">
+    System hardware (CPU, GPU or MPS, RAM) and installed ML library versions, from `named_pipes.system`.
+  </Card>
+</CardGroup>
+
+## How it works
+
+Each server in the table has a persistent `ToolClient` (`_ManagedClient`) that:
+
+- caches the server's description and interface definitions after the first fetch
+- polls state and sends periodic pings
+- feeds `state_changed` and other events into the UI reactively
+
+The **Launch** tab starts servers with their `launch` modules, for example `python -m named_pipes.tts.launch '{...}'`, so anything you can configure in `TTSConfig` or `STTConfig` you can launch from the TUI.

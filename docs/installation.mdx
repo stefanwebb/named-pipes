@@ -1,0 +1,79 @@
+---
+title: "Installation"
+description: "Install the core library, then add extras for the servers you need."
+icon: "download"
+---
+
+## Requirements
+
+- **Python 3.11, 3.12 or 3.13**
+- **macOS or Linux** — named pipes are POSIX FIFOs
+- For the speech servers: an Apple Silicon Mac is recommended (MLX)
+
+## Install
+
+<CodeGroup>
+```bash pip
+pip install named-pipes
+```
+
+```bash uv
+uv pip install named-pipes
+```
+
+```bash From source
+git clone https://github.com/stefanwebb/named-pipes
+cd named-pipes
+pip install -e .
+```
+</CodeGroup>
+
+The core install depends only on `psutil`, `pydantic` and `textual`, and gives you `ToolServer`, `ToolClient`, the transport classes and the `cpipe` CLI.
+
+## Extras
+
+Install extras for the servers you want to run. Combine them freely: `pip install "named-pipes[llm,tts,stt]"`.
+
+| Extra | What it enables | macOS | Linux |
+|---|---|---|---|
+| `llm` | [Chat server](/servers/chat) | `mlx-lm`, `transformers>=5.5.0`, `torch` | `vllm`, `transformers>=5.5.0`, `torch` |
+| `tts` | [Text-to-speech server](/servers/tts) | `mlx-audio>=0.6.8`, `numpy`, `soundfile`, `sounddevice` | `vllm-omni`, `numpy`, `soundfile`, `sounddevice` |
+| `pocket` | Kyutai Pocket TTS on the CPU | `pocket-tts>=4` | `pocket-tts>=4` |
+| `kokoro` | English phonemiser for Kokoro | `misaki[en]` | `misaki[en]` |
+| `stt` | [Speech-to-text server](/servers/stt) | `sounddevice`, `mistral-common`, `moonshine-voice` | — |
+| `align` | Extra [forced aligners](/servers/stt-word-timings) (`ctc-en`, `mms`) | `transformers`, `torch`, `uroman`, `num2words` | same |
+| `ardy` | [Ardy motion client](/servers/ardy) | `numpy` | `numpy` |
+| `dev` | Tests and linting | `pytest`, `ruff`, `numpy` | same |
+
+<Note>
+The Voxtral recognizer used by the default STT pipeline is **vendored** under `named_pipes/stt/voxtral/`; its weights download on first use. Other STT components each need their own package — `cpipe --stt-components` lists what each one requires.
+</Note>
+
+## Verify
+
+```bash
+cpipe --version
+```
+
+For an editable install the version includes the current git commit.
+
+## Recommended: a dedicated environment
+
+The included [Claude Code skill](/guides/claude-code) assumes a conda environment called `named-pipes`:
+
+```bash
+conda create -n named-pipes python=3.12
+conda activate named-pipes
+pip install -e ".[llm,tts,stt]"
+```
+
+## Building the C# client
+
+The C# `ToolClient` lives in `src/MyClientConsole/` and targets **.NET 10**.
+
+```bash
+cd src/MyClientConsole
+dotnet run
+```
+
+See [C# client](/guides/csharp-client).

@@ -1,0 +1,102 @@
+---
+title: "C# client"
+description: "Talk to Python tool servers from .NET with the bundled ToolClient."
+icon: "code"
+---
+
+`src/MyClientConsole/ToolClient.cs` is a dependency-free C# implementation of the client side of the protocol. It targets **.NET 10**, uses `mkfifo` and `unlink` from libc via P/Invoke, and mirrors the Python `ToolClient`.
+
+## Usage
+
+```csharp
+using System.Text.Json.Nodes;
+
+using var client = new ToolClient("demo");          // → /tmp/tool-demo
+
+client.On("pong", _ => Console.WriteLine("pong"));
+client.On("greeting", msg => Console.WriteLine(msg["message"]));
+
+client.StartListening();                             // background listener thread
+client.Subscribe();                                  // blocks until "subscribed"
+
+client.SendCommand("ping");
+client.SendCommand("greet", new JsonObject { ["name"] = "Ada" });
+
+client.Unsubscribe();
+```
+
+<Steps>
+  <Step title="Construct">
+    `new ToolClient("NAME")` removes any stale `/tmp/tool-NAME-PID`, creates it with `mkfifo`, then opens it and the server's upstream pipe with `FileAccess.ReadWrite`, so neither open blocks. If the server isn't running, opening the upstream pipe throws.
+  </Step>
+  <Step title="Register handlers">
+    `On(eventName, Action<JsonObject>)` registers one handler per event name. The `EventReceived` .NET event also fires for every event except `subscribed`.
+  </Step>
+  <Step title="Listen, then subscribe">
+    Call `StartListening()` **before** `Subscribe()`. The listener thread is what sees the `subscribed` confirmation that `Subscribe()` waits for.
+  </Step>
+  <Step title="Dispose">
+    `Dispose()` closes the reader to unblock the listener, joins it (up to 2 s) and deletes the downstream FIFO. Use `using var`.
+  </Step>
+</Steps>
+
+## Try it against the demo server
+
+The repository ships a minimal server with a custom `greet` command:
+
+```bash Terminal 1
+python src/examples/demo_server.py      # listens on /tmp/tool-demo
+```
+
+```python src/examples/demo_server.py
+from named_pipes import ToolServer
+
+with ToolServer("demo", description="Minimal demo server for C# ToolClient testing") as server:
+
+    @server.handler("greet")
+    def _(msg, pid):
+        name = msg.get("name", "World")
+        server.send_event("greeting", pid, message=f"Hello, {name}!")
+
+    server.listen().wait()
+```
+
+## A streaming STT client in C#
+
+The bundled console app, `src/MyClientConsole/Program.cs`, is a full speech-to-text client and the C# twin of `src/examples/stt_client.py`. It:
+
+1. checks that `/tmp/tool-stt` exists
+2. asks the server for its state, and attaches to a running session if the mic is already open
+3. otherwise lists input devices with `list_devices`, lets you pick one with `set_device`, then sends `start`
+4. prints the running transcript in place as `speech` events arrive
+
+```bash
+cpipe --serve stt                        # Terminal 1
+cd src/MyClientConsole && dotnet run     # Terminal 2
+```
+
+Handlers in the app follow this pattern:
+
+```csharp
+client.On("speech", msg =>
+{
+    var text = msg["text"]?.GetValue<string>() ?? "";
+    printer.Overwrite(text);
+});
+
+client.On("speech_end", msg =>
+{
+    printer.Newline();
+    Console.WriteLine($"[speech_end] reason={msg["reason"]}");
+});
+```
+
+<Warning>
+Handlers and `EventReceived` run on the **listener thread**. Synchronise any shared state, for example with `ManualResetEventSlim` or `lock`, as `Program.cs` does.
+</Warning>
+
+## Writes are thread-safe
+
+`SendCommand` takes an internal lock around each write, so several threads can send commands on one client. Each command is written as a single line.
+
+See the [C# ToolClient reference](/reference/csharp-tool-client) for the full API.

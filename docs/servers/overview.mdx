@@ -1,0 +1,67 @@
+---
+title: "Ready-made servers"
+description: "Drop-in tool servers for LLM chat, text-to-speech, speech-to-text and motion generation."
+icon: "boxes-stacked"
+---
+
+Every bundled server is a `ToolServer` subclass, so all of them support the [built-in commands](/reference/builtin-commands), state broadcasts and discovery. Each has a Pydantic config class and can be launched three ways.
+
+<CardGroup cols={2}>
+  <Card title="Chat" icon="robot" href="/servers/chat">
+    `/tmp/tool-chat` · Streaming and blocking LLM inference on MLX, Transformers or vLLM.
+  </Card>
+  <Card title="Text-to-speech" icon="volume-high" href="/servers/tts">
+    `/tmp/tool-tts` · Token-streamed speech, 16 models, barge-in, voice cloning, PCM output.
+  </Card>
+  <Card title="Speech-to-text" icon="microphone" href="/servers/stt">
+    `/tmp/tool-stt` · Mic → isolator → denoiser → VAD → recognizer → end-of-turn.
+  </Card>
+  <Card title="Ardy motion" icon="person-running" href="/servers/ardy">
+    `/tmp/tool-ardy` · Stateless motion-diffusion evaluator with a stateful client.
+  </Card>
+</CardGroup>
+
+## Launching
+
+<Tabs>
+  <Tab title="cpipe">
+    ```bash
+    cpipe --serve chat
+    cpipe --serve tts --tts-model phonon
+    cpipe --serve stt --asr nemotron-3.5 --turn smart-turn-mlx
+    ```
+    See [`cpipe --serve`](/cli/serve) for every option.
+  </Tab>
+  <Tab title="Python">
+    ```python
+    from named_pipes.tts import TTSConfig, TTSServer
+
+    with TTSServer(TTSConfig(model="phonon")) as server:
+        server.listen().wait()
+    ```
+  </Tab>
+  <Tab title="Subprocess (JSON config)">
+    Each server has a `launch` module that reads a JSON-serialised config from `argv[1]`. The [TUI](/cli/tui) uses it to start servers.
+    ```bash
+    python -m named_pipes.chat.launch '{"model": "Qwen/Qwen3.5-0.8B", "backend": "transformers"}'
+    python -m named_pipes.tts.launch  '{"model": "kokoro", "voice": "af_bella"}'
+    python -m named_pipes.stt.launch  '{"asr": "moonshine-v2", "turn": "smart-turn"}'
+    python -m named_pipes.ardy.launch '{"device": "mps"}'
+    ```
+  </Tab>
+</Tabs>
+
+## At a glance
+
+| | Chat | TTS | STT | Ardy |
+|---|---|---|---|---|
+| Pipe | `/tmp/tool-chat` | `/tmp/tool-tts` | `/tmp/tool-stt` | `/tmp/tool-ardy` |
+| Config | `ChatConfig` | `TTSConfig` | `STTConfig` | `ArdyConfig` |
+| Style | Request / stream | Push text, broadcast playback | Producer (broadcast) | Request / response |
+| Loads in background | Yes | Yes | Yes | Yes |
+| Interface | `chat` | `tts` | `stt` | `ardy` |
+| Extra | `[llm]` | `[tts]` | `[stt]` | `[ardy]` |
+
+<Tip>
+All servers can run at once, each in its own process with its own model. A process crash takes down one capability, not your whole agent.
+</Tip>

@@ -1,0 +1,81 @@
+---
+title: "C# ToolClient"
+description: "API reference for src/MyClientConsole/ToolClient.cs."
+icon: "code"
+---
+
+```csharp
+class ToolClient : IDisposable
+```
+
+A .NET 10 client for the Named Pipe Tools protocol, with no dependencies beyond the BCL. It uses `System.Text.Json.Nodes` for messages and calls `mkfifo` and `unlink` from libc via P/Invoke.
+
+## Constructor
+
+```csharp
+public ToolClient(string name)
+```
+
+<ParamField body="name" type="string" required>
+  Tool name. Connects to `/tmp/tool-NAME` and receives on `/tmp/tool-NAME-PID`.
+</ParamField>
+
+Removes any stale downstream FIFO, creates a new one with mode `0666`, and opens both FIFOs with `FileAccess.ReadWrite` so neither open blocks. Throws `IOException` if `mkfifo` fails, and an I/O exception if the server's pipe doesn't exist.
+
+## Methods
+
+<ResponseField name="void On(string eventName, Action<JsonObject> handler)" type="method">
+  Registers a handler for an event. There's one handler per name; a later call replaces it.
+</ResponseField>
+
+<ResponseField name="void SendCommand(string cmd, JsonObject? extra = null)" type="method">
+  Sends `{"pid": PID, "cmd": cmd, ...extra}`. The properties of `extra` are deep-cloned into the payload. Writes are serialised with a lock.
+</ResponseField>
+
+<ResponseField name="ManualResetEventSlim StartListening()" type="method">
+  Starts the background thread `ToolClientListener`. The returned event is set when the listener exits.
+</ResponseField>
+
+<ResponseField name="void Subscribe()" type="method">
+  Sends `subscribe` and blocks until `subscribed` arrives. Call `StartListening()` first.
+</ResponseField>
+
+<ResponseField name="void Unsubscribe()" type="method">
+  Sends `unsubscribe`. No response is expected.
+</ResponseField>
+
+<ResponseField name="void Dispose()" type="method">
+  Closes the reader, which unblocks the listener, joins it for up to 2 s, disposes the streams and deletes the downstream FIFO.
+</ResponseField>
+
+## Events
+
+<ResponseField name="event EventHandler<EventReceivedEventArgs>? EventReceived" type="event">
+  Raised for every server event except `subscribed`, after any `On` handler has run.
+</ResponseField>
+
+```csharp
+class EventReceivedEventArgs : EventArgs
+{
+    public string Event { get; }      // the "event" field
+    public JsonObject Data { get; }   // the full message
+}
+```
+
+## Example
+
+```csharp
+using System.Text.Json.Nodes;
+
+using var client = new ToolClient("tts");
+var spoken = new ManualResetEventSlim(false);
+
+client.On("speech_end", _ => spoken.Set());
+client.EventReceived += (_, e) => Console.WriteLine($"← {e.Event}");
+
+client.StartListening();
+client.Subscribe();
+client.SendCommand("speak", new JsonObject { ["data"] = "Hello from C#." });
+spoken.Wait(TimeSpan.FromSeconds(30));
+client.Unsubscribe();
+```

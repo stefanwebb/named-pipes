@@ -1,0 +1,144 @@
+---
+title: "Pipeline components"
+description: "Every recognizer, VAD, end-of-turn detector, denoiser and isolator — with measured latency and licence notes."
+icon: "puzzle-piece"
+---
+
+Choose components by name in `STTConfig`, on the command line (`--asr`, `--vad`, `--turn`, `--denoiser`, `--isolator`), or live with `set_pipeline`. Everything is optional except the recognizer and the VAD.
+
+```bash
+cpipe --stt-components                 # live catalogue: licences, runtimes, requirements, cautions
+cpipe stt list_components              # the same, from a running server
+```
+
+<Info>
+Each component needs its own package; the `requires` column of `cpipe --stt-components` lists them. Weights download on first use into the Hugging Face cache or `~/.cache/named_pipes/`.
+</Info>
+
+## Recognizers — `asr`
+
+| Name | Model | Runtime | Licence |
+|---|---|---|---|
+| `voxtral` *(default)* | Voxtral Mini 4B Realtime, vendored decoder | MLX | Apache-2.0 |
+| `voxtral-mlx-audio` | Voxtral Mini 4B Realtime via mlx-audio | MLX | Apache-2.0 |
+| `nemotron-en` | Nemotron Speech Streaming EN 0.6B (80–1120 ms) | MLX | NVIDIA Open Model |
+| `nemotron-3.5` | Nemotron 3.5 ASR Streaming 0.6B, multilingual | MLX | OpenMDW-1.1 |
+| `nemotron-unified` | Nemotron/Parakeet Unified 0.6B (160–2080 ms) | MLX | NVIDIA Open Model |
+| `parakeet-eou` | Parakeet Realtime EOU 120M, emits `<EOU>` | MLX | NVIDIA Open Model |
+| `parakeet-tdt` | Parakeet TDT 0.6B v2/v3, chunked (revises text) | MLX (parakeet-mlx) | CC-BY-4.0 |
+| `parakeet-unified` | Parakeet Unified EN 0.6B (240/560/1120 ms) | sherpa-onnx (CPU) | NVIDIA Open Model |
+| `nemotron-streaming-sherpa` | Nemotron Speech Streaming 0.6B | sherpa-onnx (CPU) | NVIDIA Open Model |
+| `nemotron-3.5-streaming` | Nemotron 3.5 ASR Streaming 0.6B | sherpa-onnx (CPU) | OpenMDW-1.1 |
+| `zipformer-en` | icefall streaming Zipformer (upper-case, no punctuation) | sherpa-onnx (CPU) | Apache-2.0 |
+| `kroko-en` | Banafo Kroko streaming Zipformer | sherpa-onnx (CPU) | Custom |
+| `moonshine-v2` | Moonshine v2 tiny / small / medium | Moonshine Voice (CPU) | MIT |
+| `kyutai` | Kyutai STT 1B en/fr | MLX (moshi-mlx) | CC-BY-4.0 |
+
+### Measured on a 16 GB M5
+
+<Note>
+These numbers come from macOS `say` clips, which are out of domain for most of these models. Use them for rough comparison, not as accuracy results.
+</Note>
+
+| Recognizer | RTF | First text | Peak memory | Notes |
+|---|---|---|---|---|
+| `zipformer-en` / `kroko-en` | 0.01–0.03 | 0.6–1.3 s | 0.3 GB | Fastest |
+| `moonshine-v2` medium | 0.28 | 0.48 s | 1.0 GB | `tiny`: 0.07 RTF, 0.27 GB |
+| `nemotron-3.5` (560 ms) | 0.07 | 0.64 s | 0.9 GB | Cased and punctuated |
+| `nemotron-en` (160 ms) | 0.24 | 0.48 s | 2.5 GB | fp32 checkpoint |
+| `parakeet-eou` | 0.10 | 0.56 s | 0.4 GB | Lowercase; `<EOU>` ends the turn 0.5–0.9 s after the last word |
+| `parakeet-unified` (560 ms) | 0.51 | 1.0 s | 1.6 GB | |
+| `kyutai` 1B | 0.33 | 0.88 s | 2.2 GB | End-of-speech fires 0.2–0.6 s after the last word |
+
+## Voice activity detectors — `vad`
+
+`silero` *(default, ONNX)* · `silero-mlx` · `ten` · `firered` · `sava` · `marblenet` · `webrtc` · `energy` (dependency-free baseline)
+
+## End-of-turn detectors — `turn`
+
+| Name | What it does |
+|---|---|
+| `silence` *(default)* | The turn ends after `max_silence_ms` of silence |
+| `smart-turn` | Smart Turn v3.2 (ONNX, CPU), run at each pause, ~14 ms |
+| `smart-turn-mlx` | The same model on MLX, ~5 ms |
+| `turn-1-mini` | Streaming 5.4M-parameter model, updated every 160 ms (English) |
+| `namo` | Text classifier over the running transcript |
+| `sava` | Reads SAVA's turn-ended probability (requires `vad="sava"`) |
+| `asr-eou` | Ends the turn when the recognizer emits end-of-utterance (`parakeet-eou`, `kyutai`, sherpa with `endpoint=True`) |
+
+## Denoisers — `denoiser`
+
+`dpdfnet` · `dpdfnet-lite` · `gtcrn` · `ulunas` · `rnnoise` · `hush` · `spectral` (baseline)
+
+| Denoiser | SI-SDR gain, white / babble at 5 dB | Delay | RTF |
+|---|---|---|---|
+| `dpdfnet` | +11.8 / +5.6 dB | 60 ms | 0.09 |
+| `ulunas` | +10.5 / +4.2 dB | 32 ms | 0.04 |
+| `gtcrn` | +9.8 / +2.8 dB | 32 ms | 0.04 |
+| `rnnoise` | +7.3 / +1.9 dB | 32 ms | 0.06 |
+
+## Isolator — `isolator`
+
+`voxlock` does **target-speaker extraction**: it keeps the main talker and suppresses everyone else.
+
+- It enrolls the talker from the call itself after about 3 s of speech, and passes audio through untouched until then.
+- `enroll()` with a clean clip, or the `reset_speaker` command, overrides automatic enrollment.
+- With a competing talker at 0 dB, SI-SDR goes from 2.3 to 17.2 dB after enrollment and the competitor is cut by 31 dB, for about half a CPU core.
+
+## Recipes
+
+<CardGroup cols={2}>
+  <Card title="Lowest latency English" icon="bolt">
+    `--asr nemotron-3.5 --turn smart-turn-mlx`
+  </Card>
+  <Card title="Tiny footprint" icon="feather">
+    `--asr zipformer-en --vad silero` on CPU, ~0.3 GB
+  </Card>
+  <Card title="Noisy room" icon="volume-xmark">
+    `--denoiser dpdfnet --isolator voxlock`
+  </Card>
+  <Card title="Model-driven endpointing" icon="flag-checkered">
+    `--asr parakeet-eou --turn asr-eou`
+  </Card>
+</CardGroup>
+
+## Setup notes
+
+<AccordionGroup>
+  <Accordion title="Kyutai">
+    moshi-mlx pins an old `huggingface-hub`. Either install it in-process:
+
+    ```bash
+    uv pip install --no-deps moshi-mlx==0.3.0 sentencepiece
+    ```
+
+    or run a pinned venv as a worker process:
+
+    ```bash
+    uv venv -p 3.12 ~/.venvs/kyutai
+    uv pip install -p ~/.venvs/kyutai/bin/python moshi-mlx==0.3.0
+    export NAMED_PIPES_KYUTAI_PYTHON=~/.venvs/kyutai/bin/python
+    ```
+  </Accordion>
+  <Accordion title="turn-1-mini">
+    The barge-in output needs the PyTorch backend, from the `p99turn` wheel published in the model repo. The default ONNX backend doesn't.
+  </Accordion>
+  <Accordion title="Memory">
+    Pick one large MLX recognizer per process. Voxtral peaks at about 8 GB including Metal buffers (3.5 GB RSS); `nemotron-en` uses about 2.5 GB; `voxtral-mlx-audio` (3.1 GB of weights) needs an uncontended GPU and is untested on 16 GB machines.
+  </Accordion>
+  <Accordion title="Voxtral flush latency">
+    About 570 ms per turn. It comes from 17 tokens of right padding that drain the delayed text stream. Fewer tokens truncate the end of the turn (for example "555-1234" became "555-12" at 12 tokens), so keep the default.
+  </Accordion>
+</AccordionGroup>
+
+## Licence cautions
+
+<Warning>
+- **`ten` VAD:** Apache-2.0 plus a clause that forbids deployments competing with Agora.
+- **`marblenet` and the NVIDIA models:** NVIDIA Open Model License, which is not OSI-approved.
+- **`nemotron-3.5`:** OpenMDW-1.1.
+- **`kroko-en`:** custom licence.
+- **CC-BY-4.0 models (Parakeet TDT, Kyutai):** require attribution.
+- **`hush`:** downloads a prebuilt native library, pinned by SHA-256, macOS arm64 only.
+- **`mms` aligner:** CC-BY-NC-4.0 (non-commercial). Use `ctc-en` or `qwen3` commercially.
+</Warning>

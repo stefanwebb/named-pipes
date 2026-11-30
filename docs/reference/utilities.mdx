@@ -1,0 +1,65 @@
+---
+title: "Utilities & registry"
+description: "Pipe helpers, version info, system introspection and the model registry."
+icon: "toolbox"
+---
+
+## Public API
+
+| Symbol | Kind | Description |
+|---|---|---|
+| `ToolServer` | class | [Protocol server](/reference/tool-server) |
+| `ToolClient` | class | [Protocol client](/reference/tool-client) |
+| `TextNamedPipe` | class | [JSON message transport](/reference/transport) |
+| `DataNamedPipe` | class | [Binary transport](/reference/transport#datanamedpipe) |
+| `Role` | enum | `SERVER` or `CLIENT` |
+| `get_pids_for_pipe(path)` | function | PIDs that currently have `path` open |
+| `get_version()` | function | Package version, plus the git commit for editable installs |
+
+## `named_pipes.utils`
+
+<ResponseField name="get_pids_for_pipe(pipe_path: str) -> list[int]" type="function">
+  Uses `psutil` to find every process with the pipe open.
+</ResponseField>
+
+<ResponseField name="scan_pipes(folder='/tmp', *, with_pids=False) -> dict" type="function">
+  Classifies every FIFO in `folder`:
+
+  ```python
+  {"connected": [{"path": str, "pids": [int, ...]}, ...], "orphaned": [str, ...]}
+  ```
+
+  Without `with_pids` it's a fast non-blocking probe, O(1) per pipe. With it, it does a full process scan (`/proc` on Linux, `lsof` on macOS) to fill in `pids`.
+</ResponseField>
+
+<ResponseField name="list_fifos(folder='/tmp') -> list[str]" type="function">
+  Every FIFO in `folder`.
+</ResponseField>
+
+<ResponseField name="ensure_pipe(path) / remove_pipe(path)" type="function">
+  Create a FIFO if it doesn't exist, or remove one if it does.
+</ResponseField>
+
+## `named_pipes.registry`
+
+The registry catalogues the server types, backends and models the package knows about. The CLI and TUI use it to offer choices.
+
+```python
+from named_pipes.registry import ServerType, Backend, models_for, default_for
+
+default_for(ServerType.CHAT)          # ModelEntry(hub_id="mlx-community/Qwen3.5-2B-OptiQ-4bit", ...)
+[m.hub_id for m in models_for(ServerType.TTS)]
+```
+
+| Function | Returns |
+|---|---|
+| `models_for(server)` | Every `ModelEntry` compatible with a server type |
+| `default_for(server)` | The default model for a server type |
+| `models_for_backend(server, backend)` | Models for a server and backend |
+| `default_for_backend(server, backend)` | The default for that pair, or the first match |
+
+`BACKENDS` maps each `Backend` to the server types and platforms (`Darwin`, `Linux`) it supports. TTS entries are generated from the TTS catalogue, so the two never drift. `INTERFACES` maps interface names to [`Interface`](/reference/interfaces) objects.
+
+## `named_pipes.system`
+
+Collects hardware and software information — CPU, GPU or MPS, RAM, and installed ML libraries — for the TUI's **Info** tab.

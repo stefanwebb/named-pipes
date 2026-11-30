@@ -1,0 +1,47 @@
+---
+title: "Discovery & cleanup"
+description: "Find running tool servers, see who has them open, and remove stale FIFOs."
+icon: "magnifying-glass"
+---
+
+Discovery commands only look at pipes that follow the `tool-*` naming convention. Each takes an optional directory, which defaults to `/tmp`.
+
+## `--list` — what's running?
+
+```bash
+cpipe --list
+cpipe --list /var/tmp
+```
+
+Classifies every tool pipe as **connected** (some process has it open) or **orphaned**. This is fast: each pipe is probed with a non-blocking `O_WRONLY` open, which succeeds instantly when a reader exists and fails with `ENXIO` when none does. No process scan is needed.
+
+## `--pid` — who has it open?
+
+```bash
+cpipe --pid
+```
+
+Like `--list`, plus the PIDs that have each pipe open. It's slower because it scans processes: `/proc` on Linux, `lsof` on macOS.
+
+## `--clear` — remove stale pipes
+
+```bash
+cpipe --clear
+```
+
+Deletes orphaned tool pipes that no live process has open. Run it after a crash.
+
+<Info>
+Servers do this automatically at startup: a new `ToolServer` removes orphaned `tool-*` pipes in its directory.
+</Info>
+
+## From Python
+
+```python
+from named_pipes import get_pids_for_pipe
+from named_pipes.utils import scan_pipes
+
+scan_pipes("/tmp")                     # {"connected": [{"path", "pids"}], "orphaned": [...]}
+scan_pipes("/tmp", with_pids=True)     # fills in pids
+get_pids_for_pipe("/tmp/tool-chat")    # [51234, 51301]
+```

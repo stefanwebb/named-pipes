@@ -1,0 +1,184 @@
+---
+title: "Build a tool server"
+description: "Wrap any capability in a ToolServer: custom commands, config, help text, state and interfaces."
+icon: "hammer"
+---
+
+We'll build a small in-memory key-value store. It's a good stand-in for anything stateful you want to keep warm: a vector index, a browser session, a model.
+
+## 1. The smallest server
+
+```python kv_server.py
+from named_pipes import ToolServer
+
+store: dict[str, str] = {}
+
+with ToolServer("kv", description="In-memory key-value store. Use for fast scratch state.") as server:
+
+    @server.handler("set")
+    def _(msg, pid):
+        store[msg["key"]] = msg["value"]
+        server.send_event("ok", pid)
+
+    @server.handler("get")
+    def _(msg, pid):
+        server.send_event("value", pid, key=msg["key"], value=store.get(msg["key"]))
+
+    server.listen().wait()
+```
+
+```bash
+python kv_server.py &
+cpipe kv set -j '{"key": "greeting", "value": "hi"}'   # → ok
+cpipe kv get -j '{"key": "greeting"}'                  # → {"key": "greeting", "value": "hi"}
+```
+
+### What you get for free
+
+The base class already handles `subscribe`, `unsubscribe`, `ping`, `get_state`, `get_description`, `get_help`, `get_config`, `list_interfaces`, `get_interface` and `stop`, and replies to unknown commands with an `error` event.
+
+### Handler rules
+
+<ParamField path="msg" type="dict" required>
+  The full parsed command, including `pid` and `cmd`.
+</ParamField>
+<ParamField path="pid" type="int | None" required>
+  The sender's PID. Pass it to `send_event` to reply to that client only, or pass `None` to broadcast.
+</ParamField>
+
+- Handlers run on the **listener thread**. Return quickly. Long work belongs on a worker thread; otherwise the server can't answer `ping` or `cancel` while it's busy.
+- Command names are matched case-insensitively.
+- Registering a handler with a built-in's name replaces the built-in.
+
+## 2. Subclass for real servers
+
+For anything bigger, subclass `ToolServer`. That gives you a place for config, state and background work.
+
+```python vector_server.py
+import threading
+from enum import Enum
+
+from named_pipes import ToolServer
+from named_pipes.tools import ToolState
+
+
+class VectorState(Enum):
+    RUNNING = ToolState.RUNNING.value
+    STOPPING = ToolState.STOPPING.value
+    BUILDING = "building"
+    READY = "ready"
+
+
+class VectorServer(ToolServer):
+    def __init__(self, dim: int = 384):
+        super().__init__(
+            "vectors",
+            description="Semantic search over the project notes. Use to find related passages.",
+        )
+        self.dim = dim
+        self.index = None
+        self.set_state(VectorState.BUILDING)
+        threading.Thread(target=self._build, daemon=True).start()
+
+        @self.handler("search")
+        def _(msg, pid):
+            if self.index is None:
+                self.send_event("error", pid, message="index is still building")
+                return
+            # Run the query off the listener thread, then reply to the caller.
+            threading.Thread(target=self._search, args=(msg, pid), daemon=True).start()
+
+    def _build(self):
+        self.index = ...                       # load or build the index
+        self.set_state(VectorState.READY)      # broadcast state_changed
+
+    def _search(self, msg, pid):
+        hits = ...                             # self.index.query(msg["query"], k=msg.get("k", 5))
+        self.send_event("results", pid, hits=hits)
+
+    def _get_config(self) -> dict:             # served by get_config
+        return {"dim": self.dim}
+
+
+if __name__ == "__main__":
+    with VectorServer() as server:
+        server.listen().wait()
+```
+
+## 3. Help text for agents
+
+`get_help` returns a longer, agent-facing description. If you don't pass `help_text`, `ToolServer` looks for a **`HELP.md` next to your subclass's module** and serves its contents. If there isn't one, it falls back to the one-line description.
+
+```markdown HELP.md
+# vectors — semantic search over project notes
+
+## Commands
+| Command | Request | Response |
+|---|---|---|
+| `search` | `{"cmd": "search", "query": "...", "k": 5}` | `{"event": "results", "hits": [...]}` |
+```
+
+<Tip>
+Write `description` and `HELP.md` for an LLM, not a person. The [Claude Code skill](/guides/claude-code) reads both when deciding whether and how to use your tool.
+</Tip>
+
+## 4. Publish an interface (optional)
+
+Interfaces are machine-readable schemas of your commands and events. Clients can discover them with `list_interfaces` and `get_interface`, and the [TUI](/cli/tui) uses them to build forms.
+
+```python
+from named_pipes.interfaces import ArgSpec, CommandSpec, EventSpec, Interface
+
+VECTORS = Interface(
+    name="vectors",
+    description="Semantic search.",
+    commands=[
+        CommandSpec(
+            name="search",
+            description="Return the k nearest passages.",
+            args=[
+                ArgSpec(name="query", description="Search text."),
+                ArgSpec(name="k", description="Number of hits.", type="int", required=False, default="5"),
+            ],
+        )
+    ],
+    events=[
+        EventSpec(
+            name="results",
+            description="Search hits.",
+            fields=[ArgSpec(name="hits", description="Ranked passages.", type="list")],
+        )
+    ],
+)
+```
+
+Override `_list_interfaces()` to advertise it:
+
+```python
+class VectorServer(ToolServer):
+    def _list_interfaces(self) -> list[str]:
+        return ["base", "vectors"]
+```
+
+<Note>
+`get_interface` looks names up in the global `named_pipes.registry.INTERFACES` dict, so add your interface there too: `INTERFACES["vectors"] = VECTORS`.
+</Note>
+
+## 5. Broadcasting
+
+Producer-style servers push events to every subscriber. Use `send_event(..., pid=None)` or `broadcast_message`:
+
+```python
+server.send_event("price_tick", None, symbol="ACME", price=101.5)   # all subscribers
+```
+
+## 6. Run and shut down
+
+```python
+with VectorServer() as server:   # __exit__ closes pipes and removes the upstream FIFO
+    done = server.listen()       # background listener thread
+    done.wait()                  # set when `stop` is received
+```
+
+- `cpipe vectors stop`, or `server.stop()` from code, ends the listener.
+- On startup the server removes orphaned `tool-*` FIFOs left by crashed processes.

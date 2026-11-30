@@ -1,0 +1,146 @@
+---
+title: "Built-in commands"
+description: "Commands every ToolServer handles, with exact request and response shapes."
+icon: "list-check"
+---
+
+Every request carries `pid`, the sender's process ID. Responses go to the sender only, unless noted.
+
+## `subscribe`
+
+Opens the client's downstream pipe, `/tmp/tool-NAME-PID`, which the client must already have created.
+
+<CodeGroup>
+```json Request
+{"pid": 1234, "cmd": "subscribe"}
+```
+```json Response
+{"event": "subscribed"}
+```
+</CodeGroup>
+
+## `unsubscribe`
+
+Closes the client's downstream pipe. There's no response, because the pipe is gone.
+
+```json Request
+{"pid": 1234, "cmd": "unsubscribe"}
+```
+
+## `ping`
+
+Health check: confirms the server is alive and processing messages.
+
+<CodeGroup>
+```json Request
+{"pid": 1234, "cmd": "ping"}
+```
+```json Response
+{"event": "pong"}
+```
+</CodeGroup>
+
+## `get_state`
+
+<CodeGroup>
+```json Request
+{"pid": 1234, "cmd": "get_state"}
+```
+```json Response
+{"event": "state", "state": "idle"}
+```
+</CodeGroup>
+
+The base states are `running` and `stopping`; servers add their own. See [Server state](/concepts/state).
+
+## `get_description`
+
+A one-line, natural-language description of **when to use** the tool.
+
+<CodeGroup>
+```json Request
+{"pid": 1234, "cmd": "get_description"}
+```
+```json Response
+{"event": "description", "description": "🤖 LLM chat server over a named pipe."}
+```
+</CodeGroup>
+
+## `get_help`
+
+The full help text: the `help_text` constructor argument, or else `HELP.md` beside the server's module, or else the description.
+
+<CodeGroup>
+```json Request
+{"pid": 1234, "cmd": "get_help"}
+```
+```json Response
+{"event": "help", "help": "# chat — LLM chat inference over a named pipe\n..."}
+```
+</CodeGroup>
+
+## `get_config`
+
+The server's current configuration, as top-level fields of the event.
+
+<CodeGroup>
+```json Request
+{"pid": 1234, "cmd": "get_config"}
+```
+```json Response
+{"event": "config", "model": "kokoro", "license": "Apache-2.0", "voice": "af_heart"}
+```
+</CodeGroup>
+
+## `list_interfaces`
+
+<CodeGroup>
+```json Request
+{"pid": 1234, "cmd": "list_interfaces"}
+```
+```json Response
+{"event": "interfaces", "interfaces": ["base", "chat"]}
+```
+</CodeGroup>
+
+## `get_interface`
+
+<ParamField body="name" type="str" required>
+  Interface name, for example `base`, `chat`, `tts` or `stt`.
+</ParamField>
+
+<CodeGroup>
+```json Request
+{"pid": 1234, "cmd": "get_interface", "name": "chat"}
+```
+```json Response
+{"event": "interface", "interface": {"name": "chat", "description": "...", "commands": [...], "events": [...]}}
+```
+```json Errors
+{"event": "error", "message": "unknown interface 'foo'"}
+{"event": "error", "message": "interface 'tts' not supported by this tool"}
+```
+</CodeGroup>
+
+## `stop`
+
+Moves the server to `stopping` and shuts it down. There's no direct response; every subscriber receives the state broadcast.
+
+<CodeGroup>
+```json Request
+{"pid": 1234, "cmd": "stop"}
+```
+```json Broadcast
+{"event": "state_changed", "state": "stopping"}
+```
+</CodeGroup>
+
+## Broadcasts and errors
+
+<ResponseField name="state_changed" type="broadcast">
+  Sent to **all** subscribers whenever the state changes. Fields: `state`.
+</ResponseField>
+
+<ResponseField name="error" type="event">
+  Sent to the requester for unknown commands (`unknown command 'NAME'`) and for server-specific failures. Fields: `message`.
+</ResponseField>
