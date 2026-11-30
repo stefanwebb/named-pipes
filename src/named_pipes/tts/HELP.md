@@ -1,6 +1,6 @@
 # tts — real-time text-to-speech over a named pipe
 
-Synthesises speech in real time from streamed text tokens using **Kokoro-82M** (mlx-audio). Text is buffered and split on sentence boundaries; each sentence is synthesised and played through the system audio output as it arrives.
+Speaks streamed text in real time. Text is normalised for speech, the first clause of each utterance is released early, and later text is spoken sentence by sentence. Synthesis runs on one dedicated thread behind a pluggable model backend (Kokoro by default; see `list_models`).
 
 Pipe: `/tmp/tool-tts`
 
@@ -11,35 +11,45 @@ Pipe: `/tmp/tool-tts`
 | `subscribe` | `{"pid": <int>, "cmd": "subscribe"}` | `{"event": "subscribed"}` |
 | `unsubscribe` | `{"pid": <int>, "cmd": "unsubscribe"}` | *(none)* |
 | `ping` | `{"pid": <int>, "cmd": "ping"}` | `{"event": "pong"}` |
-| `get_state` | `{"pid": <int>, "cmd": "get_state"}` | `{"event": "state", "state": "<value>"}` e.g. `"running"` |
+| `get_state` | `{"pid": <int>, "cmd": "get_state"}` | `{"event": "state", "state": "<value>"}` — `loading`, `idle`, `synthesizing` or `error` |
 | `get_description` | `{"pid": <int>, "cmd": "get_description"}` | `{"event": "description", "description": "<one-line description>"}` |
 | `get_help` | `{"pid": <int>, "cmd": "get_help"}` | `{"event": "help", "help": "<this text>"}` |
-| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", ...}` |
-| `stop` | `{"pid": <int>, "cmd": "stop"}` | `{"event": "state_changed", "state": "stopping"}` broadcast to all subscribers, then server exits |
+| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "model": ..., "license": ..., "voice": ..., ...}` |
+| `stop` | `{"pid": <int>, "cmd": "stop"}` | `{"event": "state_changed", "state": "stopping"}` broadcast, then the server exits |
 
 ## TTS commands
 
-### `text` — append tokens to the synthesis buffer
+| Command | Request | Response |
+|---|---|---|
+| `text` | `{"cmd": "text", "data": "<token>"}` | *(none)*; speech starts once a chunk is ready |
+| `flush` | `{"cmd": "flush"}` | *(none)*; speaks the rest and closes the utterance |
+| `speak` | `{"cmd": "speak", "data": "<text>", "id": "u7", "voice": "...", "lang": "en", "speed": 1.0}` | `{"event": "speaking", "utterance_id": "u7"}` |
+| `cancel` | `{"cmd": "cancel"}` | `{"event": "cancelled", "utterance_id": ...}`, plus a `speech_end` broadcast with `"interrupted": true` if audio was playing |
+| `set_voice` | `{"cmd": "set_voice", "voice": "af_bella", "lang": "en-gb", "speed": 1.1}` (any subset) | `{"event": "voice", "voice": ..., "lang": ..., "speed": ...}` |
+| `list_voices` | `{"cmd": "list_voices"}` | `{"event": "voices", "voices": [{"id", "lang", "cloned"}], "current": ...}` |
+| `clone_voice` | `{"cmd": "clone_voice", "name": "me", "wav": "/path/ref.wav", "text": "<transcript>"}` | `{"event": "voice_cloned", "voice": {...}}` or `{"event": "error", ...}` |
+| `set_output` | `{"cmd": "set_output", "pcm": true}` | `{"event": "output", "pcm": true, "speakers": true}` |
+| `is_speaking` | `{"cmd": "is_speaking"}` | `{"event": "is_speaking", "speaking": <bool>}` |
+| `get_metrics` | `{"cmd": "get_metrics"}` | `{"event": "metrics", "metrics": {...}}` |
+| `list_models` | `{"cmd": "list_models"}` | `{"event": "models", "models": [...], "current": "<alias>"}` |
 
-```json
-{"pid": 12345, "cmd": "text", "data": "<token or text chunk>"}
-```
+Every request also carries `"pid": <int>`.
 
-Appends the token to the internal buffer. When a sentence boundary (`.`, `!`, or `?` followed by whitespace) is detected the sentence is pushed to the TTS queue and synthesised automatically. No response is sent.
+`clone_voice` works only with models that support cloning. Some need the reference transcript (`text`); Phonon takes a `.safetensors` voice file instead of a recording. Cloned voices are saved under `~/.cache/named-pipes/voices/` and can be selected with `set_voice`.
 
-### `flush` — drain the buffer
+## Broadcast events
 
-```json
-{"pid": 12345, "cmd": "flush"}
-```
-
-Forces any remaining buffered text to be synthesised immediately, even if no sentence boundary has been detected. Use this at the end of a generation to ensure the final fragment is spoken. No response is sent.
+| Event | Fields | When |
+|---|---|---|
+| `speech_start` | `utterance_id` | audio starts playing |
+| `speech_end` | `utterance_id`, `interrupted` | audio stops (also on a brief underrun between chunks) |
+| `tts_metrics` | `utterance_id`, `ttfa_ms`, `rtfx`, `audio_s`, `synth_s`, `segments`, `chunks` | an utterance finished synthesising |
+| `audio` | `utterance_id`, `sample_rate`, `format` (`s16le`), `data` (base64) | each chunk, only to clients that sent `set_output` with `pcm: true` |
+| `error` | `message` | a load or synthesis failure |
 
 ## Typical usage pattern
 
 1. Subscribe.
-2. Send a stream of `text` commands as tokens arrive (e.g. from an LLM).
-3. Send `flush` after the last token to drain the buffer.
+2. Send `text` commands as LLM tokens arrive, then `flush` after the last one. Or send one `speak`.
+3. Send `cancel` when the user starts talking (barge-in).
 4. Send `unsubscribe` when done.
-
-Audio plays through the system default output device in real time; there is no audio data returned over the pipe.

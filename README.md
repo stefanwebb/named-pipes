@@ -19,6 +19,7 @@ Low-latency IPC for persistent AI tool servers — LLM inference, TTS, STT, vect
 - **`cpipe` CLI** — send ad-hoc commands to any running server from the terminal, like `curl` for pipes
 - **Claude Code skill** — an included skill teaches the assistant to discover and query live servers without leaving the session
 - **Ready-made servers** — drop-in pipes for LLM chat, text-to-speech, and speech-to-text
+- **Swappable TTS models** — Kokoro, Phonon, Pocket TTS, Qwen3-TTS, Ming-3.0, Voxtral, Breeze, Fish Audio Drama 3 and more, with streaming, barge-in and voice cloning
 
 ## Overview
 
@@ -41,6 +42,9 @@ pip install -e ".[llm]"
 
 # With TTS support (macOS: mlx-audio + sounddevice)
 pip install -e ".[tts]"
+
+# Kyutai Pocket TTS on the CPU (optional TTS backend)
+pip install -e ".[pocket]"
 
 # With STT support (sounddevice; Voxtral weights vendored)
 pip install -e ".[stt]"
@@ -93,6 +97,9 @@ python src/examples/chat_client.py     # Terminal 2
 cpipe --serve chat                      # Terminal 1: LLM  (/tmp/tool-chat)
 cpipe --serve tts                       # Terminal 2: TTS  (/tmp/tool-tts)
 python src/examples/tts_client.py      # Terminal 3: pipeline client
+
+# Pick a TTS model (cpipe --tts-models lists them with licences)
+cpipe --serve tts --tts-model phonon
 
 # Speech-to-text
 cpipe --serve stt                       # Terminal 1: STT  (/tmp/tool-stt)
