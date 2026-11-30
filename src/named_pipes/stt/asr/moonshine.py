@@ -41,6 +41,19 @@ sizes transcribed the test sentence correctly (tiny occasionally renders
 numbers as digits, "for 2-7 o'clock"); Medium lower-cases some proper nouns
 mid-stream and settles them on the final pass.
 
+Word timings: off by default (``emits_timings=False``). The research notes
+say Moonshine Streaming has no timestamps; the installed ``moonshine-voice``
+(0.1.6) does, however, offer word timestamps through an optional extra
+attention decoder (``decoder_kv_with_attention.ort``, fetched by
+``get_model_for_language(..., include_word_timestamps=True)``) and the
+``word_timestamps`` transcriber option, filling ``TranscriptLine.words``.
+``word_timestamps=True`` opts in: the adapter downloads that decoder for the
+catalogue sizes, enables the option and maps each line's words onto the
+joined text (the lead pad subtracted; word times that fall before their
+line's ``start_time`` are treated as line-relative). This path is UNTESTED
+against real weights (the extra decoder was not in the local cache when
+timings were added), so ``timing_offset_ms`` defaults to 0 (uncalibrated).
+
 Caveats: Moonshine's internal ``transcription_interval`` gate is set to the
 same value as ``update_interval``; ``update_interval`` below ~0.1 s mostly
 burns CPU. Non-English Moonshine models use the non-commercial Moonshine
@@ -53,6 +66,7 @@ import os
 
 import numpy as np
 
+from named_pipes.stt.asr._timing import align_text, shift
 from named_pipes.stt.pipeline.base import SAMPLE_RATE, ASRUpdate, StreamingASR
 
 _SIZES = {
@@ -76,6 +90,9 @@ class MoonshineV2ASR(StreamingASR):
         line segmentation switches to a punctuated full-line decode that
         tends to hallucinate a trailing "Thank you." on silence; a short lead
         pad avoids it (measured on synthetic speech).
+    word_timestamps: enable Moonshine's word timestamps (extra download;
+        untested, see the module docstring) and fill ``ASRUpdate.timings``.
+    timing_offset_ms: signed correction added to word times (uncalibrated: 0).
     """
 
     def __init__(
@@ -86,6 +103,8 @@ class MoonshineV2ASR(StreamingASR):
         arch: str | None = None,
         options: dict | None = None,
         lead_pad_ms: int = 200,
+        word_timestamps: bool = False,
+        timing_offset_ms: float = 0.0,
         **_options,
     ):
         self.model = model or "medium"
@@ -95,6 +114,10 @@ class MoonshineV2ASR(StreamingASR):
         self.extra_options = dict(options or {})
         self.lead_pad = int(SAMPLE_RATE * int(lead_pad_ms) / 1000)
         self.latency_ms = int(round(self.update_interval * 1000))
+        self.word_timestamps = bool(word_timestamps)
+        self.emits_timings = self.word_timestamps
+        self.timing_offset_ms = float(timing_offset_ms)
+        self._audio_s = 0.0
         self._tr = None
         self._stream = None
         self._since = 0.0
@@ -111,9 +134,11 @@ class MoonshineV2ASR(StreamingASR):
 
         key = self.model.lower()
         if key in _SIZES:
+            extra = {"include_word_timestamps": True} if self.word_timestamps else {}
             path, arch = get_model_for_language(
                 wanted_language=self.language,
                 wanted_model_arch=getattr(ModelArch, _SIZES[key]),
+                **extra,
             )
         elif os.path.isdir(os.path.expanduser(self.model)):
             if not self.arch:
@@ -124,6 +149,8 @@ class MoonshineV2ASR(StreamingASR):
                 f"model must be tiny|small|medium or a directory, got {self.model!r}"
             )
         opts = {"transcription_interval": self.update_interval, **self.extra_options}
+        if self.word_timestamps:
+            opts.setdefault("word_timestamps", "true")
         self._tr = Transcriber(model_path=path, model_arch=arch, options=opts)
         self.model_path = path
         self.model_arch = arch.name
@@ -144,6 +171,7 @@ class MoonshineV2ASR(StreamingASR):
     def reset(self) -> None:
         self._text = ""
         self._since = 0.0
+        self._audio_s = 0.0
         if self._tr is None:
             return
         if self._stream is not None and not self._fed:
@@ -164,14 +192,30 @@ class MoonshineV2ASR(StreamingASR):
     def _update(self, transcript) -> list[ASRUpdate]:
         if transcript is None:
             return []
-        parts = [
-            ln.text.strip() for ln in transcript.lines if ln.text and ln.text.strip()
-        ]
-        new = " ".join(parts)
+        lines = [ln for ln in transcript.lines if ln.text and ln.text.strip()]
+        new = " ".join(ln.text.strip() for ln in lines)
         if new == self._text:
             return []
         self._text = new
-        return [ASRUpdate(text=new)]
+        timings = self._timings(new, lines) if self.word_timestamps else None
+        return [ASRUpdate(text=new, timings=timings)]
+
+    def _timings(self, text: str, lines) -> list | None:
+        """Map Moonshine's per-line word timings onto the joined text."""
+        lead = self.lead_pad / SAMPLE_RATE
+        off, hi = self.timing_offset_ms / 1000.0, self._audio_s
+        toks = []
+        for ln in lines:
+            words = getattr(ln, "words", None) or []
+            if not words:
+                return None  # a line without words: no consistent timings
+            line_t0 = float(getattr(ln, "start_time", 0.0) or 0.0)
+            base = line_t0 if float(words[0].start) + 1e-3 < line_t0 else 0.0
+            for w in words:
+                a = shift(base + float(w.start) - lead, off, hi)
+                b = shift(base + float(w.end) - lead, off, hi)
+                toks.append((" " + w.word, a, max(a, b)))
+        return align_text(text, toks)
 
     def accept(self, audio: np.ndarray) -> list[ASRUpdate]:
         if self._stream is None:
@@ -179,6 +223,7 @@ class MoonshineV2ASR(StreamingASR):
         a = np.asarray(audio, dtype=np.float32).reshape(-1)
         if a.size == 0:
             return []
+        self._audio_s += a.size / SAMPLE_RATE
         if not self._fed and self.lead_pad:
             a = np.concatenate([np.zeros(self.lead_pad, dtype=np.float32), a])
         self._stream.add_audio(a.tolist(), SAMPLE_RATE)

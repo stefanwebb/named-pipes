@@ -10,12 +10,15 @@ The MLX forced-aligner model cannot share a process with the Voxtral streaming
 decoder: both drive Metal, and running ``mx.eval`` from two threads of one
 process concurrently (decoder thread + aligner thread) deadlocks the Metal
 command queue, hanging the whole STT server. ``SubprocessAligner`` runs the real
-``ForcedAligner`` in a ``spawn`` child so alignment gets its own, isolated Metal
-context — no MLX runs in the server process for alignment at all.
+aligner in a ``spawn`` child so alignment gets its own, isolated Metal
+context — no MLX runs in the server process for alignment at all. CPU aligners
+(``ctc-en``, ``mms``) run there too, so a slow alignment never competes with
+the recognizer thread for the GIL.
 
-This module imports no MLX at module scope (the heavy ``ForcedAligner`` import
-lives inside ``_default_factory``), so the worker loop stays unit-testable in CI
-and the module re-imports cheaply inside the spawn child.
+The child builds the aligner through the component registry
+(``registry.build("aligner", name, model, **options)``). This module imports no
+model runtime at module scope, so the worker loop stays unit-testable in CI and
+the module re-imports cheaply inside the spawn child.
 """
 
 import multiprocessing as mp
@@ -33,10 +36,11 @@ from named_pipes.stt.alignment import WordTiming
 WARM = "warm"  # plain str so it survives pickling across the spawn boundary
 
 
-def _default_factory(model_id: str, language: str):
-    from named_pipes.stt.aligner import ForcedAligner
+def build_aligner(name: str = "qwen3", model: str | None = None, options=None):
+    """Build an aligner component from the registry (in the calling process)."""
+    from named_pipes.stt.pipeline import registry
 
-    return ForcedAligner(model_id, language)
+    return registry.build("aligner", name, model, **dict(options or {}))
 
 
 class _FailedAligner:
@@ -78,32 +82,46 @@ def run_alignment_worker(aligner, requests, responses) -> None:
             responses.put(("err", repr(exc)))
 
 
-def _worker_main(model_id, language, factory, requests, responses) -> None:
-    factory = factory or _default_factory
+def _worker_main(spec, factory, requests, responses) -> None:
+    name, model_id, options = spec
     try:
-        aligner = factory(model_id, language)
+        if factory is not None:
+            aligner = factory(model_id, options.get("language"))
+        else:
+            aligner = build_aligner(name, model_id, options)
     except Exception as exc:
         aligner = _FailedAligner(exc)
     run_alignment_worker(aligner, requests, responses)
 
 
 class SubprocessAligner:
-    """Drop-in for ``ForcedAligner`` that runs alignment in a ``spawn`` child.
+    """Runs an aligner component in a ``spawn`` child.
 
-    Exposes the same ``align(audio, text) -> list[WordTiming]`` interface, so it
-    plugs straight into ``CoalescingAligner``. The child is spawned lazily on the
-    first ``align`` and reused thereafter; ``stop`` shuts it down.
+    Exposes ``align(audio, text) -> list[WordTiming]``, so it plugs straight
+    into ``CoalescingAligner``. The child builds the registry aligner
+    ``aligner`` (default ``"qwen3"``) with ``model_id`` (``None``: the entry's
+    default) and ``options``; a ``language`` given here goes into the options.
+    It is spawned lazily on the first ``align`` (or :meth:`warm`) and reused
+    thereafter; ``stop`` shuts it down.
+
+    ``factory(model_id, language)`` replaces the registry build — a test hook;
+    it must be importable from the child (module-level).
     """
 
     def __init__(
         self,
-        model_id: str,
-        language: str = "English",
-        factory: Callable[[str, str], object] | None = None,
+        model_id: str | None = None,
+        language: str | None = None,
+        factory: Callable[[str | None, str | None], object] | None = None,
         timeout: float = 120.0,
+        *,
+        aligner: str = "qwen3",
+        options: dict | None = None,
     ):
-        self._model_id = model_id
-        self._language = language
+        self._options = dict(options or {})
+        if language is not None:
+            self._options["language"] = language
+        self._spec = (aligner, model_id, self._options)
         self._factory = factory
         self._timeout = timeout
         self._ctx = mp.get_context("spawn")
@@ -120,8 +138,7 @@ class SubprocessAligner:
         self._proc = self._ctx.Process(
             target=_worker_main,
             args=(
-                self._model_id,
-                self._language,
+                self._spec,
                 self._factory,
                 self._requests,
                 self._responses,

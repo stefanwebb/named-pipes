@@ -46,8 +46,10 @@ from named_pipes.stt.pipeline.base import (
     Isolator,
     StreamingASR,
     TurnDetector,
+    WordTiming,
     as_mono_f32,
     ms_to_samples,
+    tokens_to_words,
 )
 
 
@@ -118,6 +120,11 @@ class PipelineListener:
     def on_text(self, text: str, revised: bool) -> None:
         """Full running transcript after each change; ``revised`` when it is
         not an extension of the previous text."""
+
+    def on_words(self, words: list[WordTiming], abs_start: float) -> None:
+        """Recognizer word timings for the open turn changed (recognizers with
+        ``emits_timings``). ``words`` are seconds relative to ``abs_start``,
+        the turn's start (pre-roll included) in Unix time."""
 
     def on_pause(self, info: dict) -> None:
         """Silence reached ``pause_ms`` but the turn was judged incomplete."""
@@ -309,6 +316,8 @@ class VoicePipeline:
         self._silence = 0
         self._queried = False
         self._text = ""
+        self._timings = []
+        self._words = []
         self._asr_pending: list[np.ndarray] = []
         self._end_request: tuple[str, float | None] | None = None
         self._turn_frames: collections.deque = collections.deque()
@@ -519,6 +528,8 @@ class VoicePipeline:
         self._silence = 0
         self._queried = False
         self._text = ""
+        self._timings = []
+        self._words = []
         self._end_request = None
         start = self._pos - self._pre_roll_len
         self._ts = TurnStats(start_sample=start, last_voice_sample=self._pos)
@@ -559,6 +570,11 @@ class VoicePipeline:
     def _apply(self, updates: list[ASRUpdate]) -> None:
         for u in updates or ():
             before = self._text
+            if u.timings is not None:
+                if u.text is not None:
+                    self._timings = list(u.timings)
+                else:
+                    self._timings.extend(u.timings)
             if u.text is not None:
                 new = u.text
                 if new != before:
@@ -573,12 +589,20 @@ class VoicePipeline:
                 self._text = before + u.delta
                 self._emit_token(u.delta)
                 self.listener.on_text(self._text, False)
+            if u.timings is not None:
+                self._emit_words()
             if (
                 self.turn is not None
                 and self.turn.on_asr_update(u, self._text)
                 and self._end_request is None
             ):
                 self._end_request = ("asr_eou", 1.0)
+
+    def _emit_words(self) -> None:
+        words = tokens_to_words(self._timings)
+        if words != self._words:
+            self._words = words
+            self.listener.on_words(words, self._abs(self._ts.start_sample))
 
     def _emit_token(self, delta: str) -> None:
         if not delta:
@@ -622,6 +646,16 @@ class VoicePipeline:
             "turn_compute_ms": round(1000 * ts.turn_wall_s, 1),
             "pauses": ts.pauses,
         }
+        if self._words:
+            t0 = self._abs(ts.start_sample)
+            info["asr_words"] = [
+                {
+                    "word": w.word,
+                    "start": round(t0 + w.start, 3),
+                    "end": round(t0 + w.end, 3),
+                }
+                for w in self._words
+            ]
         self.stats.turns.append(info)
         self._state = _State.IDLE
         self._onset = 0

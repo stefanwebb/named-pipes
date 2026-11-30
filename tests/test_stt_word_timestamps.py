@@ -160,3 +160,38 @@ def test_align_error_degrades_without_words(monkeypatch):
         assert all("words" not in e for e in events)  # never crashes, no words
     finally:
         pipe._close()
+
+
+def test_align_config_builds_subprocess_aligner_from_registry():
+    from named_pipes.stt.aligner_process import SubprocessAligner
+
+    pipe = STTServer(
+        STTConfig(
+            name="stt-test",
+            align=True,
+            preload=False,
+            aligner="ctc-en",
+            aligner_options={"star": "edges"},
+        )
+    )
+    try:
+        assert isinstance(pipe._aligner, SubprocessAligner)
+        assert pipe._aligner._spec == ("ctc-en", None, {"star": "edges"})
+        assert pipe._aligner._proc is None  # spawned lazily
+    finally:
+        pipe._close()
+
+
+def test_unknown_aligner_name_fails_at_construction():
+    with pytest.raises(ValueError, match="unknown aligner"):
+        STTServer(STTConfig(name="stt-test", align=True, aligner="nope", preload=False))
+
+
+def test_cli_aligner_flag_implies_align(monkeypatch):
+    from named_pipes.app import cli
+
+    seen = {}
+    monkeypatch.setattr(cli, "_serve", lambda kind, **kw: seen.update(kind=kind, **kw))
+    cli.main(["--serve", "stt", "--aligner", "ctc-en"])
+    assert seen["kind"] == "stt" and seen["align"] is True
+    assert seen["stt_overrides"]["aligner"] == "ctc-en"

@@ -19,6 +19,7 @@ import tempfile
 
 import numpy as np
 import pytest
+from _stt_timing_helpers import check_timings, replay
 
 from named_pipes.stt.asr import kyutai as K
 from named_pipes.stt.asr.kyutai import KyutaiASR
@@ -35,6 +36,29 @@ def test_constructor_is_cheap():
     assert asr.latency_ms == 500 and asr.emits_eou
     big = KyutaiASR("kyutai/stt-2.6b-en-mlx")
     assert big.latency_ms == 2500 and not big.emits_eou
+
+
+def test_worker_events_become_timed_deltas():
+    asr = KyutaiASR(timing_offset_ms=-100)
+    asr._audio_s = 5.0
+    events = [
+        {"ev": "text", "s": "Hello", "t0": 0.5, "t1": 0.58},
+        {"ev": "text", "s": " ", "t0": 0.66, "t1": 0.74},  # blank: held
+        {"ev": "text", "s": "7", "t0": 0.74, "t1": 0.82},
+        {"ev": "eou", "p": 0.9},
+        {"ev": "text", "s": " ", "t0": 0.9, "t1": 0.98},  # released on flush
+    ]
+    ups = asr._to_updates(events, final=True)
+    text, timings = replay(ups)
+    assert text == "Hello 7 "
+    assert [t.text for t in timings] == ["Hello", " 7", " "]
+    assert timings[0].start == pytest.approx(0.4)
+    assert timings[1].start == pytest.approx(0.56)  # the blank's time
+    assert any(u.eou for u in ups)
+    check_timings([u for u in ups if u.delta.strip()], audio_s=5.0)
+    # An older worker without times still yields text, just no timings.
+    (u,) = KyutaiASR()._to_updates([{"ev": "text", "s": " hi"}])
+    assert u.delta == " hi" and u.timings is None
 
 
 def test_registry_entry_builds():
@@ -185,6 +209,29 @@ def test_real_streaming_and_eou(mode, wav_path):
                 eou += sum(u.eou for u in asr.accept(chunk[i : i + 1280]))
         if asr.emits_eou:
             assert eou >= 1
+    finally:
+        proc = asr._proc
+        asr.close()
+        assert proc is None or proc.poll() is not None, "worker left running"
+
+
+@pytest.mark.parametrize("mode", _modes())
+def test_real_token_timings(mode, wav_path):
+    if mode == "none":
+        pytest.skip("moshi-mlx not importable and NAMED_PIPES_KYUTAI_PYTHON not set")
+    from named_pipes.stt.pipeline.audio_io import load_audio
+
+    audio = load_audio(wav_path)
+    asr = KyutaiASR(mode=mode)
+    asr.load()
+    try:
+        asr.reset()
+        ups = []
+        for i in range(0, len(audio), 1280):
+            ups += asr.accept(audio[i : i + 1280])
+        ups += asr.flush()
+        text, _ = check_timings(ups, len(audio) / 16000)
+        assert {"quick", "fox"} <= _words(text)
     finally:
         proc = asr._proc
         asr.close()

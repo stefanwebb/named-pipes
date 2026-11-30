@@ -139,3 +139,78 @@ def test_stop_is_idempotent_and_terminates_child():
     aligner.stop()
     assert not proc.is_alive()
     aligner.stop()  # idempotent — no raise
+
+
+# --- Registry build in the child ----------------------------------------------
+
+
+def test_worker_builds_the_registry_aligner(monkeypatch):
+    from named_pipes.stt import aligner_process
+    from named_pipes.stt.pipeline import registry
+
+    built = []
+
+    def fake_build(kind, name, model=None, **options):
+        built.append((kind, name, model, options))
+        return _EchoAligner()
+
+    monkeypatch.setattr(registry, "build", fake_build)
+    requests: queue.Queue = queue.Queue()
+    responses: queue.Queue = queue.Queue()
+    requests.put((np.zeros(1600, dtype=np.float32), "hi there"))
+    requests.put(None)
+    spec = ("ctc-en", "some/model", {"language": "en", "star": "edges"})
+    aligner_process._worker_main(spec, None, requests, responses)
+
+    assert built == [
+        ("aligner", "ctc-en", "some/model", {"language": "en", "star": "edges"})
+    ]
+    assert responses.get_nowait() == ("ok", [("hi", 0.0, 0.5), ("there", 1.0, 1.5)])
+
+
+def test_worker_reports_unknown_aligner_per_job():
+    from named_pipes.stt import aligner_process
+
+    requests: queue.Queue = queue.Queue()
+    responses: queue.Queue = queue.Queue()
+    requests.put((np.zeros(1600, dtype=np.float32), "hi"))
+    requests.put(None)
+    aligner_process._worker_main(("nope", None, {}), None, requests, responses)
+    status, payload = responses.get_nowait()
+    assert status == "err" and "nope" in payload
+
+
+def test_language_argument_goes_into_options():
+    aligner = SubprocessAligner(
+        None, "French", aligner="mms", options={"romanize": True}
+    )
+    assert aligner._spec == ("mms", None, {"romanize": True, "language": "French"})
+
+
+# --- STTConfig ----------------------------------------------------------------
+
+
+def test_stt_config_aligner_defaults_and_legacy_keys():
+    from named_pipes.stt.server import STTConfig
+
+    cfg = STTConfig()
+    assert (cfg.aligner, cfg.aligner_model, cfg.aligner_options) == ("qwen3", None, {})
+
+    legacy = STTConfig(
+        align=True,
+        align_model="mlx-community/Qwen3-ForcedAligner-0.6B-8bit",
+        align_language="German",
+    )
+    assert legacy.aligner == "qwen3"
+    assert legacy.aligner_model == "mlx-community/Qwen3-ForcedAligner-0.6B-8bit"
+    assert legacy.aligner_options == {"language": "German"}
+
+    # New keys win over legacy ones.
+    both = STTConfig(
+        aligner="mms",
+        aligner_model="x/y",
+        aligner_options={"language": "ru"},
+        align_model="ignored",
+        align_language="ignored",
+    )
+    assert (both.aligner_model, both.aligner_options) == ("x/y", {"language": "ru"})

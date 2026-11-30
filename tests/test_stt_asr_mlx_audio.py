@@ -16,8 +16,11 @@ import types
 
 import numpy as np
 import pytest
+from _stt_timing_helpers import check_timings
 
+from named_pipes.stt.asr._timing import CharTimeline, align_text, shift, slice_from
 from named_pipes.stt.asr.mlx_audio import MLXAudioStreamingASR
+from named_pipes.stt.pipeline import TokenTiming
 
 # ---------------------------------------------------------------------------
 # Fakes
@@ -213,6 +216,57 @@ def test_unknown_session_options_are_dropped(fake_mlx_audio):
 
 
 # ---------------------------------------------------------------------------
+# Token timings (no weights)
+# ---------------------------------------------------------------------------
+
+
+def test_char_timeline_maps_cleaned_text_to_source_tokens():
+    tl = CharTimeline()
+    for i, tok in enumerate(["<en-US>", " The", " qu", "ick", " ", " fox"]):
+        tl.push(tok, i * 0.1, i * 0.1 + 0.08)
+    tl.drop(7)  # "<en-US>" stripped by the adapter
+    got = tl.take("The quick")
+    assert [t.text for t in got] == ["The", " qu", "ick"]
+    assert got[0].start == pytest.approx(0.1)
+    rest = tl.take(" fox")  # the blank token " " carries no characters
+    assert rest == [TokenTiming(" fox", 0.5, 0.58)]
+    # Running dry reuses the last time instead of failing.
+    assert tl.take("!") == [TokenTiming("!", 0.5, 0.58)]
+
+
+def test_align_text_and_slice_from():
+    toks = [(" Hello", 0.0, 0.2), (" wor", 0.3, 0.4), ("ld.", 0.4, 0.5)]
+    got = align_text("Hello  world.", toks)
+    assert "".join(t.text for t in got) == "Hello  world."
+    assert [t.text for t in got] == ["Hello", "  wor", "ld."]
+    assert slice_from(got, 5) == got[1:]
+    assert slice_from(got, 9) == [TokenTiming("r", 0.3, 0.4), got[2]]
+    assert shift(0.1, -0.3) == 0.0 and shift(2.0, 0.0, hi=1.5) == 1.5
+
+
+def test_timed_tokens_follow_tag_stripping_and_whitespace(fake_mlx_audio):
+    """Timings track the adapter's text cleaning exactly."""
+    fake_mlx_audio(FakeModel(["<en-US>", " The dog. ", " Please", "", " book. "]))
+    asr = MLXAudioStreamingASR("fake")
+    asr.load()
+    assert not asr.emits_timings  # fake session: no joint to tap
+    asr.emits_timings = True  # drive the timed path with scripted times
+    t = iter(range(100))
+
+    def step_tokens(s, budget):
+        k = next(t)
+        return [
+            (d, k * 0.08, k * 0.08 + 0.08) for d in s.step(max_decode_tokens=budget)
+        ]
+
+    asr._step_tokens = step_tokens
+    ups = asr.accept(np.zeros(5 * 2560, np.float32)) + asr.flush()
+    text, timings = check_timings(ups, audio_s=10.0)
+    assert text == "The dog. Please book."
+    assert timings[0].text == "The" and timings[0].start > 0  # tag's step dropped
+
+
+# ---------------------------------------------------------------------------
 # Real weights
 # ---------------------------------------------------------------------------
 
@@ -259,6 +313,41 @@ REAL = [
     ("nemotron-unified", "mlx-community/nemotron-labs-unified-asr-0.6b-8bit"),
     ("voxtral-mlx-audio", "mlx-community/Voxtral-Mini-4B-Realtime-2602-4bit"),
 ]
+
+
+TIMED = [r for r in REAL if r[0] != "voxtral-mlx-audio"]  # Voxtral: no timings
+
+
+@pytest.mark.parametrize("name,repo", TIMED, ids=[n for n, _ in TIMED])
+def test_real_model_token_timings(name, repo, speech_wav):
+    pytest.importorskip("mlx_audio")
+    if not _cached(repo, "model.safetensors") and not _cached(
+        repo, "model.safetensors.index.json"
+    ):
+        pytest.skip(f"{repo} not in the Hugging Face cache")
+    import gc
+
+    import mlx.core as mx
+
+    from named_pipes.stt.pipeline import build
+    from named_pipes.stt.pipeline.audio_io import load_audio
+
+    asr = build("asr", name)
+    try:
+        asr.load()
+        assert asr.emits_timings
+        audio = load_audio(str(speech_wav))
+        ups = []
+        for i in range(0, len(audio), 1280):
+            ups += asr.accept(audio[i : i + 1280])
+        ups += asr.flush()
+        text, _ = check_timings(ups, len(audio) / 16000)
+        assert {"quick", "fox", "dog"} <= _words(text)
+    finally:
+        asr.close()
+        del asr
+        gc.collect()
+        mx.clear_cache()
 
 
 @pytest.mark.parametrize("name,repo", REAL, ids=[n for n, _ in REAL])

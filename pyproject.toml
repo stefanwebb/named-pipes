@@ -59,6 +59,10 @@ stt = [
     "mistral-common",
     "moonshine-voice",
 ]
+# Forced aligners beyond the default Qwen3 (python -m named_pipes.stt.align,
+# STTConfig(aligner="ctc-en" | "mms")); num2words spells non-English numbers.
+# Optional: `ctc-forced-aligner` (Deskpai licence) gives a ~5x faster Viterbi.
+align = ["transformers>=5.5.0", "torch", "uroman", "num2words"]
 kokoro = ["misaki[en]"]
 ardy = ["numpy"]
 dev = ["pytest", "ruff", "numpy"]

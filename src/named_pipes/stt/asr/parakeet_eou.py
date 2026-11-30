@@ -37,6 +37,14 @@ context, not from a fixed silence timer). After an ``<EOU>`` the RNNT
 predictor state is reset (``reset_after_eou``) so later speech decodes as a
 fresh utterance, as the model saw in training.
 
+Token timings come from the shared Nemotron-session frame tap in
+:mod:`named_pipes.stt.asr.mlx_audio` (80 ms encoder frames), with control
+tokens dropped before the text is cleaned. ``timing_offset_ms`` defaults to
+-370 ms: raw frame times were +373 ms late on average (word starts) on the
+``say`` word-concatenation benchmark described in
+:mod:`named_pipes.stt.asr.mlx_audio`; after it, start MAE 148 ms (20% within
+50 ms, 40% within 100 ms) and end MAE 271 ms.
+
 Caveats: English only; no punctuation or casing (``drop_pnc`` training);
 digits come out as words with odd joins (``sixthirty``). Compared with
 silence endpointing, a missed ``<EOU>`` falls back to the pipeline's
@@ -52,6 +60,8 @@ from pathlib import Path
 from named_pipes.stt.asr.mlx_audio import MLXAudioStreamingASR
 
 DEFAULT_MODEL = "nvidia/parakeet_realtime_eou_120m-v1"
+#: Calibrated ``timing_offset_ms`` (module docstring).
+DEFAULT_TIMING_OFFSET_MS = -370.0
 _CONTROL = ("<EOU>", "<EOB>")
 
 
@@ -201,16 +211,25 @@ class ParakeetEOUASR(MLXAudioStreamingASR):
         # strict loading happens in load(); sessions use the fixed 160 ms context.
         return self._m.create_streaming_session()
 
+    def _default_timing_offset_ms(self) -> float:
+        return DEFAULT_TIMING_OFFSET_MS
+
     def _filter_deltas(self, deltas: list[str], session) -> tuple[list[str], bool]:
+        toks, eou = self._filter_tokens([(d, 0.0, 0.0) for d in deltas], session)
+        return [t[0] for t in toks], eou
+
+    def _filter_tokens(
+        self, tokens: list[tuple[str, float, float]], session
+    ) -> tuple[list[tuple[str, float, float]], bool]:
         eou = False
-        out: list[str] = []
-        for d in deltas:
+        out: list[tuple[str, float, float]] = []
+        for d, t0, t1 in tokens:
             if any(tok in d for tok in _CONTROL):
                 eou = True
                 for tok in _CONTROL:
                     d = d.replace(tok, "")
             if d.strip() or (d and out):
-                out.append(d)
+                out.append((d, t0, t1))
         if eou and self.reset_after_eou:
             self._reset_predictor(session)
         return out, eou

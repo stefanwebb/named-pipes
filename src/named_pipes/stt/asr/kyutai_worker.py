@@ -29,7 +29,9 @@ payload. ``A`` = float32 mono PCM at 24 kHz, ``R`` = reset, ``F`` = flush,
 ``Q`` = quit.
 
 stdout, JSON lines: ``{"ev": "ready", ...}`` once loaded (or ``"error"``);
-``{"ev": "text", "s": " word"}``; ``{"ev": "eou", "p": 0.83}``;
+``{"ev": "text", "s": " word", "t0": 1.04, "t1": 1.12}`` (raw token span in
+seconds from the first sample after reset: the step's 80 ms frame minus the
+text delay, uncalibrated); ``{"ev": "eou", "p": 0.83}``;
 ``{"ev": "ack", "n": <samples>}`` after every ``A``; ``{"ev": "flushed"}``
 after ``F``; ``{"ev": "reset"}`` after ``R``.
 """
@@ -248,10 +250,12 @@ class KyutaiEngine:
         self._started = False  # emitted any text this utterance
         self._eou_armed = False
         self.steps = 0
+        self._n_prefix = 0  # silence-prefix steps (not on the utterance clock)
         if self.prefix_s > 0:
             n = int(round(self.prefix_s * SR / FRAME))
             for _ in range(n):
                 self._step(np.zeros(FRAME, np.float32), emit=False)
+            self._n_prefix = self.steps
         self._clean = True
 
     def _step(self, block: np.ndarray, emit: bool = True) -> list[dict]:
@@ -291,7 +295,16 @@ class KyutaiEngine:
                 # finished (pr high) must not re-arm it.
                 if speaking:
                     self._eou_armed = True
-                out.append({"ev": "text", "s": piece})
+                # This step consumed frame k; its text belongs delay_s earlier.
+                t0 = (self.steps - 1 - self._n_prefix) * FRAME / SR - self.delay_s
+                out.append(
+                    {
+                        "ev": "text",
+                        "s": piece,
+                        "t0": round(t0, 4),
+                        "t1": round(t0 + FRAME / SR, 4),
+                    }
+                )
         if ended and self._eou_armed:
             self._eou_armed = False
             out.append({"ev": "eou", "p": round(pr, 4)})
