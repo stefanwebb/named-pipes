@@ -1,0 +1,207 @@
+---
+title: "Text-to-speech server"
+description: "Real-time, token-streamed speech with pluggable models, barge-in, voice cloning and PCM output."
+icon: "volume-high"
+---
+
+`TTSServer` speaks text as it arrives. Feed it LLM tokens one at a time and it starts talking at the first clause. Synthesis runs on one dedicated thread behind a pluggable model backend.
+
+<CodeGroup>
+```bash cpipe
+pip install "named-pipes[tts]"
+cpipe --serve tts                                   # Kokoro (default)
+cpipe --serve tts --tts-model phonon                # another model
+cpipe --serve tts --tts-model pocket --no-speakers  # CPU model, PCM to clients only
+```
+
+```python Python
+from named_pipes.tts import TTSConfig, TTSServer
+
+with TTSServer(TTSConfig(model="qwen3-tts", voice="Ryan", lang="en")) as server:
+    server.listen().wait()
+```
+</CodeGroup>
+
+## Pipeline
+
+```mermaid
+flowchart LR
+    T["text / speak"] --> N[Normaliser] --> C[Chunker] --> W["SynthesisWorker<br/>(one owner thread)"]
+    W -- "backend.synthesize()" --> P[SpeakerPlayer] --> S((Speakers))
+    W -- "audio events" --> CL[Subscribed clients]
+```
+
+<AccordionGroup>
+  <Accordion title="Normaliser" icon="spell-check">
+    Strips Markdown, code fences, links and emoji, and turns bare URLs into their domain. For English it spells out numbers, years, ordinals, percentages and currency. It's skipped for models that normalise text themselves, such as Phonon.
+  </Accordion>
+  <Accordion title="Chunker" icon="scissors">
+    Releases the first clause early, at `, ; : —` once it has `first_chunk_min_words` words, and then whole sentences. Abbreviations and decimals don't trigger a split.
+  </Accordion>
+  <Accordion title="SynthesisWorker" icon="microchip">
+    Owns the backend. Loading, warm-up and synthesis all happen on one thread, because MLX keeps its GPU stream per thread. `cancel` bumps a generation counter: queued work is dropped and the running chunk stops.
+  </Accordion>
+  <Accordion title="Players" icon="speaker">
+    `SpeakerPlayer` plays at exactly real time, pads underruns with silence, resamples if the device rate differs, and can be cleared mid-sentence. `NullPlayer` is used when speakers are off or no device exists.
+  </Accordion>
+</AccordionGroup>
+
+## Models
+
+`TTSConfig.model` takes a catalogue alias or any Hugging Face id; unknown ids go through mlx-audio's generic loader. `cpipe --tts-models` prints the live catalogue.
+
+| Alias | Backend | Licence | Notes |
+|---|---|---|---|
+| `kokoro` *(default)* | `mlx_audio` | Apache-2.0 | 82M, fast multilingual preset voices |
+| `phonon` | `mlx_audio` | Apache-2.0 | Gradium Phonon 31M, very low-latency English |
+| `phonon-40m-multilingual` | `mlx_audio` | CC-BY-NC-4.0 | EN, FR, DE, ES, PT |
+| `pocket` | `pocket_tts` | CC-BY-4.0 | Kyutai Pocket TTS 100M on **CPU**, streaming and cloning. Keeps the GPU free |
+| `pocket-mlx` | `mlx_audio` | CC-BY-4.0 | The same model on MLX |
+| `moss-nano` | `mlx_audio` | Apache-2.0 | 100M multilingual cloning (needs a reference) |
+| `qwen3-tts` | `mlx_audio` | Apache-2.0 | Qwen3-TTS 0.6B CustomVoice, 10 languages |
+| `qwen3-tts-clone` | `mlx_audio` | Apache-2.0 | 3-second voice cloning |
+| `vibevoice-rt` | `mlx_audio` | MIT (research use) | Microsoft VibeVoice-Realtime 0.5B |
+| `ming-0.5b` | `mlx_audio` | MIT | Ant Ming-3.0 0.5B, 7 languages, cloning |
+| `ming-tiny` | `mlx_audio` | MIT | Ming-3.0 tiny (7.9B MoE, 4-bit) |
+| `chatterbox` | `mlx_audio` | MIT (output watermarked) | Resemble Chatterbox multilingual, cloning |
+| `voxtral` | `mlx_audio` | CC-BY-NC-4.0 | Mistral Voxtral TTS 4B, 9 languages, 20 voices |
+| `breeze` | `mlx_audio` | Non-commercial | Breeze TTS 2, voice design and cloning |
+| `drama3` | `mlx_audio` | Free under US$500k revenue | Fish Audio Drama 3 (35B MoE, ~22 GB) |
+| `vllm-omni` | `vllm_omni` | Depends on model | Linux: any vLLM-Omni model via `/v1/audio/speech` |
+| `sine` | `sine` | — | Test tones, one per word. No model or dependencies |
+
+<Warning>
+Several strong models have **restrictive licences** (`voxtral`, `breeze`, `phonon-40m-multilingual`, `drama3`, `vibevoice-rt`). The server prints the licence when one of these loads and reports it in `get_config`.
+</Warning>
+
+<Tip>
+`TTSConfig(isolate=True)`, or `--isolate`, runs any backend in a spawned child process that streams PCM back. Use it to keep a second Metal model out of a process that already has one.
+</Tip>
+
+## Commands
+
+| Command | Arguments | Response |
+|---|---|---|
+| `text` | `data`: token string | *(none)*. Speech starts once a chunk is ready |
+| `flush` | — | *(none)*. Speaks the rest and closes the utterance |
+| `speak` | `data`, optional `id`, `voice`, `lang`, `speed` | `speaking` with `utterance_id` |
+| `cancel` | — | `cancelled`, plus a `speech_end` broadcast with `interrupted: true` if audio was playing |
+| `set_voice` | any of `voice`, `lang`, `speed` | `voice` |
+| `list_voices` | — | `voices`: `[{id, lang, cloned}]` and `current` |
+| `clone_voice` | `name`, `wav` (path), `text` (transcript) | `voice_cloned` or `error` |
+| `set_output` | `pcm`: bool | `output` with `pcm` and `speakers` |
+| `is_speaking` | — | `is_speaking` with `speaking` |
+| `get_metrics` | — | `metrics` for the last utterance |
+| `list_models` | — | `models` and `current` |
+
+```json Examples
+{"pid": 1234, "cmd": "text", "data": "Hello there, "}
+{"pid": 1234, "cmd": "flush"}
+{"pid": 1234, "cmd": "speak", "data": "Build finished.", "id": "u7", "voice": "af_bella"}
+{"pid": 1234, "cmd": "cancel"}
+{"pid": 1234, "cmd": "clone_voice", "name": "me", "wav": "/path/ref.wav", "text": "Transcript of ref.wav"}
+```
+
+`clone_voice` only works with models that support cloning. Some need the reference transcript; Phonon takes a `.safetensors` voice file instead of a recording. Cloned voices are saved under `~/.cache/named-pipes/voices/` and can be selected with `set_voice`.
+
+## Broadcast events
+
+<ResponseField name="speech_start" type="event">
+  Audio started playing. Fields: `utterance_id`.
+</ResponseField>
+<ResponseField name="speech_end" type="event">
+  Audio stopped. Fields: `utterance_id`, `interrupted`. This also fires on a brief underrun between chunks.
+</ResponseField>
+<ResponseField name="tts_metrics" type="event">
+  An utterance finished synthesising.
+  <Expandable title="fields">
+    <ResponseField name="utterance_id" type="string" />
+    <ResponseField name="ttfa_ms" type="number">Time to first audio.</ResponseField>
+    <ResponseField name="rtfx" type="number">Real-time factor (audio seconds per synthesis second).</ResponseField>
+    <ResponseField name="audio_s" type="number" />
+    <ResponseField name="synth_s" type="number" />
+    <ResponseField name="segments" type="int" />
+    <ResponseField name="chunks" type="int" />
+  </Expandable>
+</ResponseField>
+<ResponseField name="audio" type="event">
+  One PCM chunk, sent only to clients that sent `set_output` with `pcm: true`.
+  <Expandable title="fields">
+    <ResponseField name="utterance_id" type="string" />
+    <ResponseField name="sample_rate" type="int" />
+    <ResponseField name="format" type="string">`s16le`</ResponseField>
+    <ResponseField name="data" type="string">Base64-encoded PCM.</ResponseField>
+  </Expandable>
+</ResponseField>
+<ResponseField name="error" type="event">
+  A load or synthesis failure. Fields: `message`.
+</ResponseField>
+
+## Config — `TTSConfig`
+
+<ParamField body="model" type="str" default="kokoro">
+  Catalogue alias or Hugging Face id. The deprecated `model_id` is still accepted.
+</ParamField>
+<ParamField body="voice" type="str | None">
+  Initial voice. `None` uses the model's default.
+</ParamField>
+<ParamField body="lang" type="str | None">
+  For example `en`, `en-gb` or `fr`. `None` uses the model's default.
+</ParamField>
+<ParamField body="speed" type="float" default="1.0" />
+<ParamField body="play_audio" type="bool" default="true">
+  Play through the speakers. Set `False` for headless or PCM-only use (`--no-speakers`).
+</ParamField>
+<ParamField body="output_device" type="int | str | None">
+  Output device index or name.
+</ParamField>
+<ParamField body="sample_rate" type="int | None">
+  Output device rate. `None` uses the model's native rate.
+</ParamField>
+<ParamField body="blocksize" type="int" default="1024">
+  `sounddevice` block size.
+</ParamField>
+<ParamField body="isolate" type="bool" default="false">
+  Run the backend in a child process.
+</ParamField>
+<ParamField body="warmup" type="bool" default="true">
+  Synthesise a short phrase after loading.
+</ParamField>
+<ParamField body="normalize" type="bool" default="true">
+  Normalise text for speech.
+</ParamField>
+<ParamField body="first_chunk_min_words" type="int" default="6">
+  Words needed before the first clause is released. `0` turns early release off.
+</ParamField>
+<ParamField body="max_chunk_chars" type="int" default="250">
+  Split very long runs.
+</ParamField>
+<ParamField body="idle_flush_ms" type="int" default="0">
+  Speak a pending first chunk after this long without new tokens. `0` turns it off.
+</ParamField>
+<ParamField body="streaming_interval" type="float | None">
+  Seconds of audio per streamed chunk, for streaming-capable models.
+</ParamField>
+<ParamField body="generate_kwargs" type="dict" default="{}">
+  Extra keywords for the model's `generate()`, for example `{"instruct": "..."}`.
+</ParamField>
+<ParamField body="backend_options" type="dict" default="{}">
+  Backend-specific options, for example `{"base_url": "http://host:8000"}` for `vllm-omni`.
+</ParamField>
+
+## Typical usage
+
+<Steps>
+  <Step title="Subscribe">Use `ToolClient("tts")` as a context manager.</Step>
+  <Step title="Feed text">Send `text` as LLM tokens arrive, then `flush`. Or send one `speak`.</Step>
+  <Step title="Barge in">Send `cancel` when the user starts talking.</Step>
+  <Step title="Leave">Exit the context manager to unsubscribe.</Step>
+</Steps>
+
+```bash
+cpipe tts speak -d "Hello there."
+cpipe tts cancel --no-wait
+cpipe tts set_voice -j '{"voice": "af_bella"}'
+```
+
+See [Build a voice agent](/guides/voice-agent) for the full LLM → TTS pipeline with barge-in.

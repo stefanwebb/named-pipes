@@ -1,0 +1,129 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "named-pipes",
+  "description": "Low-latency IPC for persistent AI tool servers — LLM inference, TTS, STT and more — over named pipes on one machine.",
+  "colors": {
+    "primary": "#0D9488",
+    "light": "#2DD4BF",
+    "dark": "#0F766E"
+  },
+  "favicon": "/favicon.svg",
+  "logo": {
+    "light": "/logo/light.svg",
+    "dark": "/logo/dark.svg"
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "PyPI",
+        "href": "https://pypi.org/project/named-pipes/"
+      }
+    ],
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/stefanwebb/named-pipes"
+    }
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get started",
+            "pages": ["index", "quickstart", "installation"]
+          },
+          {
+            "group": "Core concepts",
+            "pages": [
+              "concepts/why-named-pipes",
+              "concepts/architecture",
+              "concepts/protocol",
+              "concepts/state"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/build-a-tool-server",
+              "guides/python-client",
+              "guides/csharp-client",
+              "guides/voice-agent",
+              "guides/claude-code"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Servers",
+        "groups": [
+          {
+            "group": "Ready-made servers",
+            "pages": ["servers/overview", "servers/chat", "servers/tts"]
+          },
+          {
+            "group": "Speech-to-text",
+            "pages": [
+              "servers/stt",
+              "servers/stt-components",
+              "servers/stt-word-timings"
+            ]
+          },
+          {
+            "group": "Motion",
+            "pages": ["servers/ardy"]
+          }
+        ]
+      },
+      {
+        "tab": "CLI",
+        "groups": [
+          {
+            "group": "cpipe",
+            "pages": ["cli/cpipe", "cli/serve", "cli/discovery", "cli/tui"]
+          }
+        ]
+      },
+      {
+        "tab": "API reference",
+        "groups": [
+          {
+            "group": "Protocol",
+            "pages": ["reference/builtin-commands", "reference/interfaces"]
+          },
+          {
+            "group": "Python",
+            "pages": [
+              "reference/tool-server",
+              "reference/tool-client",
+              "reference/transport",
+              "reference/utilities"
+            ]
+          },
+          {
+            "group": "C#",
+            "pages": ["reference/csharp-tool-client"]
+          }
+        ]
+      },
+      {
+        "tab": "Changelog",
+        "groups": [
+          {
+            "group": "Releases",
+            "pages": ["changelog"]
+          }
+        ]
+      }
+    ]
+  },
+  "contextual": {
+    "options": ["copy", "view", "chatgpt", "claude"]
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/stefanwebb/named-pipes"
+    }
+  }
+}

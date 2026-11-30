@@ -1,0 +1,136 @@
+---
+title: "Build a voice agent"
+description: "Wire the STT, chat and TTS servers into a real-time spoken loop, with barge-in."
+icon: "headset"
+---
+
+The three bundled servers are designed to compose. Each runs in its own process with its model resident, and your orchestrator is a few dozen lines of `ToolClient` code.
+
+```mermaid
+flowchart LR
+    MIC((Mic)) --> STT[STT server<br/>/tmp/tool-stt]
+    STT -- "speech_end (final text)" --> O{{Your orchestrator}}
+    STT -- "speech_start" --> O
+    O -- "chat" --> CHAT[Chat server<br/>/tmp/tool-chat]
+    CHAT -- "token stream" --> O
+    O -- "text + flush" --> TTS[TTS server<br/>/tmp/tool-tts]
+    O -- "cancel (barge-in)" --> TTS
+    TTS --> SPK((Speakers))
+```
+
+## 1. Start the servers
+
+```bash
+cpipe --serve stt     # Terminal 1 — microphone → transcripts
+cpipe --serve chat    # Terminal 2 — LLM
+cpipe --serve tts     # Terminal 3 — speech
+```
+
+<Tip>
+Memory matters on a 16 GB Mac. Large MLX models each claim GPU memory, so pick a small recognizer and TTS model, for example `cpipe --serve stt --asr nemotron-3.5` and `cpipe --serve tts --tts-model phonon`. You can also run TTS on the CPU with `--tts-model pocket`.
+</Tip>
+
+## 2. Stream LLM tokens straight into TTS
+
+The TTS server accepts tokens as they arrive. It releases the first clause early and then whole sentences, so speech starts before the LLM has finished. This is `src/examples/tts_client.py` in essence:
+
+```python
+import threading
+from named_pipes import ToolClient
+
+chat, tts = ToolClient("chat"), ToolClient("tts")
+answered = threading.Event()
+
+@chat.on("token")
+def _(msg):
+    if msg.get("done"):
+        tts.send_command("flush")          # speak whatever is left
+        answered.set()
+    else:
+        tts.send_command("text", data=msg["text"])
+
+with chat, tts:
+    chat.send_command("chat", messages=[{"role": "user", "content": "Tell me about octopuses."}])
+    answered.wait()
+```
+
+## 3. Close the loop with STT
+
+Use `speech_end` as the trigger: it fires once the end-of-turn detector decides the user has finished, and carries the final `text`.
+
+```python
+import threading
+from named_pipes import ToolClient
+
+stt, chat, tts = ToolClient("stt"), ToolClient("chat"), ToolClient("tts")
+history = []
+speaking = threading.Event()
+reply = []
+
+@tts.on("speech_start")
+def _(_):
+    speaking.set()
+
+@tts.on("speech_end")
+def _(msg):
+    if not msg.get("interrupted"):
+        speaking.clear()
+
+@stt.on("speech_start")
+def _(_):
+    if speaking.is_set():                  # barge-in: user talks over the agent
+        tts.send_command("cancel")
+        speaking.clear()
+
+@stt.on("speech_end")
+def _(msg):
+    text = msg.get("text", "").strip()
+    if not text:
+        return
+    history.append({"role": "user", "content": text})
+    reply.clear()
+    chat.send_command("chat", messages=history)
+
+@chat.on("token")
+def _(msg):
+    if msg.get("done"):
+        tts.send_command("flush")
+        history.append({"role": "assistant", "content": "".join(reply)})
+    else:
+        reply.append(msg["text"])
+        tts.send_command("text", data=msg["text"])
+
+with stt, chat, tts:
+    stt.send_command("start")
+    threading.Event().wait()
+```
+
+<Warning>
+Without echo cancellation the microphone hears the speakers. `src/examples/tts_barge_in.py` uses a half-duplex workaround: it ignores STT output while TTS is speaking, and uses `speech_start` only to cancel. Headphones avoid the problem entirely.
+</Warning>
+
+## 4. Tune for latency
+
+| Knob | Where | Effect |
+|---|---|---|
+| `turn="smart-turn-mlx"` | STT | A model decides end of turn at each pause (~5 ms) instead of waiting out a fixed silence |
+| `pause_ms` / `max_silence_ms` | STT | How quickly a pause is judged, and the hard cap on silence |
+| `asr="nemotron-3.5"` | STT | Lower first-token latency than the default Voxtral |
+| `first_chunk_min_words` | TTS | Words needed before the first clause is released (default 6) |
+| `idle_flush_ms` | TTS | Speak a pending first chunk if tokens stall |
+| `tts_model="phonon"` | TTS | Very low-latency English model |
+
+Every `speech_end` reports `endpoint_ms`, `first_token_ms` and `flush_ms`. Every utterance's `tts_metrics` event reports `ttfa_ms`, the time to first audio. Log both to see where your latency goes.
+
+## 5. Get the audio yourself
+
+To play audio somewhere other than local speakers — a browser, a phone call, a game engine — start TTS with `--no-speakers` and request PCM:
+
+```python
+@tts.on("audio")
+def _(msg):
+    pcm = base64.b64decode(msg["data"])    # s16le at msg["sample_rate"]
+    sink.write(pcm)
+
+tts.send_command("set_output", pcm=True)
+```

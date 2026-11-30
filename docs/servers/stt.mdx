@@ -1,0 +1,208 @@
+---
+title: "Speech-to-text server"
+description: "Real-time transcription with a composable voice pipeline, broadcast to every subscriber."
+icon: "microphone"
+---
+
+`STTServer` captures the microphone, runs it through a configurable **voice pipeline**, and broadcasts transcripts and turn events to every subscriber. Any number of clients can listen to one microphone.
+
+<CodeGroup>
+```bash cpipe
+pip install "named-pipes[stt]"
+cpipe --serve stt                                            # defaults
+cpipe --serve stt --asr nemotron-3.5 --turn smart-turn-mlx   # lower-latency English
+cpipe --serve stt --asr parakeet-eou --turn asr-eou --denoiser dpdfnet
+```
+
+```python Python
+from named_pipes.stt import STTConfig, STTServer
+
+config = STTConfig(asr="nemotron-3.5", turn="smart-turn-mlx", isolator="voxlock")
+with STTServer(config) as server:
+    server.listen().wait()
+```
+</CodeGroup>
+
+## The voice pipeline
+
+```mermaid
+flowchart LR
+    MIC((Mic)) --> ISO[Isolator<br/><i>optional</i>]
+    ISO --> ASR[Recognizer<br/>ASR]
+    ISO --> DN[Denoiser<br/><i>optional</i>]
+    DN --> VAD[VAD]
+    VAD --> EOT[End-of-turn]
+    ASR -- "token / speech" --> OUT[[Subscribers]]
+    VAD -- "speech_start" --> OUT
+    EOT -- "speech_pause / speech_end" --> OUT
+```
+
+- The **isolator** (target-speaker extraction) feeds both paths.
+- The **denoiser** feeds only the VAD and end-of-turn path by default, because denoising usually hurts modern recognizers. Set `denoise_asr=True` to feed the recognizer too.
+- At a mid-turn pause the **end-of-turn** model decides whether the speaker has finished. If not, the server sends `speech_pause` and the transcript keeps growing in the same turn.
+- Every turn reports endpointing and latency figures on `speech_end`.
+
+**Defaults:** `asr="voxtral"` (vendored Voxtral Mini 4B Realtime, 6-bit MLX), `vad="silero"`, `turn="silence"`, no denoiser and no isolator.
+
+<Card title="Browse every component" icon="puzzle-piece" href="/servers/stt-components" horizontal>
+  14 recognizers, 8 VADs, 7 end-of-turn detectors, 7 denoisers and an isolator, with measured latencies.
+</Card>
+
+## A turn on the wire
+
+```text
+→ {"pid": 123, "cmd": "start"}
+← {"event": "state_changed", "state": "listening"}
+← {"event": "speech_start"}
+← {"event": "token", "text": "I'd like to book"}
+← {"event": "speech", "text": "I'd like to book"}
+← {"event": "speech_pause", "turn_prob": 0.12, "silence_ms": 200}
+← {"event": "speech_resume"}
+← {"event": "token", "text": " a table for two."}
+← {"event": "speech", "text": "I'd like to book a table for two."}
+← {"event": "speech_end", "reason": "turn_model", "turn_prob": 0.97, "endpoint_ms": 220, ...}
+→ {"pid": 123, "cmd": "pause"}
+```
+
+## Commands
+
+| Command | Arguments | Response | Description |
+|---|---|---|---|
+| `start` | — | `state_changed` | Start or resume listening |
+| `pause` | — | `state_changed` | Stop listening; finish transcribing audio already received |
+| `list_devices` | — | `devices` | Input devices: `[{index, name, channels}]` |
+| `get_device` | — | `device` | Device used by the current stream |
+| `set_device` | `device`: index or name substring | `device` | Change the input device |
+| `get_pipeline` | — | `pipeline` | Current components and parameters |
+| `set_pipeline` | any `PipelineConfig` field | `pipeline` | Swap components on a live server. It pauses, reloads and resumes; fields you omit are kept |
+| `list_components` | `kind` (optional) | `components` | Registry catalogue |
+| `reset_speaker` | — | `speaker_reset` | Make the isolator forget the enrolled speaker |
+| `get_stats` | — | `stats` | Cumulative compute time and RTF per stage |
+
+```bash
+cpipe stt set_pipeline -j '{"vad": "ten", "turn": "smart-turn-mlx"}'
+cpipe stt list_components -j '{"kind": "asr"}'
+```
+
+## Broadcast events
+
+<ResponseField name="speech_start" type="event">
+  The VAD opened a turn.
+</ResponseField>
+
+<ResponseField name="token" type="event">
+  One transcribed fragment. Fields: `text`.
+</ResponseField>
+
+<ResponseField name="speech" type="event">
+  The running transcript for the turn.
+  <Expandable title="fields">
+    <ResponseField name="text" type="string">Full transcript so far.</ResponseField>
+    <ResponseField name="revised" type="boolean">`true` when the recognizer rewrote earlier text.</ResponseField>
+    <ResponseField name="words" type="list">Per-word `{word, start, end}` in absolute epoch seconds, when available. See [Word timings](/servers/stt-word-timings).</ResponseField>
+    <ResponseField name="words_source" type="string">`asr` (live, from the recognizer) or `aligner` (refined by forced alignment).</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="speech_pause" type="event">
+  A pause happened, but the end-of-turn model judged the turn incomplete. Fields: `turn_prob`, `silence_ms`.
+</ResponseField>
+
+<ResponseField name="speech_resume" type="event">
+  Speech continued after a `speech_pause`.
+</ResponseField>
+
+<ResponseField name="speech_end" type="event">
+  The turn is complete and its final text has been sent.
+  <Expandable title="fields">
+    <ResponseField name="reason" type="string">`silence`, `turn_model`, `asr_eou`, `max_length` or `stream_end`.</ResponseField>
+    <ResponseField name="text" type="string">Final transcript of the turn.</ResponseField>
+    <ResponseField name="turn_prob" type="number">Turn-complete probability, when a turn model ran.</ResponseField>
+    <ResponseField name="endpoint_ms" type="number">Silence between the last voiced frame and the decision.</ResponseField>
+    <ResponseField name="first_token_ms" type="number">Time from speech onset to the first token.</ResponseField>
+    <ResponseField name="flush_ms" type="number">Time to drain the recognizer at end of turn.</ResponseField>
+    <ResponseField name="speech_ms" type="number" />
+    <ResponseField name="abs_start" type="number">Turn start, epoch seconds.</ResponseField>
+    <ResponseField name="abs_end" type="number">Turn end, epoch seconds.</ResponseField>
+    <ResponseField name="asr_compute_ms" type="number" />
+    <ResponseField name="turn_compute_ms" type="number" />
+    <ResponseField name="pauses" type="int">Number of `speech_pause` events in the turn.</ResponseField>
+    <ResponseField name="asr_words" type="list">The recognizer's final word timings, when it emits them.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+## Config — `STTConfig`
+
+`STTConfig` extends `PipelineConfig` with server settings.
+
+<ParamField body="asr" type="str" default="voxtral">Streaming recognizer.</ParamField>
+<ParamField body="vad" type="str" default="silero">Voice activity detector.</ParamField>
+<ParamField body="turn" type="str" default="silence">End-of-turn detector.</ParamField>
+<ParamField body="denoiser" type="str | None">Optional denoiser.</ParamField>
+<ParamField body="isolator" type="str | None">Optional target-speaker isolator (`voxlock`).</ParamField>
+<ParamField body="KIND_model / KIND_options" type="str | None / dict">
+  Override a component's default model, or pass extra constructor kwargs. For example `asr_model`, `asr_options` and `turn_options`.
+</ParamField>
+<ParamField body="denoise_asr" type="bool" default="false">Also feed denoised audio to the recognizer.</ParamField>
+<ParamField body="vad_threshold" type="float" default="0.5">Speech probability threshold.</ParamField>
+<ParamField body="vad_onset_ms" type="int" default="64">Continuous speech needed to open a turn.</ParamField>
+<ParamField body="pause_ms" type="int" default="200">Silence after which the end-of-turn model is consulted.</ParamField>
+<ParamField body="max_silence_ms" type="int | None">
+  Silence that always closes the turn. `None` means 1000 ms for `turn="silence"`, otherwise 2500 ms.
+</ParamField>
+<ParamField body="turn_threshold" type="float" default="0.5">Turn-complete probability needed to close the turn at a pause.</ParamField>
+<ParamField body="pre_roll_ms" type="int" default="320">Audio kept from before the onset.</ParamField>
+<ParamField body="max_turn_s" type="float" default="120.0">Safety cap on one turn's length.</ParamField>
+<ParamField body="device" type="int | str | None">Initial input device. `None` is the host default.</ParamField>
+<ParamField body="align" type="bool" default="false">Attach forced-alignment word timestamps to `speech` events.</ParamField>
+<ParamField body="aligner" type="str" default="qwen3">`qwen3`, `qwen3-8bit`, `ctc-en` or `mms`.</ParamField>
+<ParamField body="preload" type="bool" default="true">Load the pipeline in a background thread at construction. Device commands work during loading.</ParamField>
+<ParamField body="verbose" type="bool" default="true">Print loading, status and per-turn latency.</ParamField>
+
+<Accordion title="Legacy config keys">
+  Still accepted:
+
+  - `model_path` maps to `asr_model`
+  - `temperature` goes into `asr_options`
+  - `vad_onset` and `vad_offset`, counted in 32 ms frames, map to `vad_onset_ms` and `max_silence_ms`
+  - `align_model` maps to `aligner_model`; `align_language` goes into `aligner_options["language"]`
+</Accordion>
+
+## States
+
+`loading` → `ready` → `listening` ⇄ `transcribing`, plus `paused` and `error`. See [Server state](/concepts/state).
+
+## Offline: run the pipeline over a file
+
+`VoicePipeline` runs the same pipeline without a server, which is useful for tests and comparisons:
+
+```python
+from named_pipes.stt.pipeline import PipelineConfig, VoicePipeline
+
+pipe = VoicePipeline(PipelineConfig(asr="moonshine-v2", vad="silero", turn="smart-turn"))
+result = pipe.run_file("clip.wav", trailing_silence_ms=1500)
+```
+
+## Benchmark pipelines
+
+```bash
+python -m named_pipes.stt.bench clip.wav --ref "expected words" \
+    --asr voxtral,nemotron-3.5 --vad silero,ten --turn silence,smart-turn
+python -m named_pipes.stt.bench data/*.wav --noise cafe.wav --snr 5 \
+    --denoiser none,dpdfnet --json results.json
+```
+
+The bench reports WER, RTF and per-turn latency for every combination, loading one combination at a time.
+
+<Warning>
+**Memory:** run one large MLX recognizer per process. Voxtral peaks at about 8 GB including Metal buffers (3.5 GB RSS), and `nemotron-en` uses about 2.5 GB.
+</Warning>
+
+## Example client
+
+`src/examples/stt_client.py` lists devices, lets you choose one, starts transcription, and redraws the transcript in place. If the microphone is already open, it attaches to the running session instead.
+
+```bash
+cpipe --serve stt                      # Terminal 1
+python src/examples/stt_client.py      # Terminal 2
+```

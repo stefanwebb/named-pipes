@@ -1,0 +1,96 @@
+---
+title: "Named Pipes as Agentic Tools"
+sidebarTitle: "Introduction"
+description: "Low-latency IPC for persistent AI tool servers — LLM inference, text-to-speech, speech-to-text and more — all on one machine, no network stack required."
+icon: "house"
+---
+
+<Frame>
+  <img src="/images/mascot.gif" alt="The named-pipes mascot" />
+</Frame>
+
+**named-pipes** turns slow, stateful capabilities — an LLM, a speech recognizer, a voice synthesizer, a motion model — into **persistent tool servers** that any process on the same machine can talk to through a pair of FIFOs. Model weights stay loaded between calls, messages travel through kernel memory instead of a TCP stack, and the wire format is one JSON object per line.
+
+```bash
+pip install named-pipes
+cpipe --serve chat                       # load an LLM once, keep it resident
+cpipe chat chat -j '{"messages":[{"role":"user","content":"Hello!"}]}'
+```
+
+## Why you might want this
+
+<CardGroup cols={2}>
+  <Card title="Persistent servers" icon="server">
+    Weights, indexes and browser sessions load once and stay in memory. No per-request startup cost.
+  </Card>
+  <Card title="Kernel-speed IPC" icon="bolt">
+    Named pipes move bytes through kernel memory. Lower latency than local HTTP, far simpler than shared memory.
+  </Card>
+  <Card title="Multi-client fan-out" icon="share-nodes">
+    One server, many clients. Each client gets its own downstream pipe; replies are routed by PID.
+  </Card>
+  <Card title="Decorator API" icon="at">
+    Add a command with one `@server.handler("greet")` line. Handle events with `@client.on("greeting")`.
+  </Card>
+  <Card title="cpipe: curl for pipes" icon="terminal">
+    Discover, inspect and drive any running server from the shell — or from a TUI dashboard.
+  </Card>
+  <Card title="Ready-made voice stack" icon="waveform-lines">
+    Drop-in servers for LLM chat, streaming TTS with barge-in, and a composable real-time STT pipeline.
+  </Card>
+</CardGroup>
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    subgraph Clients
+        A[Python agent<br/>ToolClient]
+        B[C# app<br/>ToolClient]
+        C[cpipe / TUI]
+        D[Claude Code<br/>cpipe skill]
+    end
+    U[["/tmp/tool-chat<br/>(upstream, shared)"]]
+    S[(ChatServer<br/>model in memory)]
+    A -- "{pid, cmd, ...}" --> U
+    B --> U
+    C --> U
+    D --> U
+    U --> S
+    S -- "/tmp/tool-chat-&lt;pid&gt;" --> A
+    S --> B
+    S --> C
+    S --> D
+```
+
+Every client writes commands to one shared **upstream** pipe. The server answers on a **per-client downstream** pipe named after the client's PID. That's the whole transport — see [Architecture](/concepts/architecture) for the details.
+
+## Start here
+
+<CardGroup cols={3}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Run a server and talk to it in under five minutes.
+  </Card>
+  <Card title="Build a tool server" icon="hammer" href="/guides/build-a-tool-server">
+    Wrap your own capability in a `ToolServer`.
+  </Card>
+  <Card title="Protocol" icon="diagram-project" href="/concepts/protocol">
+    The full wire format, for writing clients in any language.
+  </Card>
+</CardGroup>
+
+<CardGroup cols={3}>
+  <Card title="Chat server" icon="robot" href="/servers/chat">
+    Streaming LLM inference on MLX, Transformers or vLLM.
+  </Card>
+  <Card title="Text-to-speech" icon="volume-high" href="/servers/tts">
+    16 swappable models, streaming, barge-in and voice cloning.
+  </Card>
+  <Card title="Speech-to-text" icon="microphone" href="/servers/stt">
+    Isolator → denoiser → VAD → recognizer → end-of-turn.
+  </Card>
+</CardGroup>
+
+<Note>
+named-pipes targets **macOS and Linux** (POSIX FIFOs) and requires **Python 3.11+**. The bundled speech servers are tuned for Apple Silicon; the chat and TTS servers also have Linux backends.
+</Note>

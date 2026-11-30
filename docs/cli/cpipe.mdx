@@ -1,0 +1,90 @@
+---
+title: "cpipe"
+description: "curl for pipes — send a command to any tool server from the terminal."
+icon: "terminal"
+---
+
+`cpipe` is installed with the package. It subscribes, sends one command, prints the response and unsubscribes.
+
+```bash
+cpipe PIPE CMD [DATA] [options]
+```
+
+## Addressing a server
+
+| You type | Resolves to | Protocol |
+|---|---|---|
+| `chat` | `/tmp/tool-chat` | Tool protocol |
+| `/tmp/tool-chat` | `/tmp/tool-chat` | Tool protocol (name starts with `tool-`) |
+| `/tmp/my-pipe` | `/tmp/my-pipe` | Basic protocol (`SUBSCRIBE` / `SUBSCRIBED` handshake) |
+
+Force one or the other with `--tool` or `--basic`.
+
+## Sending data
+
+<CodeGroup>
+```bash Positional data
+cpipe chat greet Alice
+```
+
+```bash -d / --data
+cpipe tts text -d "Hello, world."
+```
+
+```bash -j / --json (merge fields)
+cpipe chat chat -j '{"messages":[{"role":"user","content":"Hello"}]}'
+```
+</CodeGroup>
+
+- `DATA`, positional or `-d`, becomes the `data` field. It's parsed as JSON if possible, otherwise sent as a string. Positional wins if you give both.
+- `-j` must be a JSON object; its keys are merged into the command at the top level.
+
+```bash
+cpipe kv set -v -j '{"key": "a", "value": "1"}'
+# [cpipe] -> {"pid": 51234, "cmd": "set", "key": "a", "value": "1"}
+```
+
+## Output
+
+| Response | Printed as |
+|---|---|
+| Event with no fields, e.g. `{"event": "pong"}` | `pong` |
+| Event with one field, e.g. `{"event": "description", "description": "..."}` | The value |
+| Event with several fields | The fields as JSON (without `event`) |
+| Streaming (`done: false` … `done: true`) | Chunks printed incrementally; exits after `done: true` |
+
+If a stream has started, `cpipe` waits past the timeout until it finishes.
+
+## Options
+
+<ParamField query="-d, --data" type="DATA">Data payload. Alternative to positional `DATA`.</ParamField>
+<ParamField query="-j, --json" type="JSON">Extra JSON object fields to merge into the request.</ParamField>
+<ParamField query="-t, --timeout" type="SECS" default="5.0">Seconds to wait for a response.</ParamField>
+<ParamField query="-n, --no-wait" type="flag">Fire-and-forget: send without waiting.</ParamField>
+<ParamField query="--no-subscribe" type="flag">Skip the subscribe/unsubscribe handshake.</ParamField>
+<ParamField query="--tool" type="flag">Force the tool protocol.</ParamField>
+<ParamField query="--basic" type="flag">Force the basic protocol.</ParamField>
+<ParamField query="-v, --verbose" type="flag">Print sent messages and status to stderr.</ParamField>
+<ParamField query="--version" type="flag">Print the installed version and exit.</ParamField>
+
+## Cookbook
+
+```bash
+cpipe chat ping                                   # health check
+cpipe chat get_description                        # what is this tool for?
+cpipe chat get_help                               # full help text
+cpipe chat get_state                              # e.g. idle
+cpipe chat get_config                             # current config as JSON
+cpipe chat list_interfaces                        # ["base", "chat"]
+cpipe chat get_interface -j '{"name": "chat"}'    # machine-readable schema
+cpipe tts speak -d "Build finished." -n           # speak, don't wait
+cpipe tts cancel -n                               # barge-in
+cpipe stt set_pipeline -j '{"vad": "ten"}'        # swap a component live
+cpipe chat stop                                   # shut a server down
+```
+
+<Tip>
+`cpipe` is built for one-shot commands. For continuous streams such as STT transcripts, write a small [`ToolClient`](/guides/python-client) that stays subscribed.
+</Tip>
+
+Running `cpipe` with no `PIPE` and `CMD` opens the [TUI dashboard](/cli/tui).

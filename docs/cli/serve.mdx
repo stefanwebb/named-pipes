@@ -1,0 +1,59 @@
+---
+title: "cpipe --serve"
+description: "Launch the bundled chat, TTS and STT servers from the command line."
+icon: "play"
+---
+
+```bash
+cpipe --serve {chat,tts,stt} [options]
+```
+
+Starts a server with its default config and blocks until it's stopped (Ctrl+C or `cpipe NAME stop`).
+
+<Tabs>
+  <Tab title="chat">
+    ```bash
+    cpipe --serve chat
+    ```
+    Uses the default `ChatConfig`: MLX-LM on macOS, vLLM on Linux. For other models or backends, launch from [Python](/servers/chat) or the [TUI](/cli/tui).
+  </Tab>
+  <Tab title="tts">
+    ```bash
+    cpipe --serve tts
+    cpipe --serve tts --tts-model phonon
+    cpipe --serve tts --tts-model qwen3-tts --tts-voice Ryan
+    cpipe --serve tts --tts-model pocket --no-speakers
+    cpipe --tts-models          # list the catalogue with licences
+    ```
+
+    <ParamField query="--tts-model" type="MODEL">Catalogue alias (`kokoro`, `phonon`, `pocket`, `qwen3-tts`, …) or a Hugging Face id.</ParamField>
+    <ParamField query="--tts-voice" type="VOICE">Default voice.</ParamField>
+    <ParamField query="--isolate" type="flag">Run the model in a child process.</ParamField>
+    <ParamField query="--no-speakers" type="flag">Don't play audio locally. Clients can request PCM with `set_output`.</ParamField>
+    <ParamField query="--tts-models" type="flag">List the TTS model catalogue and exit.</ParamField>
+  </Tab>
+  <Tab title="stt">
+    ```bash
+    cpipe --serve stt
+    cpipe --serve stt --asr nemotron-en --turn smart-turn --denoiser gtcrn
+    cpipe --serve stt --align
+    cpipe --serve stt --aligner ctc-en
+    cpipe --serve stt --stt-json '{"pause_ms": 150, "max_silence_ms": 800}'
+    cpipe --stt-components      # list every component
+    ```
+
+    <ParamField query="--asr" type="NAME">Streaming recognizer.</ParamField>
+    <ParamField query="--vad" type="NAME">Voice activity detector.</ParamField>
+    <ParamField query="--turn" type="NAME">End-of-turn detector.</ParamField>
+    <ParamField query="--denoiser" type="NAME">Denoiser for the VAD/turn path.</ParamField>
+    <ParamField query="--isolator" type="NAME">Target-speaker isolator.</ParamField>
+    <ParamField query="--align" type="flag">Attach forced-alignment word timestamps to `speech` events.</ParamField>
+    <ParamField query="--aligner" type="NAME">`qwen3`, `qwen3-8bit`, `ctc-en` or `mms`. Implies `--align`.</ParamField>
+    <ParamField query="--stt-json" type="JSON">Any other `STTConfig` fields, as a JSON object.</ParamField>
+    <ParamField query="--stt-components" type="flag">List pipeline components and exit.</ParamField>
+  </Tab>
+</Tabs>
+
+<Note>
+The Ardy server isn't in `--serve`. Start it with `python -m named_pipes.ardy.launch`; see [Ardy](/servers/ardy).
+</Note>

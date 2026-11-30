@@ -1,0 +1,118 @@
+---
+title: "Quickstart"
+description: "Run a tool server, talk to it from the shell, then write your first Python client."
+icon: "rocket"
+---
+
+This walkthrough uses a tiny custom server so you don't have to download a model. At the end you'll swap in the real LLM server.
+
+<Steps>
+  <Step title="Install the package">
+    ```bash
+    pip install named-pipes
+    ```
+
+    This installs the core library and the `cpipe` command. Model-backed servers need [extras](/installation).
+  </Step>
+
+  <Step title="Write a server">
+    Save this as `hello_server.py`:
+
+    ```python hello_server.py
+    from named_pipes import ToolServer
+
+    with ToolServer("hello", description="Greets people by name.") as server:
+
+        @server.handler("greet")
+        def _(msg, pid):
+            name = msg.get("name", "World")
+            server.send_event("greeting", pid, message=f"Hello, {name}!")
+
+        print("Listening on /tmp/tool-hello ...")
+        server.listen().wait()
+    ```
+
+    `ToolServer("hello")` creates the FIFO `/tmp/tool-hello`. `listen()` starts a background thread and returns an event that is set when the server stops.
+  </Step>
+
+  <Step title="Start it">
+    ```bash Terminal 1
+    python hello_server.py
+    ```
+  </Step>
+
+  <Step title="Poke it with cpipe">
+    ```bash Terminal 2
+    cpipe --list                                  # discover running tool servers
+    cpipe hello ping                              # → pong
+    cpipe hello get_description                   # → Greets people by name.
+    cpipe hello greet -j '{"name": "Ada"}'        # → Hello, Ada!
+    ```
+
+    `cpipe` subscribes, sends one command, prints the reply and unsubscribes — like `curl` for pipes.
+  </Step>
+
+  <Step title="Write a client">
+    ```python hello_client.py
+    import threading
+    from named_pipes import ToolClient
+
+    got_reply = threading.Event()
+
+    with ToolClient("hello") as client:   # listens + subscribes on enter
+
+        @client.on("greeting")
+        def _(msg):
+            print(msg["message"])
+            got_reply.set()
+
+        client.send_command("greet", name="Grace")
+        got_reply.wait(timeout=5)
+    ```
+
+    ```bash Terminal 2
+    python hello_client.py                         # → Hello, Grace!
+    ```
+  </Step>
+
+  <Step title="Stop the server">
+    ```bash
+    cpipe hello stop
+    ```
+
+    The server broadcasts `{"event": "state_changed", "state": "stopping"}` to every subscriber, closes its pipes and exits.
+  </Step>
+</Steps>
+
+## Now try a real model
+
+<Tabs>
+  <Tab title="LLM chat">
+    ```bash
+    pip install "named-pipes[llm]"
+    cpipe --serve chat                                  # Terminal 1
+    cpipe chat chat -j '{"messages":[{"role":"user","content":"Tell me a joke"}]}'
+    ```
+    Tokens stream to your terminal as they're generated. See [Chat server](/servers/chat).
+  </Tab>
+  <Tab title="Text-to-speech">
+    ```bash
+    pip install "named-pipes[tts]"
+    cpipe --serve tts                                   # Terminal 1
+    cpipe tts speak -d "Hello from a named pipe."
+    ```
+    See [Text-to-speech](/servers/tts).
+  </Tab>
+  <Tab title="Speech-to-text">
+    ```bash
+    pip install "named-pipes[stt]"
+    cpipe --serve stt                                   # Terminal 1
+    python src/examples/stt_client.py                   # Terminal 2 — speak!
+    ```
+    See [Speech-to-text](/servers/stt).
+  </Tab>
+</Tabs>
+
+<Warning>
+**Start order matters.** The server creates the upstream FIFO, so start it before any client. A client that can't find `/tmp/tool-NAME` exits with `server pipe '/tmp/tool-NAME' not found. Is the server running?`
+</Warning>

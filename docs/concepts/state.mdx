@@ -1,0 +1,123 @@
+---
+title: "Server state"
+description: "Every tool tracks a state and broadcasts changes to all subscribers."
+icon: "arrows-spin"
+---
+
+Every server has a current state. `get_state` returns it to the caller, and every change is broadcast to **all** subscribers:
+
+```json
+{ "event": "state_changed", "state": "idle" }
+```
+
+Use the broadcast to react to lifecycle changes — for example, wait for the model to finish loading — without polling.
+
+## Base states
+
+All tools have at least:
+
+| State | Meaning |
+|---|---|
+| `running` | Initialised and ready to handle commands |
+| `stopping` | Received `stop` and is shutting down |
+
+## Extended states
+
+Model-backed servers load in the background so the pipe is available immediately. They add their own states:
+
+<Tabs>
+  <Tab title="chat">
+    ```mermaid
+    stateDiagram-v2
+        [*] --> loading
+        loading --> idle
+        loading --> error
+        idle --> inferring: chat / chat_blocking
+        inferring --> idle
+        inferring --> error
+        idle --> stopping: stop
+    ```
+
+    | State | Meaning |
+    |---|---|
+    | `loading` | Model is being loaded |
+    | `idle` | Model loaded, no inference running |
+    | `inferring` | Generating tokens |
+    | `error` | Unrecoverable error during load or inference |
+
+    While the model is loading, chat commands return `{"event": "error", "message": "model is still loading"}`.
+  </Tab>
+  <Tab title="tts">
+    ```mermaid
+    stateDiagram-v2
+        [*] --> loading
+        loading --> idle
+        loading --> error
+        idle --> synthesizing: text / speak
+        synthesizing --> idle
+        idle --> stopping: stop
+    ```
+
+    | State | Meaning |
+    |---|---|
+    | `loading` | TTS model is loading and warming up |
+    | `idle` | Model loaded, sentence queue empty |
+    | `synthesizing` | Generating audio |
+    | `error` | Unrecoverable error during load |
+  </Tab>
+  <Tab title="stt">
+    ```mermaid
+    stateDiagram-v2
+        [*] --> loading
+        loading --> ready
+        ready --> listening: start
+        listening --> transcribing: speech
+        transcribing --> listening: speech_end
+        listening --> paused: pause
+        paused --> listening: start
+        loading --> error
+    ```
+
+    | State | Meaning |
+    |---|---|
+    | `loading` | Pipeline components are loading |
+    | `ready` | Loaded, microphone not started |
+    | `listening` | Microphone open, waiting for speech |
+    | `transcribing` | Speech detected, decoding |
+    | `paused` | Microphone stopped |
+    | `error` | Unrecoverable error |
+  </Tab>
+  <Tab title="ardy">
+    | State | Meaning |
+    |---|---|
+    | `loading` | Motion model is loading |
+    | `idle` | Ready for requests |
+    | `evaluating` | Running a forward pass |
+    | `error` | Unrecoverable error |
+  </Tab>
+</Tabs>
+
+## Defining your own states
+
+Subclass `ToolServer` and call `set_state()` with any enum whose values are strings. Include the base values so `running` and `stopping` keep working:
+
+```python
+from enum import Enum
+from named_pipes import ToolServer
+from named_pipes.tools import ToolState
+
+
+class IndexState(Enum):
+    RUNNING = ToolState.RUNNING.value
+    STOPPING = ToolState.STOPPING.value
+    BUILDING = "building"
+    READY = "ready"
+
+
+class VectorServer(ToolServer):
+    def __init__(self):
+        super().__init__("vectors", description="In-memory vector search.")
+        self.set_state(IndexState.BUILDING)   # broadcast to subscribers
+        ...
+        self.set_state(IndexState.READY)
+```

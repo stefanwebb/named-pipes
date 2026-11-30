@@ -1,0 +1,173 @@
+---
+title: "Python client"
+description: "Connect to any tool server with ToolClient: event handlers, streaming, request/response and long-lived subscriptions."
+icon: "python"
+---
+
+## Basics
+
+```python
+from named_pipes import ToolClient
+
+with ToolClient("chat") as client:      # → /tmp/tool-chat
+    client.send_command("ping")
+```
+
+`ToolClient("NAME")` creates `/tmp/tool-NAME-PID` and opens the server's upstream pipe. The context manager:
+
+- **on enter** starts the listener thread and sends `subscribe`, blocking until the server confirms
+- **on exit** sends `unsubscribe`, stops the listener and deletes the downstream pipe
+
+## Handling events
+
+Register handlers with the `on` decorator. Each handler receives the full event dict.
+
+```python
+@client.on("pong")
+def _(msg):
+    print("server is alive")
+```
+
+<Warning>
+Handlers run on the client's **listener thread**. Keep them short and thread-safe, and use a `threading.Event` or `queue.Queue` to hand results back to your main thread.
+</Warning>
+
+One handler per event name: registering a second handler for the same event replaces the first.
+
+## Request → response
+
+Pair `send_command` with an event and wait for it:
+
+```python
+import threading
+from named_pipes import ToolClient
+
+reply = {}
+got = threading.Event()
+
+with ToolClient("chat") as client:
+
+    @client.on("reply")
+    def _(msg):
+        reply["text"] = msg["text"]
+        got.set()
+
+    client.send_command("chat_blocking", messages=[{"role": "user", "content": "Hi!"}])
+    got.wait(timeout=60)
+    print(reply["text"])
+```
+
+`send_command(cmd, **kwargs)` sends `{"pid": ..., "cmd": cmd, **kwargs}`, so keyword arguments become fields of the command.
+
+## Streaming
+
+Streaming servers send many events, then a final one with `done: true`:
+
+```python
+done = threading.Event()
+
+@client.on("token")
+def _(msg):
+    if msg.get("done"):
+        done.set()
+    else:
+        print(msg["text"], end="", flush=True)
+
+client.send_command("chat", messages=[{"role": "user", "content": "Write a haiku"}])
+done.wait()
+```
+
+## Subclassing
+
+For reusable clients, register handlers in `__init__`. This is the pattern in `src/examples/chat_client.py`:
+
+```python
+class LLMClient(ToolClient):
+    def __init__(self):
+        super().__init__("chat")
+        self.done = threading.Event()
+
+        @self.on("token")
+        def _(msg):
+            if msg.get("done"):
+                self.done.set()
+            else:
+                print(msg["text"], end="", flush=True)
+
+        @self.on("state_changed")
+        def _(msg):
+            print(f"[server is now {msg['state']}]")
+```
+
+## Long-lived subscriptions
+
+Producer servers such as STT broadcast continuously. Stay subscribed and block the main thread:
+
+```python
+import threading
+from named_pipes import ToolClient
+
+with ToolClient("stt") as stt:
+
+    @stt.on("speech")
+    def _(msg):
+        print(f"\r{msg['text']}", end="", flush=True)
+
+    @stt.on("speech_end")
+    def _(msg):
+        print()
+
+    stt.send_command("start")
+    try:
+        threading.Event().wait()     # run until Ctrl+C
+    except KeyboardInterrupt:
+        stt.send_command("pause")
+```
+
+## Several servers at once
+
+Clients are independent, so one process can hold many. `src/examples/tts_barge_in.py` cancels speech when the user starts talking:
+
+```python
+tts, stt = ToolClient("tts"), ToolClient("stt")
+
+@stt.on("speech_start")
+def _(_msg):
+    tts.send_command("cancel")
+
+with tts, stt:
+    stt.send_command("start")
+    threading.Event().wait()
+```
+
+## Without the context manager
+
+```python
+client = ToolClient("chat")
+client.listen()          # start the listener thread
+client.subscribe()       # blocks until "subscribed"
+...
+client.unsubscribe()
+client._close()          # stop listener, close pipes, delete downstream FIFO
+```
+
+## Checking whether a server is up
+
+```python
+from named_pipes.utils import _is_fifo_connected
+
+if not _is_fifo_connected("/tmp/tool-stt"):
+    raise SystemExit("Start it first: cpipe --serve stt")
+```
+
+If you construct a `ToolClient` for a server that isn't running, it prints an error and raises `SystemExit(1)`.
+
+## Errors
+
+Servers report problems as `error` events. Register a handler so failures don't go unnoticed:
+
+```python
+@client.on("error")
+def _(msg):
+    print("server error:", msg["message"])
+```

@@ -1,0 +1,88 @@
+---
+title: "ToolClient"
+description: "named_pipes.ToolClient — the client side of the Named Pipe Tools protocol."
+icon: "plug"
+---
+
+```python
+from named_pipes import ToolClient
+```
+
+Extends [`TextNamedPipe`](/reference/transport) in the `CLIENT` role.
+
+## Constructor
+
+```python
+ToolClient(name: str)
+```
+
+<ParamField body="name" type="str" required>
+  Tool name. The client writes to `/tmp/tool-NAME` and reads from `/tmp/tool-NAME-PID`.
+</ParamField>
+
+Construction creates the downstream FIFO and opens both pipes `O_RDWR`. If the server's pipe doesn't exist, it removes its own FIFO, prints `Error: server pipe '...' not found. Is the server running?` and raises `SystemExit(1)`.
+
+## Methods
+
+<ResponseField name="on(event: str)" type="decorator">
+  Registers a handler for `event`. The function receives `(msg: dict)`. There's one handler per event name; a later registration replaces an earlier one.
+
+  ```python
+  @client.on("reply")
+  def _(msg):
+      print(msg["text"])
+  ```
+</ResponseField>
+
+<ResponseField name="send_command(cmd: str, **kwargs)" type="method">
+  Sends `{"pid": PID, "cmd": cmd, **kwargs}` to the server.
+</ResponseField>
+
+<ResponseField name="subscribe()" type="method">
+  Sends `subscribe` and blocks until the server replies with `subscribed`. The listener must be running.
+</ResponseField>
+
+<ResponseField name="unsubscribe()" type="method">
+  Sends `unsubscribe`. No response is expected.
+</ResponseField>
+
+<ResponseField name="listen() -> threading.Event" type="method">
+  Starts the background listener thread. Returns an event that is set when it exits.
+</ResponseField>
+
+<ResponseField name="send_message(data: str)" type="method">
+  Writes a raw JSON line upstream. Prefer `send_command`.
+</ResponseField>
+
+## Context manager
+
+```python
+with ToolClient("chat") as client:
+    ...
+```
+
+| Phase | What happens |
+|---|---|
+| `__enter__` | `listen()`, then `subscribe()` (blocking) |
+| `__exit__` | `unsubscribe()`, stop the listener, close pipes, delete the downstream FIFO |
+
+## Event dispatch
+
+The listener thread parses each line and:
+
+1. swallows `subscribed` and releases `subscribe()`
+2. calls the handler registered for `msg["event"]`, if there is one
+3. ignores everything else
+
+Override `msg_handler_fn(msg, pid)` to see every event, for example for logging:
+
+```python
+class LoggingClient(ToolClient):
+    def msg_handler_fn(self, msg, pid):
+        print("←", msg)
+        super().msg_handler_fn(msg, pid)
+```
+
+<Warning>
+Handlers run on the listener thread. Blocking inside a handler stops all further events for this client, including replies you might be waiting for.
+</Warning>
