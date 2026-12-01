@@ -480,7 +480,7 @@ class STTServer(ToolServer):
         info = dict(info or {})
         # The pipeline's final text can differ from the token stream when the
         # recognizer revised it; make sure subscribers see the final version.
-        final = info.pop("text", None)
+        final = info.get("text")
         if final is not None and final != self._current_text:
             self._on_revision(final)
         if self._config.verbose and info:

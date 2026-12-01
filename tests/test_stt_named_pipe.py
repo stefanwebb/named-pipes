@@ -155,3 +155,27 @@ def test_close_sets_stop_event_and_joins_worker(stub):
     pipe._close()
     assert stub.stop_event.is_set()
     assert not pipe._worker.is_alive()
+
+
+def test_speech_end_carries_the_final_text(stub):
+    with STTServer(STTConfig(name="stt-test", preload=False, verbose=False)) as pipe:
+        pipe.listen()
+        pipe._handle_start({}, None)
+        assert stub.entered.wait(timeout=2.0)
+
+        collected: list[dict] = []
+        done = threading.Event()
+
+        def run():
+            collected.extend(_collect_messages("/tmp/tool-stt-test", count=5))
+            done.set()
+
+        threading.Thread(target=run, daemon=True).start()
+        time.sleep(0.2)
+        stub.on_start(1000.0)
+        stub.on_token("hello")
+        stub.pipeline.listener.on_speech_end({"text": "hello", "reason": "silence"})
+        done.wait(timeout=2.0)
+
+        ends = [m for m in collected if m.get("event") == "speech_end"]
+        assert ends == [{"event": "speech_end", "text": "hello", "reason": "silence"}]
