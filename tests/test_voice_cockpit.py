@@ -325,7 +325,9 @@ def test_keys_drive_the_live_servers():
 
                 await pilot.press("m")  # mute
                 assert await _until(pilot, lambda: app.states["stt"] == "paused")
-                assert app.phase() == "muted"
+                # A reply already under way finishes first; then the banner
+                # shows the closed microphone.
+                assert await _until(pilot, lambda: app.phase() == "muted")
         finally:
             app.shutdown()
             world.close()
