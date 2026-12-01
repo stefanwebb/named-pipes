@@ -13,6 +13,8 @@ For most purposes the servers are started with `cpipe --serve <type>`. The `mini
 | `stt_client.py` | `cpipe --serve stt` | Subscribes to the STT server and prints transcribed tokens and VAD events until Ctrl+C |
 | `minimal_server.py` | *(none)* | Minimal standalone STT server — equivalent to `cpipe --serve stt` |
 | `tts_barge_in.py` | `cpipe --serve tts` + `cpipe --serve stt` | Cancels TTS speech when the STT server hears the user start talking (barge-in) |
+| `voice_cockpit.py` | `cpipe --serve stt` + `chat` + `tts`, or none with `--simulate` | Full-screen voice agent that shows the pipeline at work: word timings, end-of-turn decisions, a latency waterfall, barge-in and the pipe traffic |
+| `voice_sim.py` | *(none)* | Scripted stand-ins for the STT, chat and TTS servers (no microphone or models), used by `voice_cockpit.py --simulate` |
 | `demo_server.py` | *(none)* | Minimal custom `ToolServer` with a `greet` command, for trying `cpipe` or a client against |
 | `ardy_stub_server.py` | *(none)* | Stub `ardy` server using trivial arithmetic — exercises `ArdyClient` over real FIFOs without a model |
 
@@ -50,6 +52,48 @@ cpipe --serve stt                    # Terminal 2
 python src/examples/tts_barge_in.py  # Terminal 3
 cpipe tts speak -d "A long answer you can interrupt by speaking." --no-wait
 ```
+
+### Voice cockpit
+
+A voice agent that draws what the pipeline is doing while you talk to it.
+
+![Voice cockpit](../../docs/images/voice-cockpit.svg)
+
+Try it first with scripted servers. It needs no microphone, speakers or models:
+
+```bash
+python src/examples/voice_cockpit.py --simulate
+```
+
+A scripted user holds a short conversation that shows each feature once: word timings, a mid-sentence pause that the turn model holds open, and a barge-in. Press `t` to swap the turn detector to `silence` on the running server. On the next pass the same pause splits the sentence in two, the agent answers too early, and the latency waterfall grows.
+
+Then run it against the real servers:
+
+```bash
+cpipe --serve stt --turn smart-turn     # Terminal 1
+cpipe --serve tts                       # Terminal 2
+# Terminal 3: the LLM, with reasoning off and short replies
+cpipe --serve chat --chat-json '{"template_kwargs": {"enable_thinking": false}, "backend_kwargs": {"max_tokens": 256}}'
+python src/examples/voice_cockpit.py    # Terminal 4
+```
+
+The chat flags matter for speech. The default model reasons before it answers, and with `mlx-lm` that reasoning arrives as ordinary tokens, so the agent would read it aloud. `enable_thinking: false` turns it off, and `max_tokens` keeps a rambling reply from tying up the server.
+
+| Key | Action |
+|---|---|
+| `m` | Open or close the microphone (`start` / `pause`) |
+| `b` | Barge-in on or off |
+| `t` | Swap the turn detector between `silence` and `--turn-model` (`set_pipeline`) |
+| `i` | Interrupt the agent (`cancel`) |
+| `r` | Replay the last turn's word timings in time |
+| `c` | Clear the conversation |
+| `q` | Quit |
+
+Barge-in is off by default with real servers. Without echo cancellation the microphone hears the speakers, so the agent would interrupt itself. Wear headphones and pass `--barge-in` (or press `b`). While it is off, anything the STT server hears during a reply is ignored.
+
+Add `--align` to the STT server (`cpipe --serve stt --align`) to see the forced aligner refine the recognizer's word times after each turn.
+
+`python src/examples/voice_sim.py` runs the scripted servers on their own (`/tmp/tool-sim-stt`, `-sim-chat`, `-sim-tts`) for trying other clients or `cpipe` against them.
 
 ### Custom tool server
 

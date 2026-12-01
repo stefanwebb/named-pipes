@@ -89,6 +89,20 @@ with ToolClient("chat") as ch:
     done.wait(timeout=30)
 ```
 
+## Voice cockpit demo
+
+See the whole voice pipeline at work in one terminal, with no microphone or models needed:
+
+```bash
+python src/examples/voice_cockpit.py --simulate
+```
+
+<div align="center">
+<img src="https://raw.githubusercontent.com/stefanwebb/named-pipes/main/docs/images/voice-cockpit.svg" width="90%"></img>
+</div>
+
+It shows live captions with word timings, the end-of-turn decision, a latency breakdown from your last word to the first audio, and barge-in. Drop `--simulate` to talk to the real STT, chat and TTS servers. See [`src/examples/README.md`](src/examples/README.md#voice-cockpit).
+
 ## Examples
 
 Start order matters — **server first**, then client (server creates the FIFOs).

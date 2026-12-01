@@ -18,13 +18,33 @@ flowchart LR
     TTS --> SPK((Speakers))
 ```
 
+## See it running first
+
+`src/examples/voice_cockpit.py` is a complete version of this guide with a display on top: live captions with word timings, the end-of-turn decision, a latency waterfall and the events crossing all three pipes.
+
+<Frame caption="The voice cockpit, here with scripted servers. The agent's long answer was cut off by a barge-in.">
+  <img src="/images/voice-cockpit.svg" alt="Voice cockpit terminal app showing a conversation, end-of-turn details, a latency waterfall and word timings" />
+</Frame>
+
+```bash
+python src/examples/voice_cockpit.py --simulate   # scripted servers: no microphone or models
+python src/examples/voice_cockpit.py              # the real stt, chat and tts servers
+```
+
+In the simulation, press `t` to swap the turn detector to `silence` on the running server. The scripted user's mid-sentence pause then splits the turn in two, and the latency waterfall shows the longer endpoint wait.
+
 ## 1. Start the servers
 
 ```bash
 cpipe --serve stt     # Terminal 1 — microphone → transcripts
-cpipe --serve chat    # Terminal 2 — LLM
-cpipe --serve tts     # Terminal 3 — speech
+cpipe --serve tts     # Terminal 2 — speech
+# Terminal 3 — LLM, with reasoning off and short replies
+cpipe --serve chat --chat-json '{"template_kwargs": {"enable_thinking": false}, "backend_kwargs": {"max_tokens": 256}}'
 ```
+
+<Warning>
+Turn reasoning off for speech. The default chat model reasons before it answers, and with `mlx-lm` that reasoning arrives as ordinary `token` events, so it would be spoken. `template_kwargs` is passed to the tokenizer's chat template.
+</Warning>
 
 <Tip>
 Memory matters on a 16 GB Mac. Large MLX models each claim GPU memory, so pick a small recognizer and TTS model, for example `cpipe --serve stt --asr nemotron-3.5` and `cpipe --serve tts --tts-model phonon`. You can also run TTS on the CPU with `--tts-model pocket`.
