@@ -25,7 +25,11 @@ from named_pipes.chat import Backend, ChatConfig, ChatServer
 
 
 def make_chat_pipe(
-    backend=Backend.VLLM, reply="Hello!", backend_kwargs=None, **chatconfig_kwargs
+    backend=Backend.VLLM,
+    reply="Hello!",
+    backend_kwargs=None,
+    template_kwargs=None,
+    **chatconfig_kwargs,
 ):
     """Return a ChatNamedPipe with filesystem and backend calls patched."""
     if backend is Backend.VLLM:
@@ -40,6 +44,7 @@ def make_chat_pipe(
         description=chatconfig_kwargs.get("description", "A chat tool"),
         help_text=chatconfig_kwargs.get("help_text", "Chat help"),
         backend_kwargs=backend_kwargs or {},
+        template_kwargs=template_kwargs or {},
     )
 
     with (
@@ -96,6 +101,42 @@ class TestChatNamedPipe:
 
         mock_vllm.SamplingParams.assert_called_once_with(
             temperature=0.7, max_tokens=256
+        )
+
+    def test_template_kwargs_reach_vllm(self):
+        mock_vllm.reset_mock()
+        pipe = make_chat_pipe(template_kwargs={"enable_thinking": False})
+        assert pipe._model_ready.wait(2)
+
+        pipe._infer([{"role": "user", "content": "Hi"}])
+
+        kwargs = mock_vllm.LLM.return_value.chat.call_args.kwargs
+        assert kwargs == {"chat_template_kwargs": {"enable_thinking": False}}
+
+    def test_no_template_kwargs_by_default(self):
+        mock_vllm.reset_mock()
+        pipe = make_chat_pipe()
+        assert pipe._model_ready.wait(2)
+
+        pipe._infer([{"role": "user", "content": "Hi"}])
+
+        assert mock_vllm.LLM.return_value.chat.call_args.kwargs == {}
+
+    def test_template_kwargs_reach_the_mlx_chat_template(self):
+        fake_mlx_lm = MagicMock()
+        tokenizer = MagicMock()
+        fake_mlx_lm.load.return_value = (MagicMock(), tokenizer)
+        messages = [{"role": "user", "content": "Hi"}]
+
+        with patch.dict(sys.modules, {"mlx_lm": fake_mlx_lm}):
+            pipe = make_chat_pipe(
+                backend=Backend.MLX_LM, template_kwargs={"enable_thinking": False}
+            )
+            assert pipe._model_ready.wait(2)
+        pipe._infer(messages)
+
+        tokenizer.apply_chat_template.assert_called_once_with(
+            messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
         )
 
     def test_empty_messages_default(self):

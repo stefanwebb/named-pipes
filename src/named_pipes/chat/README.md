@@ -40,6 +40,7 @@ Pydantic model holding server configuration.
 | `description` | `str` | `"🤖 LLM chat server over a named pipe."` | Returned by `get_description` |
 | `help_text` | `str \| None` | `None` | Overrides `HELP.md` for `get_help` |
 | `backend_kwargs` | `dict` | `{"max_tokens": 4096}` | Forwarded to the backend's generation call (e.g. `max_new_tokens`, `do_sample` for Transformers) |
+| `template_kwargs` | `dict` | `{}` | Passed to the tokenizer's chat template, e.g. `{"enable_thinking": False}` to stop a reasoning model streaming its scratchpad |
 | `verbose` | `bool` | `True` | Log inference events to stdout |
 
 ---

@@ -92,6 +92,9 @@ with ChatServer(config) as server:
 <ParamField body="backend_kwargs" type="dict" default='{"max_tokens": 4096}'>
   Forwarded to the backend's generate call, for example `max_new_tokens` and `do_sample` for Transformers, or `max_tokens` for MLX.
 </ParamField>
+<ParamField body="template_kwargs" type="dict" default="{}">
+  Passed to the tokenizer's chat template. Use `{"enable_thinking": False}` to stop a reasoning model from streaming its scratchpad, which matters when the reply is spoken.
+</ParamField>
 <ParamField body="description" type="str">
   One-line description returned by `get_description`.
 </ParamField>

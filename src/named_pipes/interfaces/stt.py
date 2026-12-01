@@ -141,6 +141,11 @@ STT = Interface(
                     description="turn_model | silence | asr_eou | max_length | stream_end.",
                 ),
                 ArgSpec(
+                    name="text",
+                    required=False,
+                    description="Final transcript of the turn.",
+                ),
+                ArgSpec(
                     name="turn_prob",
                     type="float",
                     required=False,
