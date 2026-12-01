@@ -205,12 +205,13 @@ def _serve(
     isolate: bool = False,
     no_speakers: bool = False,
     stt_overrides: dict | None = None,
+    chat_overrides: dict | None = None,
 ) -> None:
     """Launch a server with default config and block until interrupted."""
     if kind == "chat":
         from named_pipes.chat import ChatConfig, ChatServer
 
-        cls = lambda: ChatServer(ChatConfig(verbose=verbose))
+        cls = lambda: ChatServer(ChatConfig(verbose=verbose, **(chat_overrides or {})))
         pipe_path = "/tmp/tool-chat"
     elif kind == "tts":
         from named_pipes.tts import TTSConfig, TTSServer
@@ -394,6 +395,12 @@ Examples:
             help=f"with --serve stt: {kind} (see --stt-components)",
         )
     parser.add_argument(
+        "--chat-json",
+        metavar="JSON",
+        help="with --serve chat: extra ChatConfig fields as a JSON object, e.g. "
+        '\'{"template_kwargs": {"enable_thinking": false}}\'',
+    )
+    parser.add_argument(
         "--stt-json",
         metavar="JSON",
         help="with --serve stt: extra STTConfig fields as a JSON object",
@@ -474,6 +481,7 @@ Examples:
             isolate=args.isolate,
             no_speakers=args.no_speakers,
             stt_overrides=overrides,
+            chat_overrides=json.loads(args.chat_json) if args.chat_json else None,
         )
         return
 

@@ -14,8 +14,13 @@ Starts a server with its default config and blocks until it's stopped (Ctrl+C or
   <Tab title="chat">
     ```bash
     cpipe --serve chat
+    cpipe --serve chat --chat-json '{"template_kwargs": {"enable_thinking": false}}'
     ```
-    Uses the default `ChatConfig`: MLX-LM on macOS, vLLM on Linux. For other models or backends, launch from [Python](/servers/chat) or the [TUI](/cli/tui).
+    Uses the default `ChatConfig`: MLX-LM on macOS, vLLM on Linux.
+
+    <ParamField query="--chat-json" type="JSON">Any `ChatConfig` fields, as a JSON object: for example `model`, `backend_kwargs` or `template_kwargs`.</ParamField>
+
+    You can also launch from [Python](/servers/chat) or the [TUI](/cli/tui).
   </Tab>
   <Tab title="tts">
     ```bash

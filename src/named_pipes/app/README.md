@@ -26,6 +26,7 @@ cpipe --version
 |---|---|
 | `--serve {chat,tts,stt}` | Launch a server with default config and block |
 | `--tts-model`, `--tts-voice`, `--isolate`, `--no-speakers` | With `--serve tts`: model, voice, child-process isolation, no local playback |
+| `--chat-json` | With `--serve chat`: extra `ChatConfig` fields as a JSON object |
 | `--asr`, `--vad`, `--turn`, `--denoiser`, `--isolator`, `--align`, `--aligner`, `--stt-json` | With `--serve stt`: voice-pipeline components and extra `STTConfig` fields |
 | `--tts-models` | List the TTS model catalogue and exit |
 | `--stt-components` | List STT pipeline components and exit |

@@ -54,6 +54,9 @@ class ChatConfig(BaseModel):
     description: str = "🤖 LLM chat server over a named pipe."
     help_text: str | None = None
     backend_kwargs: dict = {"max_tokens": 4096}
+    # Passed to the tokenizer's chat template, e.g. {"enable_thinking": False}
+    # to stop a reasoning model from streaming its scratchpad.
+    template_kwargs: dict = {}
     verbose: bool = True
 
 
@@ -95,6 +98,7 @@ class ChatServer(ToolServer):
         self._verbose = config.verbose
         self._model_ready = threading.Event()
         self._load_error: str | None = None
+        self._template_kwargs = dict(config.template_kwargs)
         self.set_state(ChatState.LOADING)
 
         # Register handlers immediately so the listener can serve pings/state
@@ -207,7 +211,10 @@ class ChatServer(ToolServer):
         self._sampling_params = SamplingParams(**sampling_kwargs)
 
         def infer(messages):
-            outputs = self._llm.chat(messages, self._sampling_params)
+            extra = {}
+            if self._template_kwargs:
+                extra["chat_template_kwargs"] = self._template_kwargs
+            outputs = self._llm.chat(messages, self._sampling_params, **extra)
             return outputs[0].outputs[0].text
 
         self._infer = infer
@@ -245,6 +252,7 @@ class ChatServer(ToolServer):
                 messages,
                 tokenize=False,
                 add_generation_prompt=True,
+                **self._template_kwargs,
             )
 
         def infer(messages):
@@ -303,6 +311,7 @@ class ChatServer(ToolServer):
                 add_generation_prompt=True,
                 return_tensors="pt",
                 return_dict=True,
+                **self._template_kwargs,
             ).to(device)
             prompt_len = encoded["input_ids"].shape[-1]
             output_ids = self._model.generate(**encoded, **generation_kwargs)
@@ -320,6 +329,7 @@ class ChatServer(ToolServer):
                     add_generation_prompt=True,
                     return_tensors="pt",
                     return_dict=True,
+                    **self._template_kwargs,
                 ).to(device)
                 streamer = TextIteratorStreamer(
                     self._tokenizer,
