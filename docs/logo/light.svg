@@ -1,8 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="200" height="40" viewBox="0 0 200 40" fill="none">
-  <g transform="translate(2 6)">
-    <rect x="0" y="0" width="28" height="28" rx="7" fill="#0D9488"/>
-    <path d="M6 10h10a4 4 0 0 1 4 4v0a4 4 0 0 1-4 4H12a4 4 0 0 0-4 4v0" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" fill="none"/>
-    <circle cx="22" cy="22" r="2.4" fill="#99F6E4"/>
+  <g transform="translate(0 1) scale(0.59375)">
+    <rect x="17" y="27" width="30" height="33" fill="#0D9488"/>
+    <rect x="22" y="27" width="6" height="33" fill="#5EEAD4"/>
+    <rect x="39" y="27" width="8" height="33" fill="#0F766E"/>
+    <rect x="17" y="27" width="30" height="3" fill="#134E4A" opacity="0.55"/>
+    <rect x="10" y="11" width="44" height="16" rx="2.5" fill="#14B8A6"/>
+    <rect x="16" y="11" width="7" height="16" fill="#99F6E4"/>
+    <path d="M43 11h8.5a2.5 2.5 0 0 1 2.5 2.5v11a2.5 2.5 0 0 1-2.5 2.5H43z" fill="#0F766E"/>
+    <ellipse cx="32" cy="11.5" rx="22" ry="4.6" fill="#134E4A"/>
+    <ellipse cx="32" cy="12.3" rx="17" ry="2.7" fill="#042F2E"/>
+    <path d="M47 21.5c4.5 1.5 6.5 4.5 6.5 9" stroke="#F59E0B" stroke-width="1.6" stroke-linecap="round"/>
+    <g transform="rotate(14 53.5 39)">
+      <path d="M48.5 34.5l5-4.5 5 4.5v12a1.5 1.5 0 0 1-1.5 1.5h-7a1.5 1.5 0 0 1-1.5-1.5z" fill="#FBBF24"/>
+      <circle cx="53.5" cy="35.5" r="1.4" fill="#92400E"/>
+      <rect x="50.6" y="39.6" width="5.8" height="1.5" rx="0.75" fill="#92400E"/>
+      <rect x="50.6" y="42.8" width="4" height="1.5" rx="0.75" fill="#92400E"/>
+    </g>
   </g>
-  <text x="40" y="27" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19" font-weight="600" fill="#0F172A">named-pipes</text>
+  <text x="42" y="27" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19" font-weight="600" fill="#0F172A">named-pipes</text>
 </svg>

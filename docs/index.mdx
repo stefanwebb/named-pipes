@@ -17,6 +17,31 @@ cpipe --serve chat                       # load an LLM once, keep it resident
 cpipe chat chat -j '{"messages":[{"role":"user","content":"Hello!"}]}'
 ```
 
+## See it run
+
+<Frame caption="The voice cockpit in its scripted run. Turn the sound on.">
+  <video
+    controls
+    playsInline
+    preload="metadata"
+    poster="/images/voice-cockpit-poster.jpg"
+    className="w-full rounded-xl"
+    src="/videos/voice-cockpit.mp4"
+  >
+    Your browser cannot play this video. <a href="/videos/voice-cockpit.mp4">Download the demo</a> instead.
+  </video>
+</Frame>
+
+A voice agent built from three model servers: speech-to-text, an LLM and text-to-speech, each in its own process. The cockpit shows word timings as you speak, a mid-sentence pause that the turn model holds open, the latency from your last word to the first audio, and a barge-in that cuts the agent off.
+
+This is the scripted run, which needs no microphone or models. Its servers are silent, so the voices in the recording were added afterwards with Kokoro, the default TTS model. Try it yourself from a clone of the repository:
+
+```bash
+python src/examples/voice_cockpit.py --simulate
+```
+
+[Build a voice agent](/guides/voice-agent) walks through the same loop against the real servers.
+
 ## Why you might want this
 
 <CardGroup cols={2}>
