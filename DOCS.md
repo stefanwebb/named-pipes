@@ -5,6 +5,7 @@ Full architecture, API reference, protocol details, and design rationale for the
 ## Table of contents
 
 - [What are named pipes?](#what-are-named-pipes)
+- [Why one process per model?](#why-one-process-per-model)
 - [Why named pipes?](#why-named-pipes)
 - [Why not CLI or MCP?](#why-not-cli-or-mcp)
 - [Architecture](#architecture)
@@ -24,9 +25,23 @@ Full architecture, API reference, protocol details, and design rationale for the
 
 A named pipe (FIFO) is a special file in the filesystem that acts as a one-way channel between two processes: one process writes to it, the other reads from it. Unlike anonymous pipes (`|` in a shell), named pipes have a path on disk, so unrelated processes can open them by name without a parent–child relationship. On Linux and macOS they are created with `mkfifo` and live under `/tmp` (or anywhere else on the filesystem). Data flows through kernel memory — no disk I/O — making them fast and simple for same-machine IPC.
 
+## Why one process per model?
+
+This library hosts local AI models and model pipelines as independent server processes on one machine. Each model loads once into its own process and stays resident.
+
+- **Fault isolation**: Native model runtimes crash, hang and run out of memory. In a separate process, that leaves the orchestrator and the other models running, and you restart only the server that failed.
+- **Apple Silicon**: Metal does not require separate processes, but in practice they are the reliable way to run several Metal-backed models at once. Evaluating two MLX models from different threads of one process can deadlock the Metal command queue, and macOS does not support forking workers (fork without exec) from a process that has already initialised Metal. Independently launched servers avoid both problems.
+- **Real parallelism**: Servers do not share a Python GIL, so speech recognition is not held up while the LLM is generating.
+- **Separate dependencies**: Each server can run in its own Python environment, so models with conflicting package requirements can work side by side.
+- **Independent lifecycles**: Swap or restart one model without reloading the others, and restart the orchestrator without reloading any of them. Stopping a server returns all of its memory to the system.
+
+The bundled servers follow the same rule internally: the STT server runs its forced aligner in a spawned child, and `TTSConfig(isolate=True)` does the same for a TTS backend.
+
+Isolation does not include failure detection. All FIFOs are opened `O_RDWR`, so a client sees no EOF when a server exits. Use the `ping` command or `cpipe --pid` to check that a server is alive. The processes still share the machine's GPU and memory, so isolation adds no capacity.
+
 ## Why named pipes?
 
-- **Statefulness**: The tool runs as a persistent process with in-memory state, unlike a CLI that must reload state from disk or an API on every invocation.
+- **Statefulness**: Each server runs as a persistent process with in-memory state, unlike a CLI that must reload state from disk or an API on every invocation.
 - **Low latency**: Named pipes are the fastest IPC mechanism after shared memory — critical for real-time applications like voice agents.
 
 ## Why not CLI or MCP?
@@ -78,7 +93,7 @@ Each client creates its downstream pipe and subscribes with its PID; the server 
 
 ### ToolServer
 
-`ToolServer` extends `TextNamedPipe` with a standardized protocol for building **agentic tools** — persistent server processes that expose capabilities to one or more clients (e.g. an agent). It defines a set of built-in commands (`subscribe`, `unsubscribe`, `ping`, `get_state`, `get_description`, `get_help`, `get_config`, `list_interfaces`, `get_interface`, `stop`) and allows tools to register custom commands with the `@server.handler("cmd")` decorator:
+`ToolServer` extends `TextNamedPipe` with a standardized protocol for building **model servers** — persistent processes that expose a model or other capability to one or more clients (e.g. an orchestrator or an agent). It defines a set of built-in commands (`subscribe`, `unsubscribe`, `ping`, `get_state`, `get_description`, `get_help`, `get_config`, `list_interfaces`, `get_interface`, `stop`) and allows tools to register custom commands with the `@server.handler("cmd")` decorator:
 
 ```python
 from named_pipes import ToolServer

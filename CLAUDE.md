@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Low-latency interprocess communication (IPC) via named pipes for persistent AI tool servers (LLM chat, TTS, STT, motion diffusion) on one machine, with Python servers/clients and a C# (.NET 10) client. The goal is lower latency than local HTTP for agent/service communication.
+Hosts local AI models and model pipelines (LLM chat, TTS, STT, motion diffusion) as independent, persistent server processes on one machine, connected by low-latency named pipes, with Python servers/clients and a C# (.NET 10) client. One process per model gives fault isolation, avoids concurrent Metal use in one process on Apple Silicon, and lets each server be restarted on its own. Named pipes give lower latency than local HTTP. Agents are one kind of client.
 
 ## Commands
 
