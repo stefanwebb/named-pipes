@@ -1,7 +1,7 @@
 ---
-title: "Named Pipes as Agentic Tools"
+title: "Named Pipes for Local Model Servers"
 sidebarTitle: "Introduction"
-description: "Low-latency IPC for persistent AI tool servers — LLM inference, text-to-speech, speech-to-text and more — all on one machine, no network stack required."
+description: "Run each local AI model in its own persistent process — LLM inference, text-to-speech, speech-to-text and more — and connect them with low-latency named pipes. One machine, no network stack."
 icon: "house"
 ---
 
@@ -9,7 +9,7 @@ icon: "house"
   <img src="/images/mascot.gif" alt="The named-pipes mascot" />
 </Frame>
 
-**named-pipes** turns slow, stateful capabilities — an LLM, a speech recognizer, a voice synthesizer, a motion model — into **persistent tool servers** that any process on the same machine can talk to through a pair of FIFOs. Model weights stay loaded between calls, messages travel through kernel memory instead of a TCP stack, and the wire format is one JSON object per line.
+**named-pipes** hosts local AI models — an LLM, a speech recognizer, a voice synthesizer, a motion model — as **independent server processes** that any process on the same machine can talk to through a pair of FIFOs. Each model loads once into its own process and stays resident, so a crash or hang in one leaves the others running. Messages travel through kernel memory instead of a TCP stack, and the wire format is one JSON object per line.
 
 ```bash
 pip install named-pipes
@@ -20,8 +20,17 @@ cpipe chat chat -j '{"messages":[{"role":"user","content":"Hello!"}]}'
 ## Why you might want this
 
 <CardGroup cols={2}>
+  <Card title="One process per model" icon="shield-halved">
+    A crash, hang or out-of-memory in one model server leaves the orchestrator and the other models running.
+  </Card>
+  <Card title="Reliable on Apple Silicon" icon="microchip">
+    Two Metal-backed models evaluated in one process can deadlock. Separate processes give each model its own Metal context.
+  </Card>
   <Card title="Persistent servers" icon="server">
-    Weights, indexes and browser sessions load once and stay in memory. No per-request startup cost.
+    Weights and state load once and stay in memory, between calls and across orchestrator restarts.
+  </Card>
+  <Card title="Independent lifecycles" icon="arrows-rotate">
+    Restart or swap one model while the others stay warm. Each server can run in its own Python environment.
   </Card>
   <Card title="Kernel-speed IPC" icon="bolt">
     Named pipes move bytes through kernel memory. Lower latency than local HTTP, far simpler than shared memory.

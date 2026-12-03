@@ -1,6 +1,6 @@
 ---
 title: "Why named pipes?"
-description: "When a persistent process behind a FIFO beats a CLI, local HTTP or MCP."
+description: "Why each model gets its own process, and when a FIFO beats a CLI, local HTTP or MCP."
 icon: "lightbulb"
 ---
 
@@ -18,7 +18,34 @@ The path is only a rendezvous point. The data itself flows through **kernel memo
 
 ## The problem it solves
 
-Agents increasingly lean on capabilities that are expensive to *start* but cheap to *use*: an LLM whose weights take seconds to load, a speech recognizer holding a GPU stream, a vector index built at boot, a browser session that's already logged in.
+Local AI pipelines combine several models that are expensive to *start* but cheap to *use*: an LLM whose weights take seconds to load, a speech recognizer holding a GPU stream, a voice synthesizer waiting for text. named-pipes runs each one as its own persistent process and gives the orchestrator a fast way to talk to all of them.
+
+## Why one process per model?
+
+<CardGroup cols={2}>
+  <Card title="Fault isolation" icon="shield-halved">
+    Native model runtimes crash, hang and run out of memory. In a separate process, that leaves the orchestrator and the other models running, and you restart only the server that failed.
+  </Card>
+  <Card title="Apple Silicon" icon="microchip">
+    Evaluating two MLX models from different threads of one process can deadlock the Metal command queue. Each server process has its own Metal context.
+  </Card>
+  <Card title="Real parallelism" icon="gears">
+    Servers do not share a Python GIL, so speech recognition is not held up while the LLM is generating.
+  </Card>
+  <Card title="Separate dependencies" icon="boxes-stacked">
+    Each server can run in its own Python environment, so models with conflicting package requirements work side by side.
+  </Card>
+</CardGroup>
+
+Servers also have independent lifecycles. You can swap or restart one model without reloading the others, and restart the orchestrator without reloading any of them. Stopping a server returns all of its memory to the system.
+
+Metal does not require separate processes, but in practice they are the reliable way to run several Metal-backed models at once. macOS also does not support forking workers (fork without exec) from a process that has already initialised Metal. Independently launched servers avoid both problems. The bundled servers follow the same rule internally: the STT server runs its forced aligner in a spawned child, and [`TTSConfig(isolate=True)`](/servers/tts) does the same for a TTS backend.
+
+<Note>
+Isolation does not include failure detection. FIFOs are opened `O_RDWR`, so a client sees no EOF when a server exits. Use the `ping` command or `cpipe --pid` to check that a server is alive. The processes still share the machine's GPU and memory, so isolation adds no capacity.
+</Note>
+
+## Why named pipes between them?
 
 <CardGroup cols={2}>
   <Card title="Statefulness" icon="memory">
@@ -31,14 +58,19 @@ Agents increasingly lean on capabilities that are expensive to *start* but cheap
 
 ## Compared with the alternatives
 
-| | CLI per call | Local HTTP | MCP | **Named pipes** |
-|---|---|---|---|---|
-| Startup cost per call | Every call | Once | Once | **Once** |
-| Keeps state in memory | No | Yes | Yes | **Yes** |
-| Transport | `exec` + stdio | TCP loopback | JSON-RPC over stdio/HTTP | **Kernel FIFO** |
-| Framing / protocol layer | Ad hoc | HTTP | JSON-RPC + discovery | **One JSON object per line** |
-| Server → client push | No | SSE / WebSocket | Notifications | **Native (downstream pipe)** |
-| Works across machines | n/a | Yes | Yes | **No — same host only** |
+| | In one process | CLI per call | Local HTTP | MCP | **Named pipes** |
+|---|---|---|---|---|---|
+| Startup cost per call | Once | Every call | Once | Once | **Once** |
+| Keeps state in memory | Yes | No | Yes | Yes | **Yes** |
+| Model isolated from the caller | No | Yes | Yes | Yes | **Yes** |
+| Transport | Function call | `exec` + stdio | TCP loopback | JSON-RPC over stdio/HTTP | **Kernel FIFO** |
+| Framing / protocol layer | None | Ad hoc | HTTP | JSON-RPC + discovery | **One JSON object per line** |
+| Server → client push | Callbacks | No | SSE / WebSocket | Notifications | **Native (downstream pipe)** |
+| Works across machines | No | n/a | Yes | Yes | **No — same host only** |
+
+### Why not one process?
+
+Loading every model into the orchestrator is the simplest design and has no IPC cost. It also means one native crash ends the whole pipeline, models compete for the GIL, every model must agree on one set of package versions, and on Apple Silicon two Metal-backed models can deadlock. See [Why one process per model?](#why-one-process-per-model) above.
 
 ### Why not a CLI?
 
@@ -53,7 +85,7 @@ MCP assumes the model lives elsewhere and tools are discovered and managed by a 
 HTTP works, but every request goes through the TCP loopback stack, header parsing and a web framework. Pushing events back to the client — tokens, audio chunks, VAD events — needs SSE or WebSockets on top. A downstream FIFO gives you server push for free.
 
 <Tip>
-**Good fits:** LLM inference, STT/TTS streaming, in-memory key-value stores, vector databases, browser automation, any GPU model you want to keep warm.
+**Good fits:** LLM inference, STT/TTS streaming, multi-model pipelines such as voice agents, any GPU model you want to keep warm and isolated. Other stateful services, such as a vector index or a browser session, fit the same pattern.
 
 **Poor fits:** anything that must cross a machine boundary, or Windows-native deployments (named pipes there are a different API).
 </Tip>
