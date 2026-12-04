@@ -12,6 +12,7 @@ pip install "named-pipes[stt]"
 cpipe --serve stt                                            # defaults
 cpipe --serve stt --asr nemotron-3.5 --turn smart-turn-mlx   # lower-latency English
 cpipe --serve stt --asr parakeet-eou --turn asr-eou --denoiser dpdfnet
+cpipe --serve stt --aec kalman                               # cancel the TTS server's echo
 ```
 
 ```python Python
@@ -27,7 +28,8 @@ with STTServer(config) as server:
 
 ```mermaid
 flowchart LR
-    MIC((Mic)) --> ISO[Isolator<br/><i>optional</i>]
+    MIC((Mic)) --> AEC[Echo canceller<br/><i>optional</i>]
+    AEC --> ISO[Isolator<br/><i>optional</i>]
     ISO --> ASR[Recognizer<br/>ASR]
     ISO --> DN[Denoiser<br/><i>optional</i>]
     DN --> VAD[VAD]
@@ -37,15 +39,16 @@ flowchart LR
     EOT -- "speech_pause / speech_end" --> OUT
 ```
 
+- The **echo canceller** removes what the TTS server is playing from the microphone, so the agent does not hear itself. See [Echo cancellation](/servers/stt-echo-cancellation).
 - The **isolator** (target-speaker extraction) feeds both paths.
 - The **denoiser** feeds only the VAD and end-of-turn path by default, because denoising usually hurts modern recognizers. Set `denoise_asr=True` to feed the recognizer too.
 - At a mid-turn pause the **end-of-turn** model decides whether the speaker has finished. If not, the server sends `speech_pause` and the transcript keeps growing in the same turn.
 - Every turn reports endpointing and latency figures on `speech_end`.
 
-**Defaults:** `asr="voxtral"` (vendored Voxtral Mini 4B Realtime, 6-bit MLX), `vad="silero"`, `turn="silence"`, no denoiser and no isolator.
+**Defaults:** `asr="voxtral"` (vendored Voxtral Mini 4B Realtime, 6-bit MLX), `vad="silero"`, `turn="silence"`, no denoiser, no isolator and no echo canceller.
 
 <Card title="Browse every component" icon="puzzle-piece" href="/servers/stt-components" horizontal>
-  14 recognizers, 8 VADs, 7 end-of-turn detectors, 7 denoisers and an isolator, with measured latencies.
+  14 recognizers, 8 VADs, 7 end-of-turn detectors, 7 denoisers, an isolator and an echo canceller, with measured latencies.
 </Card>
 
 ## A turn on the wire
@@ -77,7 +80,7 @@ flowchart LR
 | `set_pipeline` | any `PipelineConfig` field | `pipeline` | Swap components on a live server. It pauses, reloads and resumes; fields you omit are kept |
 | `list_components` | `kind` (optional) | `components` | Registry catalogue |
 | `reset_speaker` | — | `speaker_reset` | Make the isolator forget the enrolled speaker |
-| `get_stats` | — | `stats` | Cumulative compute time and RTF per stage |
+| `get_stats` | — | `stats` | Cumulative compute time and RTF per stage, and the echo canceller's live measurements under `aec` |
 
 ```bash
 cpipe stt set_pipeline -j '{"vad": "ten", "turn": "smart-turn-mlx"}'
@@ -140,6 +143,7 @@ cpipe stt list_components -j '{"kind": "asr"}'
 <ParamField body="turn" type="str" default="silence">End-of-turn detector.</ParamField>
 <ParamField body="denoiser" type="str | None">Optional denoiser.</ParamField>
 <ParamField body="isolator" type="str | None">Optional target-speaker isolator (`voxlock`).</ParamField>
+<ParamField body="aec" type="str | None">Optional echo canceller (`kalman`). `aec_options={"reference": NAME}` names the TTS server if it is not `tts`.</ParamField>
 <ParamField body="KIND_model / KIND_options" type="str | None / dict">
   Override a component's default model, or pass extra constructor kwargs. For example `asr_model`, `asr_options` and `turn_options`.
 </ParamField>

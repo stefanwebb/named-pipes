@@ -184,6 +184,7 @@ def _print_stt_components() -> None:
         "turn": "End-of-turn detectors (--turn)",
         "denoiser": "Denoisers, VAD/turn path (--denoiser)",
         "isolator": "Target-speaker isolators (--isolator)",
+        "aec": "Echo cancellers (--aec)",
         "aligner": "Forced aligners (--aligner)",
     }
     for kind, entries in catalogue().items():
@@ -277,6 +278,7 @@ Examples:
   cpipe --serve stt --aligner ctc-en           ... aligned by wav2vec2 CTC (CPU)
   cpipe --serve stt --asr nemotron-en --turn smart-turn --denoiser gtcrn
                                                STT with a custom voice pipeline
+  cpipe --serve stt --aec kalman               STT that cancels the TTS server's echo
   cpipe --stt-components                       list STT pipeline components
   cpipe stt set_pipeline -j '{"vad":"ten"}'    swap a component on a running server
   cpipe --list                                 list tool pipes (tool-*) under /tmp
@@ -388,6 +390,7 @@ Examples:
         ("--turn", "end-of-turn detector"),
         ("--denoiser", "denoiser for the VAD/turn path"),
         ("--isolator", "target-speaker isolator"),
+        ("--aec", "echo canceller, removes the TTS server's voice from the microphone"),
     ):
         parser.add_argument(
             flag,
@@ -408,7 +411,7 @@ Examples:
     parser.add_argument(
         "--stt-components",
         action="store_true",
-        help="list STT pipeline components (recognizers, VADs, turn detectors, denoisers, isolators)",
+        help="list STT pipeline components (recognizers, VADs, turn detectors, denoisers, isolators, echo cancellers)",
     )
     parser.add_argument(
         "--tts-model",
@@ -464,7 +467,7 @@ Examples:
         return
     if args.serve is not None:
         overrides = {}
-        for key in ("asr", "vad", "turn", "denoiser", "isolator"):
+        for key in ("asr", "vad", "turn", "denoiser", "isolator", "aec"):
             value = getattr(args, key)
             if value:
                 overrides[key] = value

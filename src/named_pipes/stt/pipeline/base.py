@@ -18,10 +18,11 @@ below.
 
 Stages, in signal order::
 
-    mic ─► Isolator ─┬─────────────────────────────► StreamingASR ─► text
-                     └─► Denoiser ─► VAD ─► TurnDetector ─► turn end
+    mic ─► EchoCanceller ─► Isolator ─┬──────────────────────► StreamingASR ─► text
+                                      └─► Denoiser ─► VAD ─► TurnDetector ─► turn end
 
-The isolator (target-speaker extraction) feeds both paths because it is the one
+The echo canceller removes the agent's own voice (what the loudspeaker plays)
+before anything else listens. The isolator (target-speaker extraction) feeds both paths because it is the one
 kind of enhancement that lowers recognizer WER. The denoiser only feeds the VAD
 and turn detector by default, because generic denoising in front of a modern
 recognizer usually leaves WER flat or worse (see ``Realtime ASR companion
@@ -364,6 +365,34 @@ class Isolator(Enhancer):
 
     def enroll(self, audio: np.ndarray) -> None:
         raise NotImplementedError(f"{type(self).__name__} does not support enrollment")
+
+
+class EchoCanceller(Enhancer):
+    """Removes the loudspeaker's echo from the microphone signal.
+
+    Without it the microphone hears the agent's own voice: the VAD opens a
+    turn, the recognizer transcribes the agent, and barge-in has to be turned
+    off unless the user wears headphones. An echo canceller knows what the
+    loudspeaker is playing (the *far-end reference*, e.g. the TTS server's
+    playback ring) and subtracts its echo, so only the user is left.
+
+    It runs first in the pipeline, ahead of the isolator, and feeds both the
+    recognizer and the VAD path. Same-length contract as every
+    :class:`Enhancer`.
+
+    ``capture_time`` is the Unix time at which the first sample of ``audio``
+    was captured; the canceller uses it to line the microphone up with the
+    reference. ``None`` means "it just arrived".
+    """
+
+    @abstractmethod
+    def process(
+        self, audio: np.ndarray, capture_time: float | None = None
+    ) -> np.ndarray: ...
+
+    def stats(self) -> dict:
+        """Live measurements (convergence, delay, reference state)."""
+        return {}
 
 
 class BufferedEnhancer(Enhancer):

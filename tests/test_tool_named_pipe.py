@@ -214,10 +214,10 @@ def make_ardy_like_tool():
 
 class TestInterfaces:
     def test_every_bundled_interface_is_registered(self):
-        from named_pipes.interfaces import ARDY, BASE, CHAT, STT, TTS
+        from named_pipes.interfaces import ARDY, BASE, CHAT, PLAYBACK, STT, TTS
         from named_pipes.registry import INTERFACES
 
-        for iface in (BASE, CHAT, TTS, STT, ARDY):
+        for iface in (BASE, CHAT, TTS, STT, ARDY, PLAYBACK):
             assert INTERFACES[iface.name] is iface
 
     def test_get_interface_ardy(self):

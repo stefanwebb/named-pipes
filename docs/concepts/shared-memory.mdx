@@ -1,0 +1,110 @@
+---
+title: "Shared-memory rings"
+description: "When a pipe is the wrong shape: one audio buffer, many readers, a writer that never waits."
+icon: "arrows-spin"
+---
+
+Named pipes carry every command and event in named-pipes. One kind of data does not fit them: **audio that several processes need at once**. For that there is one more transport, `SharedAudioRing`, a ring buffer in a memory-mapped file.
+
+It is not there for speed. Speech is about 64 KB/s, and a FIFO moves that with microseconds to spare. It is there because of what a FIFO cannot do.
+
+| | Named pipe | Shared-memory ring |
+|---|---|---|
+| Readers | One per pipe; each extra reader needs its own copy | Any number, of the same bytes |
+| A read | Consumes the data | Leaves it; read any part of the recent past, again if you like |
+| A slow reader | Fills its pipe and **blocks the writer** | Loses the oldest audio; the writer never notices |
+| Writer | May block | Never blocks or waits: safe in an audio callback |
+| Carries | Messages | Samples only |
+| Wake-ups | The kernel wakes the reader | None: the reader polls, or is paced by its own audio |
+
+The ring is the data plane only. Finding it, asking what is in it and being told that something happened all stay on the pipes.
+
+## What uses it
+
+The TTS server writes **everything its loudspeaker plays** to `/tmp/tool-tts.playback.ring`, speech and the silence between it, stamped with the time each block is heard. The STT server's [echo canceller](/servers/stt-echo-cancellation) reads it to remove the agent's voice from the microphone. Both ends are optional and neither knows whether the other is running.
+
+```bash
+cpipe tts get_playback_ring
+# {"event": "playback_ring", "path": "/tmp/tool-tts.playback.ring",
+#  "sample_rate": 24000, "channels": 1, "capacity": 240000, "format": "f32le"}
+```
+
+Anything else can read the same ring at the same time: a level meter, a recorder, a lip-sync driver.
+
+```python
+from named_pipes.pipes.ring import SharedAudioRing
+
+ring = SharedAudioRing.open("/tmp/tool-tts.playback.ring")
+last_second = ring.read_latest(ring.sample_rate)        # (frames, channels) float32
+print("peak", abs(last_second).max())
+```
+
+## Lifecycle
+
+| Event | What happens |
+|---|---|
+| Server starts playing | Creates the file under a temporary name, then renames it into place, so a reader never sees half a header |
+| Reader attaches | `open()` the path, any time. No handshake, and the writer is not told |
+| Server stops | Sets the *closed* flag and deletes the file. Attached readers keep a valid mapping and see the flag |
+| Server restarts | A new file replaces the old one. Readers notice (`replaced()`) and re-open the path |
+| Server crashes | The file stays (about 1 MB). The next start replaces it. Readers see a writer that is gone |
+
+The file is `rw-------`: only the user who runs the servers can read the audio.
+
+<Note>
+The ring is a regular file, not a FIFO, so `cpipe --list` and the orphaned-pipe clean-up ignore it. It lives in `/tmp` beside the tool's pipes so that any language that can memory-map a file can read it, on macOS and Linux alike.
+</Note>
+
+## File format
+
+Everything is little-endian. The file is `128 + capacity × channels × 4` bytes.
+
+| Offset | Type | Field | |
+|---|---|---|---|
+| 0 | 8 bytes | `magic` | `NPRING01` |
+| 8 | u32 | `version` | `1` |
+| 12 | u32 | `header_size` | `128`: offset of the first sample |
+| 16 | u32 | `sample_rate` | Hz |
+| 20 | u32 | `channels` | |
+| 24 | u32 | `sample_format` | `1` = float32 |
+| 32 | u64 | `capacity` | Frames the ring holds |
+| 40 | u64 | `epoch` | Random, non-zero; differs between a ring and its replacement |
+| 48 | u64 | `writer_pid` | |
+| 64 | u32 | `seq` | Sequence lock: **odd while the writer is updating** |
+| 68 | u32 | `flags` | Bit 0: the writer closed the ring |
+| 72 | u64 | `write_pos` | Frames written since creation. Never wraps |
+| 80 | i64 | `anchor_frame` | A frame index … |
+| 88 | i64 | `anchor_time_ns` | … and the Unix time, in nanoseconds, at which it is heard. `0` = unknown |
+| 128 | f32 | samples | Frame `f`, channel `c` is at index `(f mod capacity) × channels + c` |
+
+### Reading it
+
+<Steps>
+  <Step title="Take a snapshot">
+    Read `seq`. If it is odd, retry. Read `write_pos` (and the anchor), then `seq` again. If it changed, retry.
+  </Step>
+  <Step title="Copy">
+    Frames `[write_pos − capacity, write_pos)` exist. Copy the ones you want.
+  </Step>
+  <Step title="Check you were not lapped">
+    Take another snapshot. Frames below the new `write_pos − capacity` were overwritten while you copied: throw them away.
+  </Step>
+</Steps>
+
+The writer sets `seq` odd, copies its samples, stores `write_pos` and the anchor, and sets `seq` even again. It takes no lock and makes no system call.
+
+### Time
+
+`write_pos` counts frames; the anchor ties them to the clock. Frame `f` is heard at
+
+```text
+anchor_time_ns / 1e9 + (f − anchor_frame) / sample_rate
+```
+
+The TTS server refreshes the anchor on every audio callback from the sound card's own report of when the buffer reaches the loudspeaker. That is what lets a reader in another process line the ring up with a microphone.
+
+## Reference
+
+<Card title="SharedAudioRing API" icon="layer-group" href="/reference/transport#sharedaudioring" horizontal>
+  `create`, `open`, `write`, `read`, `read_latest`, `snapshot`.
+</Card>

@@ -31,9 +31,14 @@ Or against the real servers::
 Keys: ``m`` mic, ``b`` barge-in, ``t`` swap the turn detector on the live
 server, ``i`` interrupt, ``r`` replay word timings, ``c`` clear, ``q`` quit.
 
-Barge-in is off by default with real servers, because without echo
-cancellation the microphone hears the speakers and the agent would interrupt
-itself. Turn it on (``--barge-in`` or ``b``) when you wear headphones.
+Barge-in needs the microphone not to hear the speakers, or the agent would
+interrupt itself. Start the STT server with an echo canceller and the cockpit
+turns barge-in on by itself::
+
+    cpipe --serve stt --turn smart-turn --aec kalman
+
+Without one it is off by default with real servers; turn it on (``--barge-in``
+or ``b``) when you wear headphones.
 """
 
 from __future__ import annotations
@@ -338,6 +343,7 @@ class VoiceCockpit(App):
         super().__init__()
         self.names = names or {"stt": "stt", "chat": "chat", "tts": "tts"}
         self.barge_in = barge_in
+        self._barge_in_chosen = barge_in  # set by the user, not inferred
         self.turn_model = turn_model
         self.system_prompt = system_prompt
         self.simulated = simulated
@@ -526,6 +532,12 @@ class VoiceCockpit(App):
 
     def _on_stt_pipeline(self, msg: dict) -> None:
         self.pipeline = msg.get("config") or {}
+        aec = self.pipeline.get("aec")
+        if aec and aec != "none" and not self._barge_in_chosen and not self.barge_in:
+            # The STT server cancels the speakers' echo, so speech heard while
+            # the agent talks is the user: let it interrupt.
+            self.barge_in = True
+            self._tape("app", "barge-in on", f"stt runs echo canceller '{aec}'")
 
     def _on_tts_config(self, msg: dict) -> None:
         self.tts_config = msg
@@ -739,6 +751,7 @@ class VoiceCockpit(App):
             self._send("stt", "start")
 
     def action_toggle_barge_in(self) -> None:
+        self._barge_in_chosen = True
         self.barge_in = not self.barge_in
         self._render_all()
 
@@ -905,7 +918,7 @@ class VoiceCockpit(App):
         if p:
             parts = [
                 f"{k} {p[k]}"
-                for k in ("asr", "vad", "turn", "denoiser", "isolator")
+                for k in ("aec", "asr", "vad", "turn", "denoiser", "isolator")
                 if p.get(k)
             ]
             out.append("\n" + " → ".join(parts), style="bold")
@@ -1049,7 +1062,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--barge-in",
         action="store_true",
-        help="let speech interrupt the agent (wear headphones)",
+        help="let speech interrupt the agent (wear headphones, or run the STT "
+        "server with --aec kalman, which turns this on by itself)",
     )
     parser.add_argument(
         "--turn-model",

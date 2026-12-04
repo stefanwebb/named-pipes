@@ -52,6 +52,7 @@ All four are Pydantic models in `named_pipes.interfaces`.
 | `chat` | `named_pipes.interfaces.CHAT` | [`ChatServer`](/servers/chat) |
 | `tts` | `named_pipes.interfaces.TTS` | [`TTSServer`](/servers/tts) |
 | `stt` | `named_pipes.interfaces.STT` | [`STTServer`](/servers/stt) |
+| `playback` | `named_pipes.interfaces.PLAYBACK` | [`TTSServer`](/servers/tts#playback-ring): where its [shared-memory playback ring](/concepts/shared-memory) is |
 
 `named_pipes.registry.INTERFACES` maps names to these objects, and `get_interface` looks names up there.
 

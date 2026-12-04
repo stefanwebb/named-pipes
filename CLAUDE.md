@@ -64,10 +64,12 @@ See `named-pipe-tools.md` for the full protocol specification and `docs/` for th
 
 #### Python side (`src/named_pipes/`)
 - `pipes/text.py`, `pipes/data.py`: transport layer (`TextNamedPipe`, `DataNamedPipe`, `Role`) — role-based pipe management, per-PID subscribers, background listener thread with `select`.
+- `pipes/ring.py`: `SharedAudioRing` — single-writer, multi-reader audio ring in a memory-mapped file (`/tmp/tool-{name}.playback.ring`), for audio several processes read at once. The TTS server publishes its playback there; the STT echo canceller reads it. Needs NumPy, so it is not imported by `named_pipes/__init__.py`.
 - `tools/server.py`: `ToolServer` — listens on `/tmp/tool-{name}`.  Register custom commands with `@server.handler("cmd")` (handlers take `(msg, pid)`).  Built-in: `subscribe`, `unsubscribe`, `ping`, `get_state`, `get_description`, `get_help` (serves `HELP.md` beside the subclass), `get_config`, `list_interfaces`, `get_interface`, `stop`.
 - `tools/client.py`: `ToolClient` — creates the per-PID downstream FIFO and subscribes.  Register event handlers with `@client.on("event")`.
-- `interfaces/`: Pydantic `Interface` schemas (`BASE`, `CHAT`, `TTS`, `STT`, `ARDY`); `registry.INTERFACES` must contain every interface a server advertises via `_list_interfaces()`.
+- `interfaces/`: Pydantic `Interface` schemas (`BASE`, `CHAT`, `TTS`, `STT`, `ARDY`, `PLAYBACK`); `registry.INTERFACES` must contain every interface a server advertises via `_list_interfaces()`.
 - `chat/`, `tts/`, `stt/`, `ardy/`: bundled servers (each has a Pydantic config, `launch.py` subprocess entry point, `HELP.md`).
+- `stt/aec/`: echo cancellation (`STTConfig(aec="kalman")`) — ring reference, GCC-PHAT delay tracking, frequency-domain Kalman filter, residual suppressor. Tests use simulated rooms and a simulated playback process (`tests/_stt_aec_helpers.py`).
 - `app/cli.py`, `app/tui.py`: `cpipe` CLI and Textual TUI.
 - `registry.py`: server types, backends, models, interfaces.  `utils.py`: `scan_pipes()`, `get_pids_for_pipe()` (psutil), orphan detection.
 

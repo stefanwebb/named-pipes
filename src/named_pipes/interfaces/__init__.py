@@ -9,6 +9,7 @@ from named_pipes.interfaces.ardy import ARDY
 from named_pipes.interfaces.base import BASE
 from named_pipes.interfaces.chat import CHAT
 from named_pipes.interfaces.interface import ArgSpec, CommandSpec, EventSpec, Interface
+from named_pipes.interfaces.playback import PLAYBACK
 from named_pipes.interfaces.stt import STT
 from named_pipes.interfaces.tts import TTS
 
@@ -16,6 +17,7 @@ __all__ = [
     "ARDY",
     "BASE",
     "CHAT",
+    "PLAYBACK",
     "STT",
     "TTS",
     "ArgSpec",

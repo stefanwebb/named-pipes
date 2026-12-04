@@ -20,7 +20,7 @@ import importlib
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
-Kind = Literal["asr", "vad", "turn", "denoiser", "isolator", "aligner"]
+Kind = Literal["asr", "vad", "turn", "denoiser", "isolator", "aec", "aligner"]
 
 
 @dataclass(frozen=True)
@@ -652,6 +652,30 @@ _add(
 # ---------------------------------------------------------------------------
 # API
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Echo cancellation
+# ---------------------------------------------------------------------------
+
+_add(
+    "kalman",
+    ComponentSpec(
+        kind="aec",
+        target="named_pipes.stt.aec.canceller:KalmanEchoCanceller",
+        license="n/a",
+        runtime="NumPy",
+        description=(
+            "Frequency-domain Kalman echo canceller + residual suppressor; reads the "
+            "far end from the TTS server's shared-memory playback ring. 16 ms delay."
+        ),
+        caution=(
+            "Validated on simulated rooms only. Needs a TTS server that plays through "
+            "the speakers on the same machine (aec_options={'reference': NAME} if it "
+            "is not called 'tts')."
+        ),
+    ),
+)
 
 
 def spec(kind: Kind, name: str) -> ComponentSpec:

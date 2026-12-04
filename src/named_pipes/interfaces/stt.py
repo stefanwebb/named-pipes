@@ -37,7 +37,7 @@ STT = Interface(
         ),
         CommandSpec(
             name="get_pipeline",
-            description="Describe the active pipeline (recognizer, VAD, turn detector, denoiser, isolator, endpointing).",
+            description="Describe the active pipeline (recognizer, VAD, turn detector, denoiser, isolator, echo canceller, endpointing).",
         ),
         CommandSpec(
             name="set_pipeline",
@@ -85,6 +85,17 @@ STT = Interface(
                     description="Target-speaker isolator name, or 'none'.",
                 ),
                 ArgSpec(
+                    name="aec",
+                    required=False,
+                    description="Echo canceller name ('kalman'), or 'none'.",
+                ),
+                ArgSpec(
+                    name="aec_options",
+                    type="dict",
+                    required=False,
+                    description='Echo canceller options, e.g. {"reference": "tts", "tail_ms": 192}.',
+                ),
+                ArgSpec(
                     name="vad_threshold",
                     type="float",
                     required=False,
@@ -117,7 +128,7 @@ STT = Interface(
                 ArgSpec(
                     name="kind",
                     required=False,
-                    description="One of asr, vad, turn, denoiser, isolator.",
+                    description="One of asr, vad, turn, denoiser, isolator, aec.",
                 )
             ],
         ),

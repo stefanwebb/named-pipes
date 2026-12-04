@@ -7,10 +7,12 @@ turn events to every subscriber.
 Pipe: `/tmp/tool-stt`
 
 ```
-mic ─► isolator ─┬─► recognizer (ASR) ─────────────► token / speech events
-                 └─► denoiser ─► VAD ─► end-of-turn ─► speech_start / pause / end
+mic ─► echo canceller ─► isolator ─┬─► recognizer (ASR) ─────────────► token / speech events
+                                   └─► denoiser ─► VAD ─► end-of-turn ─► speech_start / pause / end
 ```
 
+- The **echo canceller** removes what the TTS server is playing from the
+  microphone, so the agent does not hear itself.
 - The **isolator** (target-speaker extraction) feeds both paths.
 - The **denoiser** feeds only the VAD and end-of-turn path by default, because
   denoising usually hurts modern recognizers. Set `denoise_asr=True` to feed the
@@ -21,7 +23,7 @@ mic ─► isolator ─┬─► recognizer (ASR) ──────────
 - Every turn reports endpointing and latency figures on `speech_end`.
 
 Defaults: `asr="voxtral"` (vendored Voxtral Mini 4B Realtime, 6-bit MLX),
-`vad="silero"`, `turn="silence"`, no denoiser or isolator. That matches the
+`vad="silero"`, `turn="silence"`, no denoiser, isolator or echo canceller. That matches the
 behaviour before the pipeline existed.
 
 ## Components
@@ -77,6 +79,31 @@ Isolator: `voxlock` does target-speaker extraction.
 - `enroll()` with a clean clip or the `reset_speaker` command overrides the
   automatic enrollment.
 
+### Echo canceller (`aec`)
+
+`kalman` (`named_pipes.stt.aec`) removes the TTS server's voice from the
+microphone, so the VAD does not open a turn on the agent's own speech and users
+can interrupt without headphones.
+
+- It reads what the loudspeaker plays from the TTS server's shared-memory
+  playback ring (`/tmp/tool-tts.playback.ring`, see `named_pipes.pipes.ring`),
+  resamples it to 16 kHz and lines it up with the microphone: by timestamps
+  first, then by measuring the echo's delay in the audio (GCC-PHAT).
+- A partitioned-block frequency-domain Kalman filter subtracts the predicted
+  echo; a residual suppressor removes what a linear model cannot, and refills
+  it with noise at the room's level.
+- NumPy only. 16 ms delay, about 3% of a core while the agent speaks, close to
+  nothing otherwise.
+- `aec_options`: `reference` (TTS server name or ring path, default `"tts"`),
+  `tail_ms` (192), `suppress` (true), `over` (3.0), `floor_db` (-30),
+  `comfort_noise` (true).
+- `get_stats` reports `aec`: `erle_db`, `attenuation_db`, `bulk_delay_ms`,
+  `realignments`, `rescues`, `restarts` and the reference's state.
+- It re-opens the filter when it hears an echo that is not being cancelled
+  (sound moved from headphones to the loudspeaker) and starts it over if it
+  ever makes the microphone louder.
+- Tested on simulated rooms only (`tests/test_stt_aec_*.py`).
+
 ### Measured on a 16 GB M5
 
 These numbers come from macOS `say` clips, which are out of domain for most of
@@ -126,7 +153,7 @@ work immediately.
 | `set_pipeline` | any `PipelineConfig` field | Swap components or parameters on a live server. Fields not given are kept. It pauses, reloads, then resumes |
 | `list_components` | `kind?` | Registry catalogue, optionally for one kind |
 | `reset_speaker` | — | Make the isolator forget the enrolled speaker |
-| `get_stats` | — | Cumulative per-stage compute and RTF |
+| `get_stats` | — | Cumulative per-stage compute and RTF; `aec` measurements when an echo canceller runs |
 
 **Broadcast events**
 
@@ -166,7 +193,7 @@ Extends `PipelineConfig` (`named_pipes.stt.pipeline`) with server-level settings
 | Field | Default | Description |
 |---|---|---|
 | `asr` / `vad` / `turn` | `"voxtral"` / `"silero"` / `"silence"` | Component names |
-| `denoiser` / `isolator` | `None` | Optional component names |
+| `denoiser` / `isolator` / `aec` | `None` | Optional component names |
 | `<kind>_model` | `None` | Override the component's default model |
 | `<kind>_options` | `{}` | Extra constructor kwargs for the component |
 | `denoise_asr` | `False` | Also feed denoised audio to the recognizer |
