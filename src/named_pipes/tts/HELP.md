@@ -32,10 +32,15 @@ Pipe: `/tmp/tool-tts`
 | `is_speaking` | `{"cmd": "is_speaking"}` | `{"event": "is_speaking", "speaking": <bool>}` |
 | `get_metrics` | `{"cmd": "get_metrics"}` | `{"event": "metrics", "metrics": {...}}` |
 | `list_models` | `{"cmd": "list_models"}` | `{"event": "models", "models": [...], "current": "<alias>"}` |
+| `get_playback_ring` | `{"cmd": "get_playback_ring"}` | `{"event": "playback_ring", "path": "/tmp/tool-tts.playback.ring", "sample_rate": 24000, "channels": 1, "capacity": 240000, "format": "f32le"}`; `"path": null` when not publishing |
 
 Every request also carries `"pid": <int>`.
 
 `clone_voice` works only with models that support cloning. Some need the reference transcript (`text`); Phonon takes a `.safetensors` voice file instead of a recording. Cloned voices are saved under `~/.cache/named-pipes/voices/` and can be selected with `set_voice`.
+
+## Playback ring
+
+Everything the speakers play (speech and the silence between) is also written to a shared-memory ring, a memory-mapped file any process can read without consuming it. The STT server's echo canceller (`cpipe --serve stt --aec kalman`) uses it to remove this server's voice from the microphone. `get_playback_ring` says where it is; there is none without speakers or with `playback_ring: false`.
 
 ## Broadcast events
 

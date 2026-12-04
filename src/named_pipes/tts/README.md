@@ -11,13 +11,15 @@ text / speak ─► normaliser ─► chunker ─► SynthesisWorker (one owner 
                                               │ backend.synthesize()
                                               ▼
                                   SpeakerPlayer (sounddevice) ─► speakers
+                                        └─► playback ring (shared memory) ─► echo canceller, …
                                   "audio" events             ─► subscribed clients
 ```
 
 - **Normaliser** (`normalize.py`) — strips Markdown, code fences, links and emoji; turns bare URLs into their domain; spells out numbers, years, ordinals, percentages and currency for English. Skipped for models that normalise text themselves (Phonon).
 - **Chunker** (`chunker.py`) — releases the first clause of an utterance early (at `, ; : —` once it has `first_chunk_min_words` words), then whole sentences. Abbreviations and decimals don't split.
 - **SynthesisWorker** (`worker.py`) — owns the backend. It loads, warms up and synthesises on one dedicated thread, because MLX keeps its GPU stream per thread. `cancel` bumps a generation counter: queued work is dropped and the running chunk stops.
-- **Players** (`audio.py`) — `SpeakerPlayer` plays at exactly real time, pads underruns with silence, resamples if the model's rate differs from the device's, and can be cleared mid-sentence. `NullPlayer` is used when speakers are off.
+- **Players** (`audio.py`) — `SpeakerPlayer` plays at exactly real time, pads underruns with silence, resamples if the model's rate differs from the device's, and can be cleared mid-sentence. `NullPlayer` is used when speakers are off. `SpeakerPlayer.tap` receives every block exactly as it goes to the device, with the time it will be heard.
+- **Playback ring** — the server points that tap at a `SharedAudioRing` (`named_pipes.pipes.ring`) at `/tmp/tool-NAME.playback.ring`: a memory-mapped file holding the last `playback_ring_seconds` of what the speakers played, silence included. The audio callback writes to it without ever blocking, and any number of processes read it without consuming it. The STT server's echo canceller (`STTConfig(aec="kalman")`) uses it to remove this server's voice from the microphone. `get_playback_ring` reports the path; the server advertises the `playback` interface.
 
 ## Models and backends
 
@@ -41,6 +43,8 @@ Several of the strongest models have restrictive licences: `voxtral` (CC BY-NC),
 | `model` | `"kokoro"` | Catalogue alias or Hugging Face id (`model_id` is accepted as a deprecated alias) |
 | `voice` / `lang` / `speed` | model default / model default / `1.0` | Initial voice settings (`set_voice` changes them) |
 | `play_audio` | `True` | Play through the speakers; `False` for headless or PCM-only use |
+| `playback_ring` | `True` | Publish what the speakers play to a shared-memory ring (no effect without speakers) |
+| `playback_ring_seconds` | `10.0` | Audio the ring holds |
 | `sample_rate` | `None` | Output device rate; `None` uses the model's native rate |
 | `blocksize` | `1024` | `sounddevice` block size |
 | `isolate` | `False` | Run the backend in a child process |

@@ -162,6 +162,16 @@ Speech-to-text interface (`named_pipes.stt`). Streams transcripts from the micro
 
 ---
 
+### `PLAYBACK`
+
+Shared-memory playback tap, implemented by `TTSServer`. The server writes what it plays through the loudspeaker to a ring any process can read (`named_pipes.pipes.ring.SharedAudioRing`); this interface says where the ring is.
+
+| Command | Reply event | Description |
+|---|---|---|
+| `get_playback_ring` | `playback_ring` | `path`, `sample_rate`, `channels`, `capacity`, `format` (`f32le`); `path` is null when not publishing |
+
+---
+
 ### `ARDY`
 
 Autoregressive motion diffusion (`named_pipes.ardy`). The server is a stateless evaluator; the client owns session state and drives the denoising loop. Tensors travel as `{"b64": ..., "shape": [...], "dtype": "float32"}`. Every command accepts an optional `req_id` that the server echoes on its reply. See [`ardy/README.md`](../ardy/README.md).

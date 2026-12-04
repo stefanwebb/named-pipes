@@ -11,6 +11,11 @@ Pipeline:
     text / speak  → [normaliser + chunker] → SynthesisWorker (owner thread)
                   → backend.synthesize()   → audio player (speakers)
                                            → "audio" events (PCM to clients)
+                           speakers ──────→ playback ring (shared memory)
+
+What the speakers play is also published to a shared-memory ring
+(``/tmp/tool-NAME.playback.ring``, see ``named_pipes.pipes.ring``), which is
+how the STT server's echo canceller knows what to remove from the microphone.
 
 The server is a protocol front end. Synthesis runs behind a pluggable
 backend (``named_pipes.tts.backends``) chosen from the model catalogue
@@ -20,7 +25,7 @@ on Linux, or a test-tone backend.
 
 Commands (in addition to ToolServer builtins):
     text, flush, speak, cancel, set_voice, list_voices, clone_voice,
-    set_output, is_speaking, get_metrics, list_models
+    set_output, is_speaking, get_metrics, list_models, get_playback_ring
 See HELP.md for the wire format.
 """
 
@@ -37,6 +42,7 @@ from enum import Enum
 import numpy as np
 from pydantic import BaseModel, field_validator, model_validator
 
+from named_pipes.pipes.ring import SharedAudioRing, ring_path
 from named_pipes.tools.server import ToolServer, ToolState
 from named_pipes.tts.audio import NullPlayer, SpeakerPlayer
 from named_pipes.tts.backends import create_backend
@@ -82,6 +88,10 @@ class TTSConfig(BaseModel):
     blocksize: int = 1024
     play_audio: bool = True  # False: no speakers (PCM-over-pipe or headless)
     output_device: int | str | None = None
+    # Publish what the speakers play to a shared-memory ring, so an echo
+    # canceller (STTConfig(aec="kalman")) can remove it from the microphone.
+    playback_ring: bool = True
+    playback_ring_seconds: float = 10.0  # audio the ring holds
     isolate: bool = False  # run the model in a child process
     warmup: bool = True
     normalize: bool = True  # strip markdown/URLs; spell out numbers (English)
@@ -156,6 +166,7 @@ class TTSServer(ToolServer):
         self._last_metrics: dict | None = None
         self._idle_timer: threading.Timer | None = None
         self._is_speaking = False
+        self._ring: SharedAudioRing | None = None
         self._state_value = TTSState.LOADING
 
         for cmd, fn in {
@@ -170,6 +181,7 @@ class TTSServer(ToolServer):
             "is_speaking": self._handle_is_speaking,
             "get_metrics": self._handle_get_metrics,
             "list_models": self._handle_list_models,
+            "get_playback_ring": self._handle_get_playback_ring,
         }.items():
             self.handler(cmd)(fn)
 
@@ -230,7 +242,7 @@ class TTSServer(ToolServer):
             self.set_state(state)
 
     def _list_interfaces(self) -> list[str]:
-        return super()._list_interfaces() + ["tts"]
+        return super()._list_interfaces() + ["tts", "playback"]
 
     def _get_config(self) -> dict:
         return {
@@ -247,6 +259,7 @@ class TTSServer(ToolServer):
             "device": self.profile.device,
             "isolate": self.config.isolate,
             "play_audio": self.config.play_audio,
+            "playback_ring": self._ring.path if self._ring is not None else None,
         }
 
     def wait_until_ready(self, timeout: float | None = None) -> bool:
@@ -270,8 +283,26 @@ class TTSServer(ToolServer):
             self._log(f"Audio output unavailable ({exc}); speakers off.", force=True)
             self._player = NullPlayer(self._on_speech_start, self._on_speech_end)
             self._player.start(rate)
+        self._open_playback_ring(rate)
         self._log(f"Ready: {self.profile.alias} at {rate} Hz.")
         self._set_tts_state(TTSState.IDLE)
+
+    def _open_playback_ring(self, rate: int) -> None:
+        """Publish what the speakers play, if there are speakers."""
+        if not self.config.playback_ring or not isinstance(self._player, SpeakerPlayer):
+            return
+        try:
+            ring = SharedAudioRing.create(
+                ring_path(self._tool_name),
+                rate,
+                seconds=self.config.playback_ring_seconds,
+            )
+        except (OSError, ValueError) as exc:
+            self._log(f"Playback ring unavailable ({exc}).", force=True)
+            return
+        self._ring = ring
+        self._player.tap = ring.write
+        self._log(f"Publishing playback to {ring.path}.")
 
     def _on_error(self, where: str, exc: BaseException) -> None:
         message = f"{where} failed: {type(exc).__name__}: {exc}"
@@ -571,6 +602,21 @@ class TTSServer(ToolServer):
     def _handle_get_metrics(self, _msg: dict, pid: int | None) -> None:
         self.send_event("metrics", pid, metrics=self._last_metrics)
 
+    def _handle_get_playback_ring(self, _msg: dict, pid: int | None) -> None:
+        ring = self._ring
+        if ring is None:
+            self.send_event("playback_ring", pid, path=None)
+            return
+        self.send_event(
+            "playback_ring",
+            pid,
+            path=ring.path,
+            sample_rate=ring.sample_rate,
+            channels=ring.channels,
+            capacity=ring.capacity,
+            format="f32le",
+        )
+
     def _handle_list_models(self, _msg: dict, pid: int | None) -> None:
         self.send_event(
             "models",
@@ -591,4 +637,8 @@ class TTSServer(ToolServer):
         self._cancel_idle_timer()
         self._worker.stop()
         self._player.close()
+        if self._ring is not None:
+            self._player.tap = None
+            self._ring.close()
+            self._ring = None
         super()._close()
