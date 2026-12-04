@@ -41,6 +41,7 @@ Starts a server with its default config and blocks until it's stopped (Ctrl+C or
     ```bash
     cpipe --serve stt
     cpipe --serve stt --asr nemotron-en --turn smart-turn --denoiser gtcrn
+    cpipe --serve stt --aec kalman      # cancel the TTS server's echo
     cpipe --serve stt --align
     cpipe --serve stt --aligner ctc-en
     cpipe --serve stt --stt-json '{"pause_ms": 150, "max_silence_ms": 800}'
@@ -52,6 +53,7 @@ Starts a server with its default config and blocks until it's stopped (Ctrl+C or
     <ParamField query="--turn" type="NAME">End-of-turn detector.</ParamField>
     <ParamField query="--denoiser" type="NAME">Denoiser for the VAD/turn path.</ParamField>
     <ParamField query="--isolator" type="NAME">Target-speaker isolator.</ParamField>
+    <ParamField query="--aec" type="NAME">[Echo canceller](/servers/stt-echo-cancellation) (`kalman`): removes the TTS server's voice from the microphone.</ParamField>
     <ParamField query="--align" type="flag">Attach forced-alignment word timestamps to `speech` events.</ParamField>
     <ParamField query="--aligner" type="NAME">`qwen3`, `qwen3-8bit`, `ctc-en` or `mms`. Implies `--align`.</ParamField>
     <ParamField query="--stt-json" type="JSON">Any other `STTConfig` fields, as a JSON object.</ParamField>

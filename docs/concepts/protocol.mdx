@@ -129,6 +129,17 @@ The downstream direction needs no PID because each client has a dedicated pipe.
 In practice the bundled servers send audio and tensors inside JSON as base64 (for example the TTS `audio` event and Ardy's `{"b64", "shape", "dtype"}` tensors), so a single text pipe carries everything.
 </Tip>
 
+## Shared-memory rings
+
+Audio that several processes read at once does not travel on a pipe. A server that implements the `playback` interface writes it to a memory-mapped ring and tells clients where it is:
+
+```json
+{"pid": 1234, "cmd": "get_playback_ring"}
+{"event": "playback_ring", "path": "/tmp/tool-tts.playback.ring", "sample_rate": 24000, "channels": 1, "capacity": 240000, "format": "f32le"}
+```
+
+`path` is `null` when the server is not publishing. Reading the ring needs no further messages; the file format is specified in [Shared-memory rings](/concepts/shared-memory#file-format). A client that does not need the audio can ignore all of this.
+
 ## Implementing a client from scratch
 
 A minimal client in any language:

@@ -20,7 +20,7 @@ Top-level package for low-latency inter-process communication (IPC) via named pi
 
 | Module | Description |
 |---|---|
-| [`pipes`](pipes/README.md) | Low-level FIFO transport (`DataNamedPipe`, `TextNamedPipe`) |
+| [`pipes`](pipes/README.md) | Low-level transport: FIFOs (`DataNamedPipe`, `TextNamedPipe`) and the shared-memory audio ring (`pipes.ring.SharedAudioRing`) |
 | [`tools`](tools/README.md) | Named Pipe Tools protocol (`ToolServer`, `ToolClient`) |
 | [`interfaces`](interfaces/README.md) | Interface/schema definitions for commands and events |
 | [`chat`](chat/README.md) | LLM chat inference server |
