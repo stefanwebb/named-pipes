@@ -1,6 +1,6 @@
 # stt — real-time speech-to-text over a named pipe
 
-Captures audio from a microphone, runs it through a configurable voice pipeline (isolator → denoiser → VAD → streaming recognizer → end-of-turn), and broadcasts transcripts and turn events to every subscriber. The default pipeline is Voxtral Mini 4B Realtime (MLX), Silero VAD and silence endpointing; `get_pipeline` reports the loaded components.
+Captures audio from a microphone, runs it through a configurable voice pipeline (echo canceller → isolator → denoiser → VAD → streaming recognizer → end-of-turn), and broadcasts transcripts and turn events to every subscriber. The default pipeline is Voxtral Mini 4B Realtime (MLX), Silero VAD and silence endpointing; `get_pipeline` reports the loaded components.
 
 Pipe: `/tmp/tool-stt`
 
@@ -32,7 +32,9 @@ Every request also carries `"pid": <int>`.
 | `set_pipeline` | `{"cmd": "set_pipeline", "asr": "nemotron-3.5", "turn": "smart-turn-mlx"}` (any subset) | `pipeline`; the server pauses, reloads, then resumes |
 | `list_components` | `{"cmd": "list_components", "kind": "asr"}` (`kind` optional) | `{"event": "components", "components": {kind: {name: spec}}}` |
 | `reset_speaker` | `{"cmd": "reset_speaker"}` | `{"event": "speaker_reset"}` |
-| `get_stats` | `{"cmd": "get_stats"}` | `{"event": "stats", "stats": {...}}` |
+| `get_stats` | `{"cmd": "get_stats"}` | `{"event": "stats", "stats": {...}}`; with an echo canceller, `stats.aec` holds its live measurements |
+
+To stop the server hearing the TTS server's voice (so users can interrupt without headphones), run it with an echo canceller: `{"cmd": "set_pipeline", "aec": "kalman"}` or `cpipe --serve stt --aec kalman`. `stats.aec.reference.connected` says whether it found the TTS server's playback ring.
 
 ## Broadcast events
 

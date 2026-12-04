@@ -8,12 +8,13 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 Barge-in: stop the TTS server as soon as the user starts talking.
 
 Subscribes to the STT server's ``speech_start`` event and sends ``cancel``
-to the TTS server. While the TTS is speaking, STT output is ignored so the
-assistant does not transcribe its own voice (a half-duplex stand-in until
-echo cancellation exists).
+to the TTS server. The STT server's echo canceller (``--aec kalman``) removes
+the TTS server's voice from the microphone, so a ``speech_start`` while the
+agent talks is the user. Without it, wear headphones, or the agent interrupts
+itself. Transcripts that arrive while the TTS is speaking are still ignored.
 
     cpipe --serve tts                    # Terminal 1
-    cpipe --serve stt                    # Terminal 2
+    cpipe --serve stt --aec kalman       # Terminal 2
     python src/examples/tts_barge_in.py  # Terminal 3
     cpipe tts speak -d "A long answer you can interrupt by speaking." --no-wait
 """
