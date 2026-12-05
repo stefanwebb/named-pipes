@@ -328,6 +328,12 @@ def test_keys_drive_the_live_servers():
                 # A reply already under way finishes first; then the banner
                 # shows the closed microphone.
                 assert await _until(pilot, lambda: app.phase() == "muted")
+
+                # While the app closes, the redraw timer and late pipe events
+                # can still arrive after the widgets are gone: both are ignored.
+                await app.query("#banner").remove()
+                app._tick()
+                app.on_pipe_event(cockpit.PipeEvent("stt", {"event": "pong"}))
         finally:
             app.shutdown()
             world.close()

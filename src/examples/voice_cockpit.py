@@ -55,6 +55,7 @@ from rich.table import Table
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.message import Message
 from textual.widgets import Footer, RichLog, Static
 
@@ -472,6 +473,12 @@ class VoiceCockpit(App):
     # --- event dispatch (UI thread) ---
 
     def on_pipe_event(self, event: PipeEvent) -> None:
+        try:
+            self._dispatch(event)
+        except NoMatches:
+            pass  # an event that arrived while the app was closing
+
+    def _dispatch(self, event: PipeEvent) -> None:
         source, msg = event.source, event.msg
         name = msg.get("event", "")
         self._log_event(source, name, msg)
@@ -846,9 +853,12 @@ class VoiceCockpit(App):
 
     def _tick(self) -> None:
         self._frame += 1
-        self._render_banner()
-        if self._replay_t0 is not None:
-            self._render_words()
+        try:
+            self._render_banner()
+            if self._replay_t0 is not None:
+                self._render_words()
+        except NoMatches:
+            pass  # the timer can fire once more after the widgets are removed
 
     def _render_all(self) -> None:
         self._render_banner()
