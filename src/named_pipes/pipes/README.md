@@ -71,7 +71,7 @@ Abstract base class for binary frames, with the same subscriber model. Subclasse
 |---|---|
 | `send_data(data, pid=None)` | Server: to one subscriber or all. Client: upstream, PID prepended automatically |
 | `broadcast_data(data)` | Server: to every subscriber |
-| `recv_data()` | Read one frame → `(pid, bytes)` |
+| `recv_data()` | Read one whole frame → `(pid, bytes)`, however many reads the pipe takes |
 | `listen_data()` / `stop_data()` | Start / stop the data listener thread |
 
 Method names are suffixed `_data` so a class can inherit from both `TextNamedPipe` and `DataNamedPipe`.

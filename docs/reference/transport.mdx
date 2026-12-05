@@ -77,7 +77,7 @@ DataNamedPipe(pipe_name: str = "/tmp/pipe_data", role: Role = Role.SERVER, pid: 
 <ResponseField name="data_handler_fn(data: bytes, pid: int | None)" type="abstract">Called for each frame.</ResponseField>
 <ResponseField name="send_data(data: bytes, pid: int | None = None)" type="method">Server: to one subscriber or all. Client: upstream, with the PID prepended automatically.</ResponseField>
 <ResponseField name="broadcast_data(data: bytes)" type="method">Server: to every subscriber.</ResponseField>
-<ResponseField name="recv_data() -> (pid, bytes)" type="method">Reads one frame.</ResponseField>
+<ResponseField name="recv_data() -> (pid, bytes)" type="method">Reads one whole frame, however many reads the pipe takes: a frame larger than the pipe buffer (16 to 64 KiB) arrives in pieces.</ResponseField>
 <ResponseField name="listen_data() / stop_data()" type="method">Start and stop the data listener thread.</ResponseField>
 
 Method names are prefixed (`*_data`) so one class can inherit from both `TextNamedPipe` and `DataNamedPipe` and run a text pipe and a data pipe side by side.
