@@ -4,7 +4,7 @@ import os
 import struct
 import subprocess
 import sys
-import threading
+import time
 
 import numpy as np
 import pytest
@@ -135,38 +135,121 @@ def test_anchor_maps_frames_to_time(path):
         assert snap.frame_at(100.5, 24000) == pytest.approx(12000.0, abs=1e-3)
 
 
-def test_concurrent_reads_never_return_torn_or_stale_frames(path):
-    """A reader racing the writer gets real frames or zeros — never a mix."""
-    capacity, block = 4096, 256
-    w = SharedAudioRing.create(path, 16000, capacity=capacity)
-    r = SharedAudioRing.open(path)
-    stop = threading.Event()
-
-    def write():
+def test_a_write_during_a_read_costs_only_the_overwritten_frames(path, monkeypatch):
+    """The writer lands between the reader's look at the header and its copy."""
+    capacity, block, n = 4096, 256, 2048
+    with (
+        SharedAudioRing.create(path, 16000, capacity=capacity) as w,
+        SharedAudioRing.open(path) as r,
+    ):
         pos = 0
-        while not stop.is_set():
-            w.write(ramp(pos, block))
-            pos += block
 
-    t = threading.Thread(target=write)
-    t.start()
-    try:
-        checked = 0
-        for _ in range(3000):
-            pos = r.write_pos
-            # Reach back to the oldest frames, where the writer is about to land.
+        def write(blocks):
+            nonlocal pos
+            for _ in range(blocks):
+                w.write(ramp(pos, block))
+                pos += block
+
+        write(2 * capacity // block)  # the ring has wrapped
+        snapshot = r.snapshot
+
+        def read_while_writing(blocks):
+            # read() looks at the header once before copying and once after;
+            # the writer lands in between.
+            looks = 0
+
+            def racing_snapshot():
+                nonlocal looks
+                looks += 1
+                snap = snapshot()
+                if looks == 1:
+                    write(blocks)
+                return snap
+
+            # Reach back to the oldest frames, where the writer lands next.
             start = pos - capacity + 64
-            data, lo, hi = r.read(start, 2048)
-            if hi > lo:
+            monkeypatch.setattr(r, "snapshot", racing_snapshot)
+            data, lo, hi = r.read(start, n)
+            monkeypatch.setattr(r, "snapshot", snapshot)
+            assert looks == 2
+            return start, data, lo, hi
+
+        # Blocks written mid-read: none, some of the window, all but its last
+        # 64 frames, all of it, and more than the whole ring.
+        for blocks in (0, 1, 3, 8, 9, 16, 40):
+            start, data, lo, hi = read_while_writing(blocks)
+            survivors = max(0, n - max(0, blocks * block - 64))
+            assert hi - lo == survivors, blocks
+            if survivors:
+                assert hi == start + n
                 got = data[lo - start : hi - start, 0]
-                assert np.array_equal(got, ramp(lo, hi - lo)), (lo, hi)
-                checked += hi - lo
-        assert checked > 0
+                assert np.array_equal(got, ramp(lo, survivors)), blocks
+            assert not data[: lo - start].any(), blocks  # lost frames are zero
+
+
+#: Frames hold their index modulo this, so they stay exact in float32 however
+#: long the writer runs. It is not a multiple of the ring's capacity, so a
+#: frame from another lap is always visible.
+_PERIOD = 8_388_593
+
+#: A writer in a process of its own, paced roughly like an audio callback.
+_WRITER = """
+import sys, time
+import numpy as np
+from named_pipes.pipes.ring import SharedAudioRing
+
+path, capacity, block, period = sys.argv[1], *map(int, sys.argv[2:])
+with SharedAudioRing.create(path, 16000, capacity=capacity) as w:
+    pos = 0
+    while True:
+        w.write((np.arange(pos, pos + block) % period).astype(np.float32))
+        pos += block
+        if pos == 2 * capacity:
+            print("wrapped", flush=True)
+        time.sleep(0.00005)
+"""
+
+
+def test_concurrent_reads_never_return_torn_or_stale_frames(path):
+    """A reader racing the writer gets real frames or zeros — never a mix.
+
+    The writer runs in another process: two threads of one interpreter take
+    turns, so a writer thread never lands in the middle of a read.
+    """
+    capacity, block = 4096, 256
+    writer = subprocess.Popen(
+        [sys.executable, "-c", _WRITER, path, str(capacity), str(block), str(_PERIOD)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        # The oldest frames exist only once the ring has wrapped.
+        if writer.stdout.readline().strip() != "wrapped":
+            pytest.fail(f"the writer did not start: {writer.communicate()[1]}")
+
+        with SharedAudioRing.open(path) as r:
+            deadline = time.monotonic() + 30
+            checked = moves = 0
+            last = -1
+            while moves < 2000 and time.monotonic() < deadline:
+                pos = r.write_pos
+                moves += pos != last
+                last = pos
+                # Reach back to the oldest frames, where the writer lands next.
+                start = pos - capacity + 64
+                data, lo, hi = r.read(start, 2048)
+                if hi > lo:
+                    got = data[lo - start : hi - start, 0]
+                    want = (np.arange(lo, hi) % _PERIOD).astype(np.float32)
+                    assert np.array_equal(got, want), (lo, hi)
+                    checked += hi - lo
+                assert not data[: lo - start].any(), (lo, hi)
+            assert moves >= 2000, "the writer did not keep moving under the reader"
+            assert checked > 0
     finally:
-        stop.set()
-        t.join()
-        r.close()
-        w.close()
+        writer.kill()
+        writer.communicate()
 
 
 def test_another_process_reads_the_ring(path):
