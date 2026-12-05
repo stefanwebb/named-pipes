@@ -9,7 +9,10 @@ Unit tests for chat_named_pipe.ChatNamedPipe (backends stubbed, no real FIFOs).
 """
 
 import sys
+import threading
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from named_pipes.pipes import text as text_named_pipe
 
@@ -20,8 +23,23 @@ sys.modules.setdefault("vllm", mock_vllm)
 from named_pipes.chat import Backend, ChatConfig, ChatServer
 
 # ---------------------------------------------------------------------------
-# Helper
+# Helpers
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _fresh_vllm_mock():
+    """Every test shares one stub: forget the calls the last test made."""
+    mock_vllm.reset_mock()
+
+
+def run_chat(pipe, msg):
+    """Send a ``chat`` command and wait for the inference thread it starts."""
+    before = set(threading.enumerate())
+    pipe._handlers["chat"](msg, msg["pid"])
+    for thread in set(threading.enumerate()) - before:
+        thread.join(5)
+        assert not thread.is_alive(), "inference did not finish"
 
 
 def make_chat_pipe(
@@ -31,7 +49,11 @@ def make_chat_pipe(
     template_kwargs=None,
     **chatconfig_kwargs,
 ):
-    """Return a ChatNamedPipe with filesystem and backend calls patched."""
+    """Return a loaded ChatServer with filesystem and backend calls patched.
+
+    The server loads its model on a background thread; this waits for it, so
+    a test never looks at the backend before it exists.
+    """
     if backend is Backend.VLLM:
         mock_output = MagicMock()
         mock_output.outputs[0].text = reply
@@ -58,6 +80,7 @@ def make_chat_pipe(
         ),
     ):
         pipe = ChatServer(config)
+        assert pipe._model_ready.wait(5), "model did not load"
     return pipe
 
 
@@ -89,14 +112,13 @@ class TestChatNamedPipe:
 
         conversation = [{"role": "user", "content": "What is 2+2?"}]
         msg = {"pid": 1, "cmd": "chat", "messages": conversation}
-        pipe._handlers["chat"](msg, 1)
+        run_chat(pipe, msg)
 
         call_args = mock_vllm.LLM.return_value.chat.call_args
         passed_messages = call_args[0][0]
         assert passed_messages == conversation
 
     def test_sampling_params_forwarded(self):
-        mock_vllm.reset_mock()
         make_chat_pipe(backend_kwargs={"temperature": 0.7, "max_tokens": 256})
 
         mock_vllm.SamplingParams.assert_called_once_with(
@@ -104,9 +126,7 @@ class TestChatNamedPipe:
         )
 
     def test_template_kwargs_reach_vllm(self):
-        mock_vllm.reset_mock()
         pipe = make_chat_pipe(template_kwargs={"enable_thinking": False})
-        assert pipe._model_ready.wait(2)
 
         pipe._infer([{"role": "user", "content": "Hi"}])
 
@@ -114,9 +134,7 @@ class TestChatNamedPipe:
         assert kwargs == {"chat_template_kwargs": {"enable_thinking": False}}
 
     def test_no_template_kwargs_by_default(self):
-        mock_vllm.reset_mock()
         pipe = make_chat_pipe()
-        assert pipe._model_ready.wait(2)
 
         pipe._infer([{"role": "user", "content": "Hi"}])
 
@@ -132,7 +150,6 @@ class TestChatNamedPipe:
             pipe = make_chat_pipe(
                 backend=Backend.MLX_LM, template_kwargs={"enable_thinking": False}
             )
-            assert pipe._model_ready.wait(2)
         pipe._infer(messages)
 
         tokenizer.apply_chat_template.assert_called_once_with(
@@ -144,7 +161,7 @@ class TestChatNamedPipe:
         pipe.send_response = MagicMock()
 
         msg = {"pid": 1, "cmd": "chat"}
-        pipe._handlers["chat"](msg, 1)
+        run_chat(pipe, msg)
 
         call_args = mock_vllm.LLM.return_value.chat.call_args
         passed_messages = call_args[0][0]
