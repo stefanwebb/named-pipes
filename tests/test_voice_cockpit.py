@@ -220,6 +220,27 @@ def test_silence_endpointing_splits_the_same_sentence():
     assert ends[0]["endpoint_ms"] > 2 * sim.PAUSE_MS
 
 
+def test_scripted_user_gives_a_slow_client_real_time():
+    """A fast script must not give up on a client that reacts in real time."""
+    world = sim.SimWorld(prefix=_prefix("w"), speed=50.0, loop=False)
+    try:
+        # One simulated second is 20 ms at this speed; the client takes 300 ms.
+        reacted = threading.Event()
+        timer = threading.Timer(0.3, reacted.set)
+        timer.start()
+        assert world._wait(reacted.is_set, timeout=1)
+        timer.join()
+
+        # An answer that began before the user's last turn ended, still
+        # playing or just cut off by a barge-in, is not the answer to it.
+        world.tts.last_start, world.stt.last_end = 10.0, 12.0
+        assert not world._answer_started()
+        world.tts.last_start = 12.5
+        assert world._answer_started()
+    finally:
+        world.close()
+
+
 # ---------------------------------------------------------------------------
 # The app, headless, against the scripted servers
 # ---------------------------------------------------------------------------

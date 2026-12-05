@@ -27,6 +27,7 @@ from __future__ import annotations
 import itertools
 import threading
 import time
+from collections.abc import Callable
 from typing import Self
 
 from named_pipes.tools.server import ToolServer
@@ -78,6 +79,9 @@ TURN_DETECTORS = {
 MAX_SILENCE_MS = 700  # endpoint delay with turn="silence"
 PAUSE_MS = 200  # silence before the turn model is asked
 MID_TURN_PAUSE_S = 1.3  # how long the scripted user stops mid-sentence
+#: Real seconds the scripted user always allows a client to react, however
+#: fast the script runs: a client works in real time, not simulated time.
+REACTION_FLOOR_S = 5.0
 
 
 class _SimServer(ToolServer):
@@ -137,6 +141,8 @@ class SimSTT(_SimServer):
         self.turn = "smart-turn"
         self.listening = threading.Event()
         self.turns = 0
+        #: ``time.monotonic()`` when the last turn ended.
+        self.last_end = 0.0
         self.set_state(_State("ready"))
         for cmd in (
             "start",
@@ -305,6 +311,7 @@ class SimSTT(_SimServer):
             if self._sleep((endpoint_ms + flush_ms) / 1000):
                 return
         self.turns += 1
+        self.last_end = time.monotonic()  # before the event: a reply comes after
         self.send_event(
             "speech_end",
             reason=reason,
@@ -423,6 +430,8 @@ class SimTTS(_SimServer):
         self._utt: _Utterance | None = None
         self._last_metrics: dict | None = None
         self.speaking = threading.Event()
+        #: ``time.monotonic()`` when the last utterance started playing.
+        self.last_start = 0.0
         self.set_state(_State("idle"))
         for cmd in ("text", "flush", "speak", "cancel", "is_speaking", "get_metrics"):
             self.handler(cmd)(getattr(self, f"_handle_{cmd}"))
@@ -507,7 +516,10 @@ class SimTTS(_SimServer):
                 ready = len(words) if flushed else len(words) - 1
                 if spoken < ready and not started:
                     started = True
+                    # In this order: once `last_start` moves, `speaking` is
+                    # already set, so a waiter never sees the gap between them.
                     self.speaking.set()
+                    self.last_start = time.monotonic()
                     self.send_event("speech_start", utterance_id=utt.uid)
                 if flushed and not reported:
                     reported = True
@@ -594,28 +606,40 @@ class SimWorld:
     def _sleep(self, seconds: float) -> bool:
         return self._halt.wait(seconds / self.speed)
 
-    def _wait(self, event: threading.Event, value: bool, timeout: float) -> bool:
-        """Wait in simulated time until *event* is *value*. False on timeout."""
-        deadline = time.monotonic() + timeout / self.speed
-        while event.is_set() is not value:
+    def _wait(self, condition: Callable[[], bool], timeout: float) -> bool:
+        """Wait until *condition* holds. False on timeout or shutdown.
+
+        *timeout* is in simulated seconds, but is never shorter than
+        ``REACTION_FLOOR_S`` of real time: what is waited for depends on a
+        client, which does not react faster because the script runs faster.
+        """
+        deadline = time.monotonic() + max(timeout / self.speed, REACTION_FLOOR_S)
+        while not condition():
             if self._halt.is_set() or time.monotonic() > deadline:
                 return False
             time.sleep(0.01)
         return True
 
+    def _answer_started(self) -> bool:
+        """The assistant has begun speaking its reply to the user's last turn."""
+        return self.tts.last_start > self.stt.last_end
+
+    def _silent(self) -> bool:
+        return not self.tts.speaking.is_set()
+
     def _run_user(self) -> None:
         while not self._halt.is_set():
             # Wait for a client to send `start`.
-            if not self._wait(self.stt.listening, True, timeout=3600):
+            if not self._wait(self.stt.listening.is_set, timeout=3600):
                 return
             if self._sleep(1.2):
                 return
             for i, (first, second, barge_after) in enumerate(SCRIPT):
-                if not self._wait(self.stt.listening, True, timeout=3600):
+                if not self._wait(self.stt.listening.is_set, timeout=3600):
                     return
                 if barge_after is not None:
                     # Talk over the previous answer once it is under way.
-                    self._wait(self.tts.speaking, True, timeout=8)
+                    self._wait(self._answer_started, timeout=8)
                     if self._sleep(barge_after):
                         return
                 self.stt.say(first, second)
@@ -623,8 +647,10 @@ class SimWorld:
                     return
                 if SCRIPT[(i + 1) % len(SCRIPT)][2] is None:
                     # Listen to the whole answer, then take a breath.
-                    self._wait(self.tts.speaking, True, timeout=6)
-                    self._wait(self.tts.speaking, False, timeout=60)
+                    # An earlier answer still playing, or just cancelled by
+                    # a barge-in, is not the answer to this turn.
+                    self._wait(self._answer_started, timeout=6)
+                    self._wait(self._silent, timeout=60)
                     if self._sleep(1.0):
                         return
             if not self.loop:
