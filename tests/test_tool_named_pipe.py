@@ -241,3 +241,45 @@ class TestInterfaces:
         tool.send_event.assert_called_once_with(
             "error", 1, message="interface 'ardy' not supported by this tool"
         )
+
+
+# ---------------------------------------------------------------------------
+# Threads (real FIFOs)
+# ---------------------------------------------------------------------------
+
+
+def test_broadcasting_while_clients_come_and_go():
+    """A worker thread broadcasts while the listener (un)subscribes clients."""
+    import os
+    import threading
+    import time
+
+    name = f"t{os.getpid()}churn"
+    errors: list[BaseException] = []
+    stop = threading.Event()
+    with ToolServer(name, description="stub", help_text="stub") as server:
+
+        def broadcast():
+            try:
+                while not stop.is_set():
+                    server.send_event("tick")
+                    time.sleep(0.0002)  # leave room in pipes nobody reads
+            except BaseException as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=broadcast)
+        worker.start()
+        paths = []
+        try:
+            for i in range(400):
+                pid = 900_000 + i
+                server.subscribe(pid)
+                paths.append(f"/tmp/tool-{name}-{pid}")
+                if i >= 3:
+                    server.unsubscribe(pid - 3)
+        finally:
+            stop.set()
+            worker.join(10)
+            for path in paths:
+                os.remove(path)
+    assert errors == []

@@ -46,6 +46,10 @@ class TextNamedPipe(ABC):
         self._pid = pid if pid is not None else os.getpid()
         self._text_stop_r, self._text_stop_w = os.pipe()
         self._text_listener_thread: threading.Thread | None = None
+        # Handlers run on the listener thread while a server's workers send
+        # and broadcast from their own: one lock keeps the subscriber table
+        # and each line written to a pipe whole.
+        self._send_lock = threading.RLock()
         # Reassembly state for messages larger than one atomic pipe write.
         self._text_partial: str = ""
         self._text_pending: list[str] = []
@@ -83,14 +87,16 @@ class TextNamedPipe(ABC):
         path = f"{filepath or self._pipe_name}-{pid}"
         ensure_pipe(path)
         f = os.fdopen(os.open(path, os.O_RDWR), "w", buffering=1)
-        self._subscribers[pid] = (path, f)
+        with self._send_lock:
+            self._subscribers[pid] = (path, f)
 
     def unsubscribe(self, pid: int):
         """Close the downstream pipe for *pid* on the server side."""
         if self._role is not Role.SERVER:
             raise RuntimeError("unsubscribe is only available on servers")
-        _, f = self._subscribers.pop(pid)
-        f.close()
+        with self._send_lock:
+            _, f = self._subscribers.pop(pid)
+            f.close()
 
     # --- message pipe ---
 
@@ -137,21 +143,22 @@ class TextNamedPipe(ABC):
         On the client side the *pid* parameter is ignored and the message is
         written to the upstream pipe.
         """
-        if self._role is Role.SERVER:
-            if pid is None:
-                for _, f in self._subscribers.values():
+        with self._send_lock:
+            if self._role is Role.SERVER:
+                if pid is None:
+                    for _, f in self._subscribers.values():
+                        f.write(data + "\n")
+                        f.flush()
+                else:
+                    subscriber = self._subscribers.get(pid)
+                    if subscriber is None:
+                        return
+                    _, f = subscriber
                     f.write(data + "\n")
                     f.flush()
             else:
-                subscriber = self._subscribers.get(pid)
-                if subscriber is None:
-                    return
-                _, f = subscriber
-                f.write(data + "\n")
-                f.flush()
-        else:
-            self._msg_send.write(data + "\n")
-            self._msg_send.flush()
+                self._msg_send.write(data + "\n")
+                self._msg_send.flush()
 
     def broadcast_message(self, data: str):
         """Send *data* to all subscribers (server only convenience alias)."""
