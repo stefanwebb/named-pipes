@@ -56,6 +56,7 @@ from named_pipes.tts.catalog import (
 from named_pipes.tts.chunker import TextChunker
 from named_pipes.tts.normalize import is_english, normalize_for_speech
 from named_pipes.tts.worker import Segment, SegmentStats, SynthesisWorker
+from named_pipes.utils import install_hint
 
 
 class TTSState(Enum):
@@ -305,7 +306,8 @@ class TTSServer(ToolServer):
         self._log(f"Publishing playback to {ring.path}.")
 
     def _on_error(self, where: str, exc: BaseException) -> None:
-        message = f"{where} failed: {type(exc).__name__}: {exc}"
+        hint = install_hint(exc, "tts") if where == "load" else None
+        message = f"{where} failed: {hint or f'{type(exc).__name__}: {exc}'}"
         self._log(message, force=True)
         if where == "load":
             self._set_tts_state(TTSState.ERROR)

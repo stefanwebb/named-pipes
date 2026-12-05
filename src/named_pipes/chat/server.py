@@ -23,12 +23,14 @@ chat_blocking
 
 import json
 import platform
+import sys
 import threading
 from enum import Enum
 
 from pydantic import BaseModel
 
 from named_pipes.tools.server import ToolServer, ToolState
+from named_pipes.utils import install_hint
 
 
 class Backend(Enum):
@@ -119,7 +121,12 @@ class ChatServer(ToolServer):
                         raise ValueError(f"unknown backend: {config.backend!r}")
                 self.set_state(ChatState.IDLE)
             except Exception as exc:
-                self._load_error = str(exc)
+                self._load_error = install_hint(exc, "chat") or str(exc)
+                print(
+                    f"[CHAT] model failed to load: {self._load_error}",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 self.set_state(ChatState.ERROR)
             finally:
                 self._model_ready.set()

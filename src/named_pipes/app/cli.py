@@ -15,7 +15,7 @@ import sys
 import threading
 
 from named_pipes.pipes.text import Role, TextNamedPipe
-from named_pipes.utils import get_version, scan_pipes
+from named_pipes.utils import get_version, install_hint, scan_pipes
 
 
 def _filter_tool_pipes(result: dict) -> dict:
@@ -475,17 +475,24 @@ Examples:
             overrides["aligner"] = args.aligner
         if args.stt_json:
             overrides.update(json.loads(args.stt_json))
-        _serve(
-            args.serve,
-            verbose=args.verbose,
-            align=args.align or bool(args.aligner),
-            tts_model=args.tts_model,
-            tts_voice=args.tts_voice,
-            isolate=args.isolate,
-            no_speakers=args.no_speakers,
-            stt_overrides=overrides,
-            chat_overrides=json.loads(args.chat_json) if args.chat_json else None,
-        )
+        try:
+            _serve(
+                args.serve,
+                verbose=args.verbose,
+                align=args.align or bool(args.aligner),
+                tts_model=args.tts_model,
+                tts_voice=args.tts_voice,
+                isolate=args.isolate,
+                no_speakers=args.no_speakers,
+                stt_overrides=overrides,
+                chat_overrides=json.loads(args.chat_json) if args.chat_json else None,
+            )
+        except ModuleNotFoundError as exc:
+            # A server's packages are optional extras; say which one is missing.
+            hint = install_hint(exc, args.serve)
+            if hint is None:
+                raise
+            sys.exit(f"cpipe: {hint}")
         return
 
     if args.tts_models:

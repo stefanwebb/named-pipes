@@ -22,6 +22,7 @@ an input device. Implements the `stt` interface
 
 from __future__ import annotations
 
+import sys
 import threading
 from enum import Enum
 
@@ -40,6 +41,7 @@ from named_pipes.stt.pipeline.engine import (
     VoicePipeline,
 )
 from named_pipes.tools.server import ToolServer, ToolState
+from named_pipes.utils import install_hint
 
 #: Silero frames were 32 ms; legacy ``vad_onset``/``vad_offset`` counted them.
 _LEGACY_FRAME_MS = 32
@@ -255,11 +257,16 @@ class STTServer(ToolServer):
             self._pipeline.load()
         except Exception as e:  # surfaced on "start" and as an error event
             self._load_error = e
-            if self._config.verbose:
+            hint = install_hint(e, "stt")
+            if hint:  # a missing package: always say so, not only with -v
+                print(
+                    f"[STT] pipeline load failed: {hint}", file=sys.stderr, flush=True
+                )
+            elif self._config.verbose:
                 print(f"[STT] pipeline load failed: {e}", flush=True)
             self.set_state(STTState.ERROR)
             with self._broadcast_lock:
-                self.send_event("error", message=f"pipeline load failed: {e}")
+                self.send_event("error", message=f"pipeline load failed: {hint or e}")
             return
         self.set_state(STTState.READY)
 
@@ -409,7 +416,11 @@ class STTServer(ToolServer):
             new.load()
         except Exception as e:
             self.set_state(STTState.ERROR)
-            self.send_event("error", pid, message=f"set_pipeline load failed: {e}")
+            self.send_event(
+                "error",
+                pid,
+                message=f"set_pipeline load failed: {install_hint(e, 'stt') or e}",
+            )
             return
         old.close()
         self._pipeline = new

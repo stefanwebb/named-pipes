@@ -229,3 +229,58 @@ def scan_pipes(folder: str = "/tmp", *, with_pids: bool = False) -> dict:
             orphaned_list.append(orig)
 
     return {"connected": connected_pids, "orphaned": orphaned_list}
+
+
+#: Importable modules that each extra installs, per server type. Extras are
+#: checked in order, so a server's own extra wins over the optional ones.
+_EXTRA_MODULES: dict[str, dict[str, tuple[str, ...]]] = {
+    "chat": {
+        "llm": ("mlx_lm", "vllm", "transformers"),
+        "transformers": ("torch",),
+    },
+    "tts": {
+        "tts": ("numpy", "soundfile", "sounddevice", "mlx_audio", "mlx", "vllm_omni"),
+        "pocket": ("pocket_tts",),
+        "kokoro": ("misaki",),
+    },
+    "stt": {
+        "stt": (
+            "numpy",
+            "sounddevice",
+            "soundfile",
+            "huggingface_hub",
+            "mistral_common",
+            "moonshine_voice",
+            "silero_vad",
+            "onnxruntime",
+            "mlx_audio",
+            "mlx",
+        ),
+        "align": ("torch", "transformers", "uroman", "num2words"),
+    },
+}
+
+
+def install_hint(exc: BaseException, kind: str) -> str | None:
+    """Say how to install the module a server failed to import.
+
+    ``kind`` is the server type (``chat``, ``tts`` or ``stt``). Returns
+    ``None`` when ``exc`` is not a missing third-party module, so callers can
+    fall back to the original error.
+    """
+    name = getattr(exc, "name", None)
+    if not isinstance(exc, ModuleNotFoundError) or not name:
+        return None
+    module = name.partition(".")[0]
+    if module == "named_pipes":
+        return None
+    missing = f"The {kind} server needs the {module!r} module, which is not installed."
+    for extra, modules in _EXTRA_MODULES.get(kind, {}).items():
+        if module in modules:
+            return (
+                f'{missing} Install the server\'s packages with: pip install "named-pipes[{extra}]"'
+                f' (from a source checkout: pip install -e ".[{extra}]", or run it with uv run).'
+            )
+    if kind == "stt":
+        return f"{missing} `cpipe --stt-components` lists what each component requires."
+    return missing
