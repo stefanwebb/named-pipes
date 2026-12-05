@@ -17,6 +17,7 @@ PLAYBACK = Interface(
     commands=[
         CommandSpec(
             name="get_playback_ring",
+            reply="playback_ring",
             description="Request where the playback ring is and how to read it.",
         ),
     ],

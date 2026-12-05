@@ -12,21 +12,28 @@ STT = Interface(
     description="Speech-to-text — streams transcription tokens from the microphone over a named pipe.",
     commands=[
         CommandSpec(
-            name="start", description="Start or resume listening on the microphone."
+            name="start",
+            reply="state_changed",
+            description="Start or resume listening on the microphone.",
         ),
         CommandSpec(
             name="pause",
+            reply="state_changed",
             description="Stop listening; finish transcribing audio already received.",
         ),
         CommandSpec(
-            name="list_devices", description="List available audio input devices."
+            name="list_devices",
+            reply="devices",
+            description="List available audio input devices.",
         ),
         CommandSpec(
             name="get_device",
+            reply="device",
             description="Get the audio input device used by the current stream.",
         ),
         CommandSpec(
             name="set_device",
+            reply="device",
             description="Set the audio input device used by the current stream.",
             args=[
                 ArgSpec(
@@ -37,10 +44,12 @@ STT = Interface(
         ),
         CommandSpec(
             name="get_pipeline",
+            reply="pipeline",
             description="Describe the active pipeline (recognizer, VAD, turn detector, denoiser, isolator, echo canceller, endpointing).",
         ),
         CommandSpec(
             name="set_pipeline",
+            reply="pipeline",
             description=(
                 "Swap pipeline components or parameters; omitted fields are kept. "
                 "Reloads models (state 'loading') and resumes if listening."
@@ -123,6 +132,7 @@ STT = Interface(
         ),
         CommandSpec(
             name="list_components",
+            reply="components",
             description="List available pipeline components with licence, runtime and default model.",
             args=[
                 ArgSpec(
@@ -134,10 +144,12 @@ STT = Interface(
         ),
         CommandSpec(
             name="reset_speaker",
+            reply="speaker_reset",
             description="Make the target-speaker isolator forget the enrolled talker.",
         ),
         CommandSpec(
             name="get_stats",
+            reply="stats",
             description="Per-stage compute time, real-time factor and per-turn latency metrics.",
         ),
     ],

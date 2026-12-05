@@ -37,7 +37,8 @@ cpipe --version
 ### Sending commands
 
 ```bash
-# One-shot command (waits for a reply event, then exits)
+# One-shot command (waits for the command's reply event, then exits; broadcasts
+# such as state_changed that arrive first are ignored)
 cpipe chat ping
 
 # Pass JSON arguments
@@ -46,8 +47,8 @@ cpipe chat chat -j '{"messages": [{"role": "user", "content": "Hello"}]}'
 # Pass a value as the "data" field (parsed as JSON if possible, else a string)
 cpipe tts text -d "Hello, world."
 
-# Fire-and-forget (no reply expected)
-cpipe tts text -d "Hello" --no-wait
+# Fire-and-forget (send without waiting for the reply)
+cpipe tts cancel --no-wait
 
 # Custom timeout (default 5 s)
 cpipe chat chat -j '{"messages": [...]}' --timeout 30

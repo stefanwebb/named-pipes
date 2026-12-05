@@ -1,0 +1,185 @@
+"""
+© 2025–2026, Stefan Webb. Some Rights Reserved.
+
+Except where otherwise noted, this work is licensed under a
+Creative Commons Attribution-ShareAlike 4.0 International License
+https://creativecommons.org/licenses/by-sa/4.0/deed.en
+
+`cpipe TOOL CMD` prints the answer to its command, not whichever event
+arrives first. A server also broadcasts to every subscriber — `state_changed`
+when it gets busy, transcripts, playback — and those reach cpipe too.
+
+The tests run the real CLI against a stub ToolServer over real FIFOs.
+"""
+
+import os
+import threading
+import time
+from enum import Enum
+
+import pytest
+
+from named_pipes.app import cli
+from named_pipes.interfaces import NO_REPLY
+from named_pipes.registry import INTERFACES
+from named_pipes.tools.server import ToolServer
+
+
+class State(Enum):
+    IDLE = "idle"
+    INFERRING = "inferring"
+    EVALUATING = "evaluating"
+    BUSY = "busy"
+    ARMED = "armed"
+
+
+class StubServer(ToolServer):
+    """Answers like the bundled servers do: busy first, the answer after."""
+
+    def __init__(self, name: str):
+        super().__init__(name, description="stub", help_text="stub")
+        self.texts: list[str] = []
+        self._noise = threading.Event()
+
+        @self.handler("chat_blocking")
+        def _(msg, pid):
+            def run():
+                self.set_state(State.INFERRING)
+                time.sleep(0.05)
+                self.send_event("reply", pid, text="Paris.")
+                self.set_state(State.IDLE)
+
+            threading.Thread(target=run, daemon=True).start()
+
+        @self.handler("chat")
+        def _(msg, pid):
+            def run():
+                self.set_state(State.INFERRING)
+                for chunk in ("Par", "is."):
+                    time.sleep(0.02)
+                    self.send_event("token", pid, text=chunk, done=False)
+                self.send_event("token", pid, text="", done=True)
+                self.set_state(State.IDLE)
+
+            threading.Thread(target=run, daemon=True).start()
+
+        @self.handler("model_info")  # the Ardy server answers this way
+        def _(msg, pid):
+            self.set_state(State.EVALUATING)
+            self.set_state(State.IDLE)
+            self.send_event("model_info", pid, name="stub-model")
+
+        @self.handler("get_stats")
+        def _(msg, pid):
+            self.send_event("stats", pid, stats={"turns": 3})
+
+        @self.handler("text")  # declared NO_REPLY by the tts interface
+        def _(msg, pid):
+            self.texts.append(msg.get("data", ""))
+
+        @self.handler("greet")  # in no interface: a custom server's command
+        def _(msg, pid):
+            def run():
+                self.set_state(State.BUSY)
+                time.sleep(0.05)
+                self.send_event("greeting", pid, message="Hello, Ada!")
+                self.set_state(State.IDLE)
+
+            threading.Thread(target=run, daemon=True).start()
+
+        @self.handler("arm")  # in no interface, answered only by a new state
+        def _(msg, pid):
+            self.set_state(State.ARMED)
+
+    def start_transcribing(self) -> None:
+        """Broadcast transcript events, as a listening STT server does."""
+
+        def run():
+            while not self._noise.is_set():
+                self.send_event("speech", text="hello there")
+                time.sleep(0.002)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _close(self):
+        self._noise.set()
+        super()._close()
+
+
+@pytest.fixture
+def server():
+    with StubServer(f"t{os.getpid()}cpipe") as stub:
+        stub.listen()
+        yield stub
+
+
+def cpipe(server, capsys, *argv) -> str:
+    cli.main([server._tool_name, *argv])
+    return capsys.readouterr().out.strip()
+
+
+def test_blocking_chat_prints_the_reply_not_the_busy_state(server, capsys):
+    assert cpipe(server, capsys, "chat_blocking") == "Paris."
+
+
+def test_streamed_chat_prints_the_tokens(server, capsys):
+    assert cpipe(server, capsys, "chat") == "Paris."
+
+
+def test_a_command_that_sets_a_state_before_answering(server, capsys):
+    assert cpipe(server, capsys, "model_info") == "stub-model"
+
+
+def test_transcripts_being_broadcast_are_not_the_answer(server, capsys):
+    server.start_transcribing()
+    for _ in range(5):
+        assert cpipe(server, capsys, "get_stats") == "{'turns': 3}"
+
+
+def test_stop_is_answered_by_the_state_change(server, capsys):
+    assert cpipe(server, capsys, "stop") == "stopping"
+
+
+def test_an_unanswered_command_does_not_wait(server, capsys):
+    started = time.monotonic()
+    assert cpipe(server, capsys, "text", "-d", "Hello") == ""
+    assert time.monotonic() - started < 2  # the timeout is 5 s
+    cli.main([server._tool_name, "ping"])  # the server has handled `text` by now
+    assert server.texts == ["Hello"]
+
+
+def test_a_failed_command_prints_the_error(server, capsys):
+    out = cpipe(server, capsys, "get_interface", "-j", '{"name": "nope"}')
+    assert out == "unknown interface 'nope'"
+
+
+def test_custom_command_prints_its_answer_not_the_busy_state(server, capsys):
+    assert cpipe(server, capsys, "greet") == "Hello, Ada!"
+
+
+def test_custom_command_answered_only_by_a_state_change(server, capsys):
+    assert cpipe(server, capsys, "arm", "--timeout", "0.3") == "armed"
+
+
+def test_no_answer_at_all_still_times_out(server, capsys):
+    server.handler("mute")(lambda msg, pid: None)
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main([server._tool_name, "mute", "--timeout", "0.2"])
+    assert exit_info.value.code == 1
+    assert "timed out" in capsys.readouterr().err
+
+
+def test_every_bundled_command_declares_its_reply():
+    for interface in INTERFACES.values():
+        events = {e.name for e in interface.events} | {"state_changed"}
+        for command in interface.commands:
+            where = f"{interface.name}.{command.name}"
+            assert command.reply is not None, where
+            assert command.reply == NO_REPLY or command.reply in events, where
+
+
+def test_reply_lookup():
+    assert cli._reply_event("chat_blocking") == "reply"
+    assert cli._reply_event("PING") == "pong"  # commands are case-insensitive
+    assert cli._reply_event("text") == NO_REPLY
+    assert cli._reply_event("greet") is None

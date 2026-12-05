@@ -136,6 +136,7 @@ VECTORS = Interface(
         CommandSpec(
             name="search",
             description="Return the k nearest passages.",
+            reply="results",  # the event that answers this command
             args=[
                 ArgSpec(name="query", description="Search text."),
                 ArgSpec(name="k", description="Number of hits.", type="int", required=False, default="5"),

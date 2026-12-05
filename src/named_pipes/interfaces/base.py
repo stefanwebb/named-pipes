@@ -12,15 +12,21 @@ BASE = Interface(
     description="Built-in commands available on every ToolServer.",
     commands=[
         CommandSpec(
-            name="get_config", description="Request the server's current configuration."
+            name="get_config",
+            reply="config",
+            description="Request the server's current configuration.",
         ),
         CommandSpec(
             name="get_description",
+            reply="description",
             description="Request the one-line description of the tool.",
         ),
-        CommandSpec(name="get_help", description="Request the full help text."),
+        CommandSpec(
+            name="get_help", reply="help", description="Request the full help text."
+        ),
         CommandSpec(
             name="get_interface",
+            reply="interface",
             description="Request the full Interface definition for a named interface the server implements.",
             args=[
                 ArgSpec(
@@ -31,15 +37,26 @@ BASE = Interface(
                 )
             ],
         ),
-        CommandSpec(name="get_state", description="Request the current server state."),
+        CommandSpec(
+            name="get_state",
+            reply="state",
+            description="Request the current server state.",
+        ),
         CommandSpec(
             name="list_interfaces",
+            reply="interfaces",
             description="Request the list of interfaces the server implements.",
         ),
         CommandSpec(
-            name="ping", description="Health check — server responds with a pong event."
+            name="ping",
+            reply="pong",
+            description="Health check — server responds with a pong event.",
         ),
-        CommandSpec(name="stop", description="Shut the server down gracefully."),
+        CommandSpec(
+            name="stop",
+            reply="state_changed",
+            description="Shut the server down gracefully.",
+        ),
     ],
     events=[
         EventSpec(
@@ -60,6 +77,17 @@ BASE = Interface(
             name="help",
             description="Response to get_help.",
             fields=[ArgSpec(name="text", description="Full help text.")],
+        ),
+        EventSpec(
+            name="interface",
+            description="Response to get_interface.",
+            fields=[
+                ArgSpec(
+                    name="interface",
+                    description="The Interface definition: name, description, commands and events.",
+                    type="dict",
+                )
+            ],
         ),
         EventSpec(
             name="interfaces",

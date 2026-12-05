@@ -5,7 +5,13 @@ Creative Commons Attribution-ShareAlike 4.0 International License
 https://creativecommons.org/licenses/by-sa/4.0/deed.en
 """
 
-from named_pipes.interfaces.interface import ArgSpec, CommandSpec, EventSpec, Interface
+from named_pipes.interfaces.interface import (
+    NO_REPLY,
+    ArgSpec,
+    CommandSpec,
+    EventSpec,
+    Interface,
+)
 
 _UID = ArgSpec(name="utterance_id", description="Id of the utterance.", required=False)
 
@@ -15,6 +21,7 @@ TTS = Interface(
     commands=[
         CommandSpec(
             name="text",
+            reply=NO_REPLY,
             description="Append a text token to the speech buffer; speech starts at the first clause.",
             args=[
                 ArgSpec(name="data", description="Text token to enqueue for speech.")
@@ -22,10 +29,12 @@ TTS = Interface(
         ),
         CommandSpec(
             name="flush",
+            reply=NO_REPLY,
             description="Speak any remaining buffered text and close the utterance.",
         ),
         CommandSpec(
             name="speak",
+            reply="speaking",
             description="Speak a whole text as one utterance.",
             args=[
                 ArgSpec(name="data", description="Text to speak."),
@@ -50,10 +59,12 @@ TTS = Interface(
         ),
         CommandSpec(
             name="cancel",
+            reply="cancelled",
             description="Stop speaking now (barge-in): drops buffered text, queued work and audio.",
         ),
         CommandSpec(
             name="set_voice",
+            reply="voice",
             description="Change the default voice, language and/or speed.",
             args=[
                 ArgSpec(name="voice", description="Voice id.", required=False),
@@ -70,9 +81,14 @@ TTS = Interface(
                 ),
             ],
         ),
-        CommandSpec(name="list_voices", description="List built-in and cloned voices."),
+        CommandSpec(
+            name="list_voices",
+            reply="voices",
+            description="List built-in and cloned voices.",
+        ),
         CommandSpec(
             name="clone_voice",
+            reply="voice_cloned",
             description="Clone a voice from a reference recording (models that support it).",
             args=[
                 ArgSpec(name="name", description="Name for the new voice."),
@@ -86,6 +102,7 @@ TTS = Interface(
         ),
         CommandSpec(
             name="set_output",
+            reply="output",
             description="Ask for synthesised PCM to be sent to this client as audio events.",
             args=[
                 ArgSpec(
@@ -94,12 +111,20 @@ TTS = Interface(
             ],
         ),
         CommandSpec(
-            name="is_speaking", description="Request the current speaking status."
+            name="is_speaking",
+            reply="is_speaking",
+            description="Request the current speaking status.",
         ),
         CommandSpec(
-            name="get_metrics", description="Latency metrics for the last utterance."
+            name="get_metrics",
+            reply="metrics",
+            description="Latency metrics for the last utterance.",
         ),
-        CommandSpec(name="list_models", description="List the TTS model catalogue."),
+        CommandSpec(
+            name="list_models",
+            reply="models",
+            description="List the TTS model catalogue.",
+        ),
     ],
     events=[
         EventSpec(

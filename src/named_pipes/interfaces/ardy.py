@@ -21,6 +21,7 @@ ARDY = Interface(
     commands=[
         CommandSpec(
             name="model_info",
+            reply="model_info",
             description=(
                 "Request the loaded model's dimensions. A client that owns session state "
                 "needs these to size its own tensors."
@@ -28,6 +29,7 @@ ARDY = Interface(
         ),
         CommandSpec(
             name="tokenize",
+            reply="tokenized",
             description="Encode explicit motion frames into hybrid (root + latent body) tokens.",
             args=[
                 ArgSpec(
@@ -45,6 +47,7 @@ ARDY = Interface(
         ),
         CommandSpec(
             name="detokenize",
+            reply="detokenized",
             description="Decode hybrid tokens back into explicit motion frames.",
             args=[
                 ArgSpec(
@@ -62,6 +65,7 @@ ARDY = Interface(
         ),
         CommandSpec(
             name="requantize",
+            reply="requantized",
             description=(
                 "Re-quantize the latent body channels of a token sequence. Needed after the "
                 "client recenters its history, when the autoencoder quantizes."
@@ -82,6 +86,7 @@ ARDY = Interface(
         ),
         CommandSpec(
             name="denoise",
+            reply="denoised",
             description=(
                 "Run one denoising step: predict the clean tokens and apply the sampler, "
                 "returning x_{t-1}. Only tokens selected by the generation mask are written; "

@@ -13,6 +13,7 @@ CHAT = Interface(
     commands=[
         CommandSpec(
             name="chat",
+            reply="token",
             description="Stream an LLM response; emits token events, the last with done=true.",
             args=[
                 ArgSpec(
@@ -25,6 +26,7 @@ CHAT = Interface(
         ),
         CommandSpec(
             name="chat_blocking",
+            reply="reply",
             description="Run inference synchronously and return a single reply event.",
             args=[
                 ArgSpec(

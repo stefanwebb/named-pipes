@@ -29,7 +29,10 @@ class CommandSpec(BaseModel):
     name: str
     description: str
     args: list[ArgSpec] = []
+    reply: str | None = None
 ```
+
+`reply` names the event that answers the command, sent to the caller alone, so a client can tell the answer from broadcasts such as `state_changed`. Use `"state_changed"` for a command answered only by a change of state, `NO_REPLY` (`""`) for one that is not answered, and leave it `None` when undeclared. Every command in the bundled interfaces declares it; `cpipe` waits for that event.
 
 ### `EventSpec`
 
