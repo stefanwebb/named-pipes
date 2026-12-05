@@ -110,7 +110,7 @@ with ChatServer(config) as server:
 | `Backend` | Platform | Streaming | Notes |
 |---|---|---|---|
 | `MLX_LM` | macOS (Apple Silicon) | Token-level | Default on macOS. Default model `mlx-community/Qwen3.5-2B-OptiQ-4bit` in the registry |
-| `TRANSFORMERS` | macOS, Linux | Token-level | `TextIteratorStreamer` on a worker thread. Device auto-detected (MPS, CUDA or CPU) |
+| `TRANSFORMERS` | macOS, Linux | Token-level | `TextIteratorStreamer` on a worker thread. Device auto-detected (MPS, CUDA or CPU). Needs `pip install "named-pipes[transformers]"` |
 | `VLLM` | Linux | Whole reply | Default on Linux. vLLM's synchronous API has no token streaming, so `chat` sends one `token` then `done` |
 | `VLLM_MLX` | macOS | Whole reply | vLLM on MLX |
 

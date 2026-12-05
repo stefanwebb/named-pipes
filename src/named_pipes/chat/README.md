@@ -73,7 +73,7 @@ class ChatState(Enum):
 
 ### `TRANSFORMERS`
 
-Uses `transformers.TextIteratorStreamer` in a separate thread — token events arrive incrementally without blocking the listener loop.
+Uses `transformers.TextIteratorStreamer` in a separate thread — token events arrive incrementally without blocking the listener loop. Needs PyTorch, which the `llm` extra does not install: `pip install "named-pipes[transformers]"`.
 
 ### `VLLM` / `VLLM_MLX`
 

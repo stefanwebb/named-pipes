@@ -9,7 +9,8 @@ Hosts local AI models and model pipelines (LLM chat, TTS, STT, motion diffusion)
 ## Commands
 
 ```bash
-pip install -e ".[dev]"            # core + pytest/ruff (add llm, tts, stt, ... extras as needed)
+pip install -e ".[dev]"            # core + pytest/ruff (add llm, tts, stt, ... extras as needed; all = llm,tts,stt)
+uv run cpipe --serve tts           # with uv: dev tools and the three servers install by default, no --extra needed
 pytest tests/                      # model-dependent tests skip when weights/packages are missing
 ruff check . && ruff format --check .
 
