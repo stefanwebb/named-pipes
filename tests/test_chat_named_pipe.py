@@ -8,6 +8,7 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 Unit tests for chat_named_pipe.ChatNamedPipe (backends stubbed, no real FIFOs).
 """
 
+import os
 import sys
 import threading
 from unittest.mock import MagicMock, patch
@@ -21,6 +22,7 @@ mock_vllm = MagicMock()
 sys.modules.setdefault("vllm", mock_vllm)
 
 from named_pipes.chat import Backend, ChatConfig, ChatServer
+from named_pipes.chat.server import ChatState
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -170,3 +172,38 @@ class TestChatNamedPipe:
     def test_pipe_name_includes_tool_name(self):
         pipe = make_chat_pipe()
         assert pipe._pipe_name == "/tmp/tool-test-chat"
+
+
+# ---------------------------------------------------------------------------
+# A model that cannot be loaded (real FIFOs)
+# ---------------------------------------------------------------------------
+
+
+def _unloadable(tag: str) -> dict:
+    """Config fields for a chat server whose backend package is missing."""
+    return {"name": f"t{os.getpid()}{tag}", "model": "none", "backend": "mlx_lm"}
+
+
+def test_a_failed_model_load_stops_the_server(capsys):
+    with (
+        patch.dict(sys.modules, {"mlx_lm": None}),  # importing it now fails
+        ChatServer(ChatConfig(**_unloadable("load"))) as server,
+    ):
+        stopped = server.listen()
+        assert stopped.wait(5), "the server kept running without a model"
+        assert server.load_error
+        assert server._state is ChatState.ERROR
+    assert "[CHAT] model failed to load" in capsys.readouterr().err
+
+
+def test_cpipe_serve_chat_exits_with_an_error_when_the_model_fails(capsys):
+    from named_pipes.app import cli
+
+    with (
+        patch.dict(sys.modules, {"mlx_lm": None}),
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        cli._serve("chat", chat_overrides=_unloadable("serve"))
+    assert exit_info.value.code == 1
+    assert "[CHAT] model failed to load" in capsys.readouterr().err
+    assert not os.path.exists(f"/tmp/tool-t{os.getpid()}serve")
