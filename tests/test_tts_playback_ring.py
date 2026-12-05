@@ -149,6 +149,24 @@ def _server(**overrides):
     return server, name
 
 
+def test_ready_means_the_ring_is_already_published(sound_card, monkeypatch):
+    """`wait_until_ready` must not return while the server is still setting up."""
+    open_ring = TTSServer._open_playback_ring
+
+    def slow_open(self, rate):
+        time.sleep(0.3)
+        open_ring(self, rate)
+
+    monkeypatch.setattr(TTSServer, "_open_playback_ring", slow_open)
+    server, name = _server()
+    try:
+        assert server._ring is not None
+        assert server._ring.path == ring_path(name)
+    finally:
+        server.stop()
+        server._close()
+
+
 def test_server_publishes_playback_and_says_where(sound_card):
     server, name = _server()
     try:
