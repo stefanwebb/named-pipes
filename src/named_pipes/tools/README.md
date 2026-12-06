@@ -109,7 +109,7 @@ with ToolClient("myservice") as client:  # listen() + subscribe() on enter
 |---|---|
 | `on(event)` | Decorator registering a handler `fn(msg)` for a named event (one per event) |
 | `send_command(cmd, **kwargs)` | Send `{"pid": ..., "cmd": cmd, **kwargs}` |
-| `subscribe()` | Send `subscribe` and block until `subscribed` (listener must be running) |
+| `subscribe(timeout=None)` | Send `subscribe` and block until `subscribed` (listener must be running). With a timeout, returns `False` if the server does not confirm in time: a pipe left by a crashed server exists but never answers |
 | `unsubscribe()` | Send `unsubscribe` (no response) |
 | `listen()` | Start the background listener thread |
 

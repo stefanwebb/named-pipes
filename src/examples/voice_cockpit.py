@@ -44,9 +44,11 @@ or ``b``) when you wear headphones.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import ClassVar
@@ -68,8 +70,21 @@ SYSTEM_PROMPT = (
     "lists or emoji."
 )
 HISTORY_MESSAGES = 12
+#: Put before the user's next message after they talked over a reply. It is
+#: in the user's words, not the assistant's: a model copies the style of its
+#: own earlier turns, and a note there would end up being spoken aloud.
+INTERRUPTION_NOTE = "(I interrupted you there and did not hear the rest.)"
 #: Seconds to wait for audio after the LLM finishes before giving up on a turn.
 NO_AUDIO_TIMEOUT_S = 8.0
+#: Health check: every server is pinged this often, and is taken to be down
+#: when nothing at all has come from it for HEALTH_TIMEOUT_S.
+HEALTH_INTERVAL_S = 2.0
+HEALTH_TIMEOUT_S = 6.0
+#: A server that said it is loading may not answer for a while: the STT server
+#: swaps pipelines on the thread that would answer the ping.
+LOADING_GRACE_S = 120.0
+#: How long a (re)connection waits for the server to confirm the subscription.
+CONNECT_TIMEOUT_S = 3.0
 MIC_OPEN_STATES = {"listening", "transcribing"}
 BARS = "▁▂▃▄▅▆▇█"
 
@@ -241,16 +256,24 @@ def chat_messages(history: list[dict], system: str) -> list[dict]:
 
     Consecutive messages from one role are merged, because an interrupted
     reply can leave two user turns in a row and some chat templates reject that.
+
+    An assistant message marked ``interrupted`` holds only what the user heard
+    of it, and the user's next message starts with :data:`INTERRUPTION_NOTE`.
     """
     merged: list[dict] = []
+    cut = False  # the assistant's last message was interrupted
     for m in history[-HISTORY_MESSAGES:]:
-        if merged and merged[-1]["role"] == m["role"]:
-            merged[-1] = {
-                "role": m["role"],
-                "content": f"{merged[-1]['content']} {m['content']}",
-            }
+        content = m["content"]
+        if m["role"] == "user":
+            if cut:
+                content = f"{INTERRUPTION_NOTE} {content}"
+            cut = False
         else:
-            merged.append(dict(m))
+            cut = bool(m.get("interrupted"))
+        if merged and merged[-1]["role"] == m["role"]:
+            merged[-1]["content"] = f"{merged[-1]['content']} {content}"
+        else:
+            merged.append({"role": m["role"], "content": content})
     while merged and merged[0]["role"] != "user":
         merged.pop(0)
     return [{"role": "system", "content": system}, *merged]
@@ -304,6 +327,10 @@ class Turn:
     llm_done: bool = False
     synth_done: bool = False
     tokens: int = 0
+    #: This reply's message in the chat history, once it has one.
+    entry: dict | None = None
+    #: What the user heard of an interrupted reply; None when not known.
+    heard: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -369,6 +396,14 @@ class VoiceCockpit(App):
         self._ignoring_turn = False  # half-duplex: a turn that is our own voice
         self._llm_streaming = False
         self._stale_streams = 0  # interrupted generations still streaming
+        # Interrupted replies whose `cancelled` (how much was heard) is awaited.
+        self._cuts: deque[Turn] = deque()
+        # Health: servers that stopped answering, the ones being reconnected,
+        # and when each was last heard from (time.monotonic()).
+        self.down: set[str] = set()
+        self._reconnecting: set[str] = set()
+        self._connectors: list[threading.Thread] = []
+        self._last_seen: dict[str, float] = {}
         self._request_pending = False
         self._think = ThinkFilter()
         self._tts_speaking = False
@@ -401,6 +436,7 @@ class VoiceCockpit(App):
         self.query_one("#tape").border_title = "Pipe traffic"
         self._render_all()
         self.set_interval(0.1, self._tick)
+        self.set_interval(HEALTH_INTERVAL_S, self._check_health)
         threading.Thread(
             target=self._connect, daemon=True, name="cockpit-connect"
         ).start()
@@ -415,23 +451,49 @@ class VoiceCockpit(App):
                 pass  # the app is shutting down
 
     def _connect(self) -> None:
+        for source in self.names:
+            self._connect_source(source)
+
+    def _connect_source(self, source: str) -> None:
+        """Connect (or reconnect) to one server and report how it went."""
+        name = self.names[source]
+        client = None
         try:
-            for source, name in self.names.items():
-                client = _Tap(name, source, self._sink)
-                client.listen()
-                client.subscribe()
-                self.clients[source] = client
+            if not os.path.exists(f"/tmp/tool-{name}"):
+                raise FileNotFoundError("its pipe is not there")
+            if self._pipes_closed:
+                return
+            client = _Tap(name, source, self._sink)
+            client.listen()
+            client.send_command("subscribe")
+            deadline = time.monotonic() + CONNECT_TIMEOUT_S
+            while not client._subscribed.wait(0.05):  # in slices: the app may quit
+                if self._pipes_closed or time.monotonic() > deadline:
+                    raise TimeoutError("its pipe is there but nothing answers")
         except BaseException as exc:  # includes ToolClient's SystemExit
-            self._sink("app", {"event": "error", "message": f"cannot connect: {exc}"})
+            if client is not None:
+                try:
+                    client._close()
+                except Exception:
+                    pass
+            self._sink(
+                "app", {"event": "unreachable", "source": source, "why": str(exc)}
+            )
             return
-        self._sink("app", {"event": "connected"})
+        if self._pipes_closed:  # the app quit while this was connecting
+            client._close()
+            return
+        self.clients[source] = client
+        self._sink("app", {"event": "connected", "source": source})
 
     def shutdown(self) -> None:
         """Stop what this app started and release the pipes."""
         if self._pipes_closed:
             return
         self._pipes_closed = True
-        for source, client in self.clients.items():
+        for thread in self._connectors:  # they stop within a moment of the flag
+            thread.join(timeout=1.0)
+        for source, client in list(self.clients.items()):
             try:
                 if source == "tts" and self.assistant is not None:
                     client.send_command("cancel")
@@ -446,12 +508,15 @@ class VoiceCockpit(App):
 
     def _send(self, source: str, cmd: str, quiet: bool = False, **kwargs) -> None:
         client = self.clients.get(source)
-        if client is None:
-            return
+        if client is None or source in self.down:
+            return  # written to a dead pipe, a command would vanish silently
         if not quiet:
             detail = " ".join(f"{k}={self._short(v)}" for k, v in kwargs.items())
             self._tape(source, f"→ {cmd}", detail, outgoing=True)
-        client.send_command(cmd, **kwargs)
+        try:
+            client.send_command(cmd, **kwargs)
+        except OSError as exc:
+            self._mark_down(source, f"cannot write to its pipe: {exc}")
 
     @staticmethod
     def _short(value) -> str:
@@ -481,6 +546,12 @@ class VoiceCockpit(App):
     def _dispatch(self, event: PipeEvent) -> None:
         source, msg = event.source, event.msg
         name = msg.get("event", "")
+        if source in self.names:
+            if source in self.down or source not in self.clients:
+                return  # a late event from a connection that has been dropped
+            self._last_seen[source] = time.monotonic()
+            if name == "pong":
+                return  # the health check's answer: nothing to show
         self._log_event(source, name, msg)
         handler = getattr(self, f"_on_{source}_{name}", None)
         if name == "state_changed" or name == "state":
@@ -513,14 +584,116 @@ class VoiceCockpit(App):
             )
         self._tape(source, name, detail)
 
-    def _on_app_connected(self, _msg: dict) -> None:
-        for source in self.clients:
-            self._send(source, "get_state", quiet=True)
-        self._send("stt", "get_pipeline", quiet=True)
-        self._send("tts", "get_config", quiet=True)
+    def _on_app_connected(self, msg: dict) -> None:
+        source = msg["source"]
+        self._reconnecting.discard(source)
+        self.down.discard(source)
+        self._last_seen[source] = time.monotonic()
+        self.states[source] = "connecting"
+        self._send(source, "get_state", quiet=True)
+        if source == "stt":
+            self._asked_start = False  # open the microphone again
+            self._send("stt", "get_pipeline", quiet=True)
+        elif source == "tts":
+            self._send("tts", "get_config", quiet=True)
+
+    def _on_app_unreachable(self, msg: dict) -> None:
+        source = msg["source"]
+        self._reconnecting.discard(source)
+        self._mark_down(source, msg.get("why", ""))
+
+    # --- health ---
+
+    def _check_health(self) -> None:
+        """Ping every server; notice the ones that stopped answering."""
+        now = time.monotonic()
+        for source in self.names:
+            if source in self.down:
+                self._reconnect(source)
+            elif source in self.clients:
+                loading = self.states[source] == "loading"
+                limit = LOADING_GRACE_S if loading else HEALTH_TIMEOUT_S
+                if now - self._last_seen.get(source, now) > limit:
+                    self._mark_down(source, f"no answer for {limit:.0f} s")
+                else:
+                    self._send(source, "ping", quiet=True)
+        self._render_all()
+
+    def _reconnect(self, source: str) -> None:
+        if source in self._reconnecting or self._pipes_closed:
+            return
+        if not os.path.exists(f"/tmp/tool-{self.names[source]}"):
+            return  # the server has not been started again yet
+        self._reconnecting.add(source)
+        thread = threading.Thread(
+            target=self._connect_source,
+            args=(source,),
+            daemon=True,
+            name=f"cockpit-reconnect-{source}",
+        )
+        self._connectors.append(thread)
+        thread.start()
+
+    def _mark_down(self, source: str, why: str) -> None:
+        """A server went away: say so, and let go of whatever waited on it."""
+        if source in self.down:
+            return
+        self.down.add(source)
+        self.states[source] = "down"
+        client = self.clients.pop(source, None)
+        if client is not None:
+            try:
+                # If the server is only slow, not dead, this stops it writing
+                # to a pipe that nobody reads any more.
+                client.unsubscribe()
+                client._close()
+            except Exception:
+                pass
+        self._tape("app", "down", f"{source}: {why}")
+        self.notify(
+            f"The {source} server is down ({why}). Reconnecting when it is back.",
+            title=f"{source} down",
+            severity="error",
+        )
+        if source == "stt":
+            self.pause = None
+            self._ignoring_turn = False
+            if self.user is not None:  # its speech_end will never come
+                turn, self.user = self.user, None
+                turn.status = "final"
+                self._render_turn(turn)
+        elif source == "chat":
+            self._llm_streaming = False
+            self._stale_streams = 0
+            self._request_pending = False
+            turn = self.assistant
+            if turn is not None and not turn.llm_done:
+                turn.llm_done = True  # no more tokens are coming
+                turn.note = "chat server went down"
+                if turn.text.strip():  # speak what there is of the reply
+                    turn.entry = {"role": "assistant", "content": turn.text.strip()}
+                    self.history.append(turn.entry)
+                    self._send("tts", "flush")
+                    self.set_timer(
+                        NO_AUDIO_TIMEOUT_S, lambda gen=turn.gen: self._give_up(gen)
+                    )
+                    self._maybe_finish()
+                else:
+                    self._finish(turn)
+        elif source == "tts":
+            self._tts_speaking = False
+            self._cuts.clear()
+            turn = self.assistant
+            if turn is not None:
+                turn.note = "tts server went down"
+                self._maybe_finish()
+        self._render_all()
 
     def _on_state(self, source: str, state: str) -> None:
         self.states[source] = state
+        if state == "stopping":
+            self._mark_down(source, "it was stopped")
+            return
         if source == "stt" and state not in MIC_OPEN_STATES and self.user is not None:
             # The microphone closed mid-turn and no speech_end came first.
             turn, self.user, self.pause = self.user, None, None
@@ -613,6 +786,10 @@ class VoiceCockpit(App):
         self.last_user = turn
         self._render_turn(turn)
         self.history.append({"role": "user", "content": turn.text})
+        if "chat" in self.down:
+            # Kept in the history: the model sees it with the next turn.
+            self._tape("app", "no reply", "the chat server is down")
+            return
         self._begin_reply(msg)
 
     # --- chat: the reply ---
@@ -673,7 +850,8 @@ class VoiceCockpit(App):
         )
         turn.llm_done = True
         if turn.text.strip():
-            self.history.append({"role": "assistant", "content": turn.text.strip()})
+            turn.entry = {"role": "assistant", "content": turn.text.strip()}
+            self.history.append(turn.entry)
         self.set_timer(NO_AUDIO_TIMEOUT_S, lambda gen=turn.gen: self._give_up(gen))
         self._maybe_finish()
 
@@ -704,6 +882,29 @@ class VoiceCockpit(App):
         self._tts_speaking = False
         self._maybe_finish()
 
+    def _on_tts_cancelled(self, msg: dict) -> None:
+        """The TTS server's answer to a barge-in: how much of the reply was heard.
+
+        The model is then told what the user heard, not everything it wrote.
+        """
+        if not self._cuts:
+            return
+        turn = self._cuts.popleft()
+        heard = msg.get("spoken_text")
+        if heard is None:
+            return  # no speakers on that server, or one that does not report it
+        turn.heard = heard
+        if turn.entry is not None:
+            if heard:
+                turn.entry["content"] = heard
+            else:  # cut off before a word came out: the user heard no reply
+                self.history[:] = [m for m in self.history if m is not turn.entry]
+                turn.entry = None
+        total = len(turn.text.split())
+        self._tape("app", "heard", f"{len(heard.split())} of {total} words")
+        if any(t is turn for t in self.turns):
+            self._render_turn(turn)
+
     def _on_tts_tts_metrics(self, msg: dict) -> None:
         turn = self.assistant
         if turn is not None and turn.llm_done:
@@ -717,7 +918,7 @@ class VoiceCockpit(App):
         if (
             turn is not None
             and turn.llm_done
-            and turn.synth_done
+            and (turn.synth_done or "tts" in self.down)
             and not self._tts_speaking
         ):
             self._finish(turn)
@@ -736,8 +937,12 @@ class VoiceCockpit(App):
             self._llm_streaming = False
             self._stale_streams += 1
         self._request_pending = False
-        if not turn.llm_done and turn.text.strip():
-            self.history.append({"role": "assistant", "content": turn.text.strip()})
+        self._cuts.append(turn)  # its `cancelled` will say how much was heard
+        if turn.entry is None and turn.text.strip():
+            turn.entry = {"role": "assistant", "content": turn.text.strip()}
+            self.history.append(turn.entry)
+        if turn.entry is not None:
+            turn.entry["interrupted"] = True
         self.interruptions += 1
         turn.status = "interrupted"
         turn.note = why
@@ -821,7 +1026,14 @@ class VoiceCockpit(App):
         else:
             label = Text("Agent", style="bold magenta")
             said = turn.text.strip()
-            body.append(said or "…", style="" if said else "dim")
+            if turn.heard is not None and said:
+                # What the user heard, then the rest of the reply struck out.
+                whole = " ".join(said.split())
+                rest = whole[len(turn.heard) :] if whole.startswith(turn.heard) else ""
+                body.append(turn.heard)
+                body.append(rest or " …", style="dim strike")
+            else:
+                body.append(said or "…", style="" if said else "dim")
             if turn.status == "interrupted":
                 body.append(f"  ⏹ {turn.note}", style="bold red")
             elif turn.exchange and turn.exchange.total_ms is not None:
@@ -841,6 +1053,8 @@ class VoiceCockpit(App):
     # --- panels ---
 
     def phase(self) -> str:
+        if self.down:
+            return "down"
         if self.user is not None:
             return "pause" if self.pause else "hearing"
         if self.assistant is not None:
@@ -878,7 +1092,11 @@ class VoiceCockpit(App):
     def _render_banner(self) -> None:
         phase = self.phase()
         out = Text()
-        if phase == "hearing":
+        if phase == "down":
+            names = " + ".join(s.upper() for s in self.names if s in self.down)
+            out.append(f" ✕ {names} SERVER DOWN ", style="bold white on red")
+            out.append("  reconnecting when it is back", style="dim")
+        elif phase == "hearing":
             out.append(" ◉ YOU ARE SPEAKING ", style="bold black on cyan")
             out.append("  ")
             out.append_text(self._meter("cyan"))
@@ -921,7 +1139,8 @@ class VoiceCockpit(App):
         for source in ("stt", "chat", "tts"):
             state = self.states[source]
             good = state not in ("connecting", "error", "loading", "stopping")
-            out.append("● ", style="green" if good else "yellow")
+            colour = "red" if state == "down" else ("green" if good else "yellow")
+            out.append("● ", style=colour)
             out.append(f"{source} ", style=f"bold {SOURCE_STYLES[source]}")
             out.append(f"{state}   ")
         p = self.pipeline

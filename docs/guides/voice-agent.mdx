@@ -135,6 +135,20 @@ cpipe --serve stt --aec kalman
 See [Echo cancellation](/servers/stt-echo-cancellation); it has been tested in simulation only, so check `cpipe stt get_stats` on your hardware. Headphones avoid the problem entirely.
 </Warning>
 
+### Tell the model what was heard
+
+After a barge-in, the reply in `history` is what the model wrote, not what the user heard: synthesis runs ahead of playback, and the model may have finished the whole answer before the second word was spoken. The TTS server's answer to `cancel` says how far playback got:
+
+```python
+@tts.on("cancelled")
+def _(msg):
+    heard = msg.get("spoken_text")         # None if the TTS server has no speakers
+    if heard is not None and history and history[-1]["role"] == "assistant":
+        history[-1]["content"] = heard      # only what came out of the loudspeaker
+```
+
+`voice_cockpit.py` does the full version. It also handles a reply that is still streaming when the user cuts in, drops a reply of which nothing was heard, and starts the user's next message with a short note that they interrupted, so the model does not carry on as if its whole answer had landed. The note goes in the user's message, not the assistant's: a model copies the style of its own earlier turns, and a note there would end up being spoken.
+
 ## 4. Tune for latency
 
 | Knob | Where | Effect |

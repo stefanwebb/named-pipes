@@ -38,8 +38,8 @@ Construction creates the downstream FIFO and opens both pipes `O_RDWR`. If the s
   Sends `{"pid": PID, "cmd": cmd, **kwargs}` to the server.
 </ResponseField>
 
-<ResponseField name="subscribe()" type="method">
-  Sends `subscribe` and blocks until the server replies with `subscribed`. The listener must be running.
+<ResponseField name="subscribe(timeout=None)" type="method">
+  Sends `subscribe` and blocks until the server confirms. With `timeout` (seconds) it gives up after that long and returns `False`: a pipe left behind by a crashed server exists but never answers. The listener must be running.
 </ResponseField>
 
 <ResponseField name="unsubscribe()" type="method">

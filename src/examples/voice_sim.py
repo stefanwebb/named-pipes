@@ -411,6 +411,7 @@ class _Utterance:
         self.text = ""
         self.flushed = False
         self.started = time.monotonic()
+        self.heard = 0  # words spoken to the end
 
 
 class SimTTS(_SimServer):
@@ -487,11 +488,17 @@ class SimTTS(_SimServer):
             was_speaking = self.speaking.is_set()
             self.speaking.clear()
         uid = utt.uid if utt else None
+        # Like the real server: how much of the utterance was heard.
+        words = utt.text.split()[: utt.heard] if utt else []
+        heard = {
+            "played_s": round(len(words) / self.WORDS_PER_S, 3),
+            "spoken_text": " ".join(words),
+        }
         if was_speaking:
-            self.send_event("speech_end", utterance_id=uid, interrupted=True)
+            self.send_event("speech_end", utterance_id=uid, interrupted=True, **heard)
         self.set_state(_State("idle"))
         if pid is not None:
-            self.send_event("cancelled", pid, utterance_id=uid)
+            self.send_event("cancelled", pid, utterance_id=uid, **heard)
 
     def _handle_is_speaking(self, _msg, pid):
         self.send_event("is_speaking", pid, speaking=self.speaking.is_set())
@@ -549,6 +556,7 @@ class SimTTS(_SimServer):
                 spoken += 1
                 if self._sleep(1 / self.WORDS_PER_S):
                     return
+                utt.heard = spoken  # that word has been said in full
             elif self._sleep(0.02):
                 return
 
