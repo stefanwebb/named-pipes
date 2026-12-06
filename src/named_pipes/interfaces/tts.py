@@ -15,6 +15,23 @@ from named_pipes.interfaces.interface import (
 
 _UID = ArgSpec(name="utterance_id", description="Id of the utterance.", required=False)
 
+#: How much of a cancelled utterance was heard. Null without speakers.
+_HEARD = [
+    ArgSpec(
+        name="played_s",
+        description="Seconds of the cancelled utterance that came out of the "
+        "loudspeaker (output latency excluded). Null if the server has no speakers.",
+        type="float",
+        required=False,
+    ),
+    ArgSpec(
+        name="spoken_text",
+        description="The text heard before the cancel, in the client's own words, "
+        "cut back to a whole word. Null if the server has no speakers.",
+        required=False,
+    ),
+]
+
 TTS = Interface(
     name="tts",
     description="Text-to-speech — streams text tokens to an audio backend over a named pipe.",
@@ -154,10 +171,15 @@ TTS = Interface(
                     type="bool",
                     required=False,
                 ),
+                *_HEARD,
             ],
         ),
         EventSpec(name="speaking", description="Response to speak.", fields=[_UID]),
-        EventSpec(name="cancelled", description="Response to cancel.", fields=[_UID]),
+        EventSpec(
+            name="cancelled",
+            description="Response to cancel, with how much of the speech was heard.",
+            fields=[_UID, *_HEARD],
+        ),
         EventSpec(
             name="voice",
             description="Response to set_voice.",

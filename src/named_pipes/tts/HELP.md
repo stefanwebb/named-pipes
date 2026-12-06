@@ -24,7 +24,7 @@ Pipe: `/tmp/tool-tts`
 | `text` | `{"cmd": "text", "data": "<token>"}` | *(none)*; speech starts once a chunk is ready |
 | `flush` | `{"cmd": "flush"}` | *(none)*; speaks the rest and closes the utterance |
 | `speak` | `{"cmd": "speak", "data": "<text>", "id": "u7", "voice": "...", "lang": "en", "speed": 1.0}` | `{"event": "speaking", "utterance_id": "u7"}` |
-| `cancel` | `{"cmd": "cancel"}` | `{"event": "cancelled", "utterance_id": ...}`, plus a `speech_end` broadcast with `"interrupted": true` if audio was playing |
+| `cancel` | `{"cmd": "cancel"}` | `{"event": "cancelled", "utterance_id": ..., "played_s": ..., "spoken_text": ...}`, plus a `speech_end` broadcast with `"interrupted": true` and the same two fields if audio was playing. `spoken_text` is the text that was heard before the cancel; both are `null` without speakers |
 | `set_voice` | `{"cmd": "set_voice", "voice": "af_bella", "lang": "en-gb", "speed": 1.1}` (any subset) | `{"event": "voice", "voice": ..., "lang": ..., "speed": ...}` |
 | `list_voices` | `{"cmd": "list_voices"}` | `{"event": "voices", "voices": [{"id", "lang", "cloned"}], "current": ...}` |
 | `clone_voice` | `{"cmd": "clone_voice", "name": "me", "wav": "/path/ref.wav", "text": "<transcript>"}` | `{"event": "voice_cloned", "voice": {...}}` or `{"event": "error", ...}` |
@@ -47,7 +47,7 @@ Everything the speakers play (speech and the silence between) is also written to
 | Event | Fields | When |
 |---|---|---|
 | `speech_start` | `utterance_id` | audio starts playing |
-| `speech_end` | `utterance_id`, `interrupted` | audio stops (also on a brief underrun between chunks) |
+| `speech_end` | `utterance_id`, `interrupted`; when interrupted also `played_s`, `spoken_text` | audio stops (also on a brief underrun between chunks) |
 | `tts_metrics` | `utterance_id`, `ttfa_ms`, `rtfx`, `audio_s`, `synth_s`, `segments`, `chunks` | an utterance finished synthesising |
 | `audio` | `utterance_id`, `sample_rate`, `format` (`s16le`), `data` (base64) | each chunk, only to clients that sent `set_output` with `pcm: true` |
 | `error` | `message` | a load or synthesis failure |

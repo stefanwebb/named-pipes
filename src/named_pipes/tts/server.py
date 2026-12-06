@@ -36,7 +36,7 @@ import itertools
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 import numpy as np
@@ -117,6 +117,56 @@ class TTSConfig(BaseModel):
 
 
 @dataclass
+class SpokenPart:
+    """One chunk of an utterance's text and the audio made from it so far."""
+
+    text: str
+    audio_s: float = 0.0
+    #: The whole chunk has been synthesised, so ``audio_s`` is its full length.
+    done: bool = False
+
+
+#: Speaking rate assumed for a chunk still being synthesised when no finished
+#: chunk of the utterance gives a measured one (characters per second).
+_DEFAULT_CHARS_PER_S = 15.0
+
+
+def spoken_text(parts: list[SpokenPart], played_s: float) -> str:
+    """The text of *parts* whose audio fits in the first *played_s* seconds.
+
+    Chunks played to the end count whole. The chunk that was playing is cut in
+    proportion to its audio and then back to the last whole word, since a word
+    half heard was not understood. Within a chunk this is an estimate: speech
+    does not spend equal time on every character.
+    """
+    measured = [p for p in parts if p.done and p.audio_s > 0]
+    rate = (
+        sum(len(p.text) for p in measured) / sum(p.audio_s for p in measured)
+        if measured
+        else _DEFAULT_CHARS_PER_S
+    )
+    heard: list[str] = []
+    left = played_s
+    for part in parts:
+        # A chunk still being synthesised is longer than its audio so far.
+        total = part.audio_s if part.done else max(part.audio_s, len(part.text) / rate)
+        if total <= 0:
+            continue
+        if left >= total:
+            heard.append(part.text.strip())
+            left -= total
+            continue
+        text = part.text
+        cut = int(len(text) * left / total)
+        head = text[:cut]
+        if head and not head[-1].isspace() and not text[cut].isspace():
+            head = head[: len(head) - len(head.split()[-1])]  # drop the split word
+        heard.append(head.strip())
+        break
+    return " ".join(h for h in heard if h)
+
+
+@dataclass
 class _Utterance:
     started: float
     first_audio: float | None = None
@@ -124,6 +174,11 @@ class _Utterance:
     synth_s: float = 0.0
     chunks: int = 0
     segments: int = 0
+    #: The text of each submitted chunk as the client sent it, in order.
+    texts: list[str] = field(default_factory=list)
+    #: One entry per chunk that has produced audio, in playing order.
+    parts: list[SpokenPart] = field(default_factory=list)
+    _part_segment: object = None  # the Segment the last part belongs to
 
 
 def _pcm_to_b64(pcm: np.ndarray) -> str:
@@ -163,6 +218,8 @@ class TTSServer(ToolServer):
         self._uid_counter = itertools.count(1)
         self._current_uid: str | None = None
         self._utterances: dict[str, _Utterance] = {}
+        #: Spoken parts by utterance id, kept until the audio has been played.
+        self._parts: dict[str, list[SpokenPart]] = {}
         self._pcm_subscribers: set[int] = set()
         self._last_metrics: dict | None = None
         self._idle_timer: threading.Timer | None = None
@@ -323,6 +380,13 @@ class TTSServer(ToolServer):
         utt = self._utterances.get(seg.utterance_id)
         if utt is not None and utt.first_audio is None:
             utt.first_audio = time.monotonic()
+        if utt is not None:
+            if utt._part_segment is not seg:  # the first audio of a new chunk
+                utt._part_segment = seg
+                index = len(utt.parts)
+                text = utt.texts[index] if index < len(utt.texts) else seg.request.text
+                utt.parts.append(SpokenPart(text))
+            utt.parts[-1].audio_s += len(chunk.pcm) / chunk.sample_rate
         self._player.enqueue(seg.utterance_id, chunk.pcm, chunk.sample_rate)
         if self._pcm_subscribers:
             data = _pcm_to_b64(chunk.pcm)
@@ -343,6 +407,8 @@ class TTSServer(ToolServer):
             utt.synth_s += stats.synth_s
             utt.chunks += stats.chunks
             utt.segments += 1
+            if utt._part_segment is seg:
+                utt.parts[-1].done = True
         if not self._worker.has_pending():
             self._set_tts_state(TTSState.IDLE)
 
@@ -376,11 +442,29 @@ class TTSServer(ToolServer):
         self._is_speaking = True
         self.send_event("speech_start", utterance_id=utterance_id)
 
-    def _on_speech_end(self, utterance_id: str | None, interrupted: bool) -> None:
+    def _on_speech_end(
+        self, utterance_id: str | None, interrupted: bool, **heard
+    ) -> None:
         self._is_speaking = False
+        if not interrupted:
+            self._parts.pop(utterance_id, None)
         self.send_event(
-            "speech_end", utterance_id=utterance_id, interrupted=interrupted
+            "speech_end", utterance_id=utterance_id, interrupted=interrupted, **heard
         )
+
+    def _heard(self, parts: list[SpokenPart] | None, utterance_id: str | None) -> dict:
+        """How much of a cancelled utterance the listener heard.
+
+        ``played_s`` and ``spoken_text`` are ``None`` without speakers: a
+        client that plays the PCM itself is the one that knows.
+        """
+        played = self._player.played_seconds(utterance_id)
+        if played is None:
+            return {"played_s": None, "spoken_text": None}
+        return {
+            "played_s": round(played, 3),
+            "spoken_text": spoken_text(parts or [], played),
+        }
 
     # -----------------------------------------------------------------------
     # Text path
@@ -388,7 +472,13 @@ class TTSServer(ToolServer):
 
     def _new_utterance(self, utterance_id: str | None = None) -> str:
         uid = utterance_id or f"u{next(self._uid_counter)}"
-        self._utterances[uid] = _Utterance(started=time.monotonic())
+        utt = _Utterance(started=time.monotonic())
+        self._utterances[uid] = utt
+        # Synthesis runs ahead of playback and forgets the utterance when it
+        # is done; what was said is kept until the audio has been played.
+        self._parts[uid] = utt.parts
+        while len(self._parts) > 8:
+            del self._parts[next(iter(self._parts))]
         return uid
 
     def _expand_numbers(self, lang: str | None) -> bool:
@@ -405,10 +495,16 @@ class TTSServer(ToolServer):
         speed: float | None = None,
     ) -> None:
         lang = lang if lang is not None else self._lang
+        original = text
         if self.config.normalize:
             text = normalize_for_speech(text, expand_numbers=self._expand_numbers(lang))
         if not text.strip():
             return
+        utt = self._utterances.get(uid)
+        if utt is not None:
+            # What the client wrote, not what the model is given to read: a
+            # cancelled utterance is reported back in the client's own words.
+            utt.texts.append(original)
         self._worker.submit(
             uid,
             SynthesisRequest(
@@ -523,13 +619,16 @@ class TTSServer(ToolServer):
             pending_uid = self._current_uid
             self._current_uid = None
             self._utterances.clear()
+            parts, self._parts = self._parts, {}
         self._worker.cancel()
         speaking_uid = self._player.clear()
+        uid = speaking_uid or pending_uid
+        heard = self._heard(parts.get(speaking_uid), speaking_uid)
         if speaking_uid is not None or self._is_speaking:
-            self._on_speech_end(speaking_uid or pending_uid, True)
+            self._on_speech_end(uid, True, **heard)
         self._set_tts_state(TTSState.IDLE)
         if pid is not None:
-            self.send_event("cancelled", pid, utterance_id=speaking_uid or pending_uid)
+            self.send_event("cancelled", pid, utterance_id=uid, **heard)
 
     def _handle_set_voice(self, msg: dict, pid: int | None) -> None:
         if "voice" in msg:

@@ -91,6 +91,10 @@ class NullPlayer:
             uid, self._current = self._current, None
         return uid
 
+    def played_seconds(self, utterance_id: str | None) -> float | None:
+        """Nothing is played here, so how much was heard is not known."""
+        return None
+
     def close(self) -> None:
         pass
 
@@ -115,6 +119,9 @@ class SpeakerPlayer:
         self._remainder_uid: str | None = None
         self._speaking_uid: str | None = None
         self._is_speaking = False
+        # Frames of `_played_uid` handed to the device so far.
+        self._played_uid: str | None = None
+        self._played_frames = 0
         self._stream = None
         self.sample_rate: int | None = None
         self.tap: TapCallback | None = None
@@ -164,6 +171,18 @@ class SpeakerPlayer:
             self._speaking_uid = None
         return uid
 
+    def played_seconds(self, utterance_id: str | None) -> float | None:
+        """Seconds of *utterance_id* that have come out of the loudspeaker.
+
+        Counts the frames handed to the device, less the device's output
+        latency: those last frames have not been heard yet. Still valid after
+        :meth:`clear`, until another utterance starts playing.
+        """
+        with self._lock:
+            if not self.sample_rate or utterance_id != self._played_uid:
+                return 0.0
+            return max(0.0, self._played_frames / self.sample_rate - self._latency)
+
     def _callback(self, outdata, frames, _time, _status) -> None:
         out = np.zeros(frames, dtype=np.float32)
         pos = 0
@@ -175,6 +194,10 @@ class SpeakerPlayer:
                         self._speaking_uid = self._remainder_uid
                         _fire(self._on_start, self._speaking_uid)
                     take = min(frames - pos, self._remainder.size)
+                    if self._remainder_uid != self._played_uid:
+                        self._played_uid = self._remainder_uid
+                        self._played_frames = 0
+                    self._played_frames += take
                     out[pos : pos + take] = self._remainder[:take]
                     self._remainder = self._remainder[take:]
                     pos += take
