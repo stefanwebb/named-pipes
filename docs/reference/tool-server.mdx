@@ -63,7 +63,7 @@ Construction:
 </ResponseField>
 
 <ResponseField name="subscribe(pid) / unsubscribe(pid)" type="method">
-  Low-level subscriber management, inherited from `TextNamedPipe`. The built-in commands call these for you.
+  Low-level subscriber management, inherited from `TextNamedPipe`. The built-in commands call these for you. A subscriber whose pipe stays full for `SEND_TIMEOUT_S` (2 seconds) is dropped; see [transport](/reference/transport).
 </ResponseField>
 
 <ResponseField name="broadcast_message(data: str)" type="method">

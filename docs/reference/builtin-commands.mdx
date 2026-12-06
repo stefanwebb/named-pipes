@@ -21,7 +21,7 @@ Opens the client's downstream pipe, `/tmp/tool-NAME-PID`, which the client must 
 
 ## `unsubscribe`
 
-Closes the client's downstream pipe. There's no response, because the pipe is gone.
+Closes the client's downstream pipe. There's no response, because the pipe is gone. From a client that isn't subscribed (never was, or was dropped for not reading its pipe) it does nothing.
 
 ```json Request
 {"pid": 1234, "cmd": "unsubscribe"}

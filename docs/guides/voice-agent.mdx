@@ -31,6 +31,8 @@ python src/examples/voice_cockpit.py --simulate   # scripted servers: no microph
 python src/examples/voice_cockpit.py              # the real stt, chat and tts servers
 ```
 
+The cockpit pings each server every 2 seconds. If one stops answering or is stopped, the banner turns red and nothing waits on it; when you start it again, the cockpit reconnects by itself.
+
 In the simulation, press `t` to swap the turn detector to `silence` on the running server. The scripted user's mid-sentence pause then splits the turn in two, and the latency waterfall shows the longer endpoint wait.
 
 ## 1. Start the servers
@@ -154,11 +156,21 @@ def _(msg):
 | Knob | Where | Effect |
 |---|---|---|
 | `turn="smart-turn-mlx"` | STT | A model decides end of turn at each pause (~5 ms) instead of waiting out a fixed silence |
-| `pause_ms` / `max_silence_ms` | STT | How quickly a pause is judged, and the hard cap on silence |
+| `pause_ms` / `max_silence_ms` | STT | How long a silence must last before the turn detector is asked (default 200 ms), and the hard cap on silence. See the note below before lowering `pause_ms` |
 | `asr="nemotron-3.5"` | STT | Lower first-token latency than the default Voxtral |
 | `first_chunk_min_words` | TTS | Words needed before the first clause is released (default 6) |
 | `idle_flush_ms` | TTS | Speak a pending first chunk if tokens stall |
 | `tts_model="phonon"` | TTS | Very low-latency English model |
+
+<Note>
+`pause_ms` is the largest fixed wait in a turn. `smart-turn` and `smart-turn-mlx` are asked only once per pause, so with a shorter `pause_ms` they sometimes judge a finished sentence unfinished, and the turn then waits for `max_silence_ms` (2.5 s). `turn="sava"` (with `vad="sava"`) asks again on every frame of the pause, so it can take a shorter wait:
+
+```bash
+cpipe --serve stt --vad sava --turn sava --stt-json '{"vad_options": {"mode": "on_time"}, "pause_ms": 100}'
+```
+
+On an Apple Silicon Mac, with recorded questions, this cut the median time from the user's last word to first audio from about 665 ms to 515 ms. Any setting this quick also ends more turns at a mid-sentence hesitation, so try it on real speech. SAVA needs `pip install inworld-sava`.
+</Note>
 
 Every `speech_end` reports `endpoint_ms`, `first_token_ms` and `flush_ms`. Every utterance's `tts_metrics` event reports `ttfa_ms`, the time to first audio. Log both to see where your latency goes.
 
