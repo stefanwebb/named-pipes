@@ -90,7 +90,7 @@ SharedAudioRing.open(path)                                                      
 A single-writer, multi-reader audio ring in a memory-mapped file — the one
 transport here that is not a FIFO. Use it when several processes need the same
 audio and the writer must never wait (an audio callback): a pipe is
-consume-once, and a slow reader blocks its writer. The TTS server publishes its
+consume-once, and a slow reader holds its writer up. The TTS server publishes its
 playback to one (`/tmp/tool-NAME.playback.ring`) for the STT server's echo
 canceller.
 

@@ -11,8 +11,10 @@ import errno
 import importlib.metadata
 import json
 import os
+import select
 import stat
 import subprocess
+import time
 
 
 def get_version() -> str:
@@ -59,6 +61,30 @@ def ensure_pipe(path):
 def remove_pipe(path):
     if os.path.exists(path):
         os.remove(path)
+
+
+def write_all(fd: int, data: bytes, timeout: float) -> bool:
+    """Write all of *data* to the non-blocking pipe *fd*.
+
+    Returns ``False`` if the pipe stays full for *timeout* seconds, or cannot
+    be written at all: whoever should be reading it is not. A blocking write
+    would wait for that reader for ever. Part of *data* may have been written.
+    """
+    view = memoryview(data)
+    deadline = None
+    while view:
+        try:
+            view = view[os.write(fd, view) :]
+        except BlockingIOError:
+            # Full. Wait for the reader to make room, but only so long in all.
+            if deadline is None:
+                deadline = time.monotonic() + timeout
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([], [fd], [], remaining)[1]:
+                return False
+        except OSError:
+            return False
+    return True
 
 
 def _is_fifo_connected(path: str) -> bool:
@@ -162,7 +188,14 @@ def scan_pipes(folder: str = "/tmp", *, with_pids: bool = False) -> dict:
         connected: list[dict] = []
         orphaned: list[str] = []
         for path in fifos:
-            if _is_fifo_connected(path):
+            try:
+                alive = _is_fifo_connected(path)
+            except OSError:
+                # Removed by its owner since it was listed, or another user's
+                # pipe that cannot be opened: neither ours to report nor to
+                # clean up. A server starting must not fail on it.
+                continue
+            if alive:
                 connected.append({"path": path, "pids": []})
             else:
                 orphaned.append(path)

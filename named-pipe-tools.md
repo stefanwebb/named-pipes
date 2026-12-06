@@ -81,7 +81,9 @@ Opens the client's downstream pipe.
 
 // No event (downstream pipe is now closed)
 ```
-Closes the client's downstream pipe.
+Closes the client's downstream pipe. An `unsubscribe` from a client that is not subscribed is ignored.
+
+A tool must not wait for ever on a client that has stopped reading its downstream pipe (killed, hung or suspended): the pipe fills, and a blocking write would stop the tool for every other client. The Python server writes without blocking and drops a subscriber whose pipe has stayed full for 2 seconds (`SEND_TIMEOUT_S`). A client that was dropped receives nothing more until it sends `subscribe` again.
 
 #### `ping`
 ```json
@@ -249,7 +251,7 @@ The downstream direction needs no PID because each client has its own dedicated 
 
 ## Shared-Memory Audio Rings
 
-Audio that several processes read at once does not travel on a pipe: a pipe is consume-once, and a slow reader blocks the writer. A tool that implements the optional `playback` interface writes the audio it plays to a memory-mapped ring file and reports where it is:
+Audio that several processes read at once does not travel on a pipe: a pipe is consume-once, and a slow reader holds the writer up. A tool that implements the optional `playback` interface writes the audio it plays to a memory-mapped ring file and reports where it is:
 
 ```json
 { "pid": 1234, "cmd": "get_playback_ring" }

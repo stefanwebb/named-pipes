@@ -11,6 +11,8 @@ Unit tests for tool_named_pipe.ToolServer (no real FIFOs created).
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from named_pipes.pipes import text as text_named_pipe
 from named_pipes.tools.server import ToolServer
 
@@ -261,9 +263,13 @@ def test_broadcasting_while_clients_come_and_go():
 
         def broadcast():
             try:
-                while not stop.is_set():
+                # Nobody reads these pipes, and a full pipe blocks its writer:
+                # 300 short lines stay far below the smallest pipe buffer.
+                for _ in range(300):
+                    if stop.is_set():
+                        break
                     server.send_event("tick")
-                    time.sleep(0.0002)  # leave room in pipes nobody reads
+                    time.sleep(0.0002)
             except BaseException as exc:
                 errors.append(exc)
 
@@ -271,15 +277,134 @@ def test_broadcasting_while_clients_come_and_go():
         worker.start()
         paths = []
         try:
-            for i in range(400):
+            i = 0
+            while worker.is_alive() or i < 50:
                 pid = 900_000 + i
                 server.subscribe(pid)
                 paths.append(f"/tmp/tool-{name}-{pid}")
                 if i >= 3:
                     server.unsubscribe(pid - 3)
+                i += 1
         finally:
             stop.set()
             worker.join(10)
             for path in paths:
                 os.remove(path)
     assert errors == []
+
+
+def test_scanning_survives_a_pipe_removed_meanwhile(tmp_path, monkeypatch):
+    """A client can remove its pipe between the listing and the look at it."""
+    import os
+
+    from named_pipes import utils
+
+    kept = str(tmp_path / "tool-kept")
+    os.mkfifo(kept)
+    gone = str(tmp_path / "tool-gone")  # listed, then removed by its owner
+    monkeypatch.setattr(utils, "list_fifos", lambda folder: [gone, kept])
+
+    result = utils.scan_pipes(str(tmp_path))
+    assert result == {"connected": [], "orphaned": [kept]}
+
+
+# ---------------------------------------------------------------------------
+# A subscriber that stops reading (real FIFOs)
+# ---------------------------------------------------------------------------
+
+
+def test_a_client_that_stops_reading_does_not_block_the_server(monkeypatch, capsys):
+    """Killed, hung or suspended: its pipe fills, and the server must go on."""
+    import os
+    import threading
+    import time
+
+    from named_pipes.tools.client import ToolClient
+
+    monkeypatch.setattr(ToolServer, "SEND_TIMEOUT_S", 0.3)
+    name = f"t{os.getpid()}dead"
+    dead = 900_500  # subscribed, then gone: nobody reads its pipe
+    with ToolServer(name, description="stub", help_text="stub") as server:
+        server.listen()
+        server.subscribe(dead)
+        try:
+            with ToolClient(name) as live:
+                got: list[dict] = []
+                done, ponged = threading.Event(), threading.Event()
+
+                @live.on("tick")
+                def _(msg):
+                    got.append(msg)
+                    if len(got) == 200:
+                        done.set()
+
+                live.on("pong")(lambda _msg: ponged.set())
+
+                started = time.monotonic()
+                for n in range(200):  # 200 KB: many times what a pipe holds
+                    server.send_event("tick", n=n, pad="x" * 1000)
+                elapsed = time.monotonic() - started
+
+                assert elapsed < 5, "the server waited on a pipe nobody reads"
+                assert dead not in server._subscribers
+                # The client that is alive missed nothing, and is still served.
+                assert done.wait(5)
+                assert [m["n"] for m in got] == list(range(200))
+                live.send_command("ping")
+                assert ponged.wait(5)
+        finally:
+            os.remove(f"/tmp/tool-{name}-{dead}")
+    assert f"dropped subscriber {dead}" in capsys.readouterr().err
+
+
+def test_a_slow_reader_still_gets_a_long_message_whole():
+    """Slow is not dead: the send waits for it, up to the timeout."""
+    import os
+    import threading
+    import time
+
+    name = f"t{os.getpid()}slow"
+    pid = 900_600
+    path = f"/tmp/tool-{name}-{pid}"
+    message = json.dumps({"event": "big", "data": "y" * 300_000})
+    received: list[bytes] = []
+    with ToolServer(name, description="stub", help_text="stub") as server:
+        server.subscribe(pid)
+
+        def read_late():
+            time.sleep(0.4)  # the pipe is full long before this
+            with open(path, "rb") as f:
+                received.append(f.readline())
+
+        reader = threading.Thread(target=read_late)
+        reader.start()
+        try:
+            server.send_message(message, pid)
+            reader.join(10)
+            assert pid in server._subscribers
+            assert received == [(message + "\n").encode()]
+        finally:
+            os.remove(path)
+
+
+def test_subscribing_twice_and_stray_unsubscribes_are_harmless():
+    import os
+
+    name = f"t{os.getpid()}twice"
+    pid = 900_700
+    with ToolServer(name, description="stub", help_text="stub") as server:
+        try:
+            server.subscribe(pid)
+            first = server._subscribers[pid][1]
+            server.subscribe(pid)  # a client that reconnected without unsubscribing
+            assert server._subscribers[pid][1] != first
+            with pytest.raises(OSError):
+                os.fstat(first)  # the old pipe was closed, not leaked
+
+            server.unsubscribe(pid)
+            server.unsubscribe(pid)  # again: nothing to do
+            # From a client the server dropped, or never knew: it must not
+            # raise on the listener thread, which would stop the server.
+            server.msg_handler_fn({"cmd": "unsubscribe", "pid": 424242}, 424242)
+        finally:
+            os.remove(f"/tmp/tool-{name}-{pid}")

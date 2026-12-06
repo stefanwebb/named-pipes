@@ -11,6 +11,7 @@ Tests for DataNamedPipe, the length-prefixed binary transport, over real FIFOs.
 import os
 import struct
 import threading
+import time
 
 import pytest
 
@@ -112,3 +113,23 @@ def test_stopping_does_not_wait_for_a_frame_that_never_finishes(tmp_path):
         finally:
             os.close(fd)
     assert server.frames == []
+
+
+def test_a_subscriber_that_stops_reading_does_not_block_the_server(pair, monkeypatch):
+    server, client = pair
+    monkeypatch.setattr(Collector, "SEND_TIMEOUT_S", 0.3)
+    dead = 900_800  # subscribed, then gone: nobody reads its pipe
+    server.subscribe(dead)
+    payloads = [os.urandom(100_000) for _ in range(5)]
+
+    started = time.monotonic()
+    for payload in payloads:
+        server.broadcast_data(payload)
+    assert time.monotonic() - started < 5, "the server waited on a pipe nobody reads"
+
+    assert dead not in server._data_subscribers
+    assert client.wait_for(len(payloads))
+    assert [
+        data for _, data in client.frames
+    ] == payloads  # the live one missed nothing
+    server.unsubscribe(dead)  # already dropped: nothing to do

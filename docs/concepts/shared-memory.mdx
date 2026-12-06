@@ -12,7 +12,7 @@ It is not there for speed. Speech is about 64 KB/s, and a FIFO moves that with m
 |---|---|---|
 | Readers | One per pipe; each extra reader needs its own copy | Any number, of the same bytes |
 | A read | Consumes the data | Leaves it; read any part of the recent past, again if you like |
-| A slow reader | Fills its pipe and **blocks the writer** | Loses the oldest audio; the writer never notices |
+| A slow reader | Fills its pipe and **holds the writer up**, until the server drops it (2 s by default) | Loses the oldest audio; the writer never notices |
 | Writer | May block | Never blocks or waits: safe in an audio callback |
 | Carries | Messages | Samples only |
 | Wake-ups | The kernel wakes the reader | None: the reader polls, or is paced by its own audio |

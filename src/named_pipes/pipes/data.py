@@ -10,11 +10,12 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 import os
 import select
 import struct
+import sys
 import threading
 from abc import ABC, abstractmethod
 
 from named_pipes.pipes.text import Role
-from named_pipes.utils import ensure_pipe, remove_pipe
+from named_pipes.utils import ensure_pipe, remove_pipe, write_all
 
 
 class DataNamedPipe(ABC):
@@ -36,6 +37,10 @@ class DataNamedPipe(ABC):
         <pipe_name>                           client -> server  (one, shared)
         <pipe_name>-<pid>                     server -> client  (one per subscriber)
     """
+
+    #: Seconds a send waits for a subscriber whose pipe is full before giving
+    #: it up as dead. See ``TextNamedPipe.SEND_TIMEOUT_S``.
+    SEND_TIMEOUT_S = 2.0
 
     def __init__(
         self,
@@ -59,7 +64,8 @@ class DataNamedPipe(ABC):
                 os.open(pipe_name, os.O_RDWR), "rb", buffering=0
             )
             self._data_owned_pipes = [pipe_name]
-            self._data_subscribers: dict[int, tuple[str, object]] = {}
+            #: pid -> (path, file descriptor) of each subscriber's pipe.
+            self._data_subscribers: dict[int, tuple[str, int]] = {}
         else:
             downstream = f"{pipe_name}-{self._pid}"
             ensure_pipe(downstream)
@@ -87,18 +93,45 @@ class DataNamedPipe(ABC):
             raise RuntimeError("subscribe is only available on servers")
         path = f"{filepath or self._data_pipe_name}-{pid}"
         ensure_pipe(path)
-        f = os.fdopen(os.open(path, os.O_RDWR), "wb", buffering=0)
+        # Non-blocking: a subscriber that stops reading must not stop the server.
+        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
         with self._data_send_lock:
-            self._data_subscribers[pid] = (path, f)
+            self._drop_data(pid)  # subscribing again replaces the old pipe
+            self._data_subscribers[pid] = (path, fd)
 
     def unsubscribe(self, pid: int):
         """Remove the downstream pipe for *pid* and clean up."""
         if self._data_role is not Role.SERVER:
             raise RuntimeError("unsubscribe is only available on servers")
         with self._data_send_lock:
-            path, f = self._data_subscribers.pop(pid)
-            f.close()
-        remove_pipe(path)
+            path = self._drop_data(pid)
+        if path is not None:
+            remove_pipe(path)
+
+    def _drop_data(self, pid: int) -> str | None:
+        """Forget subscriber *pid*, if it is one; return its pipe's path."""
+        subscriber = self._data_subscribers.pop(pid, None)
+        if subscriber is None:
+            return None
+        try:
+            os.close(subscriber[1])
+        except OSError:
+            pass
+        return subscriber[0]
+
+    def _deliver_data(self, pid: int, frame: bytes) -> None:
+        """Write *frame* to subscriber *pid*, or give the subscriber up."""
+        subscriber = self._data_subscribers.get(pid)
+        if subscriber is None:
+            return
+        if not write_all(subscriber[1], frame, self.SEND_TIMEOUT_S):
+            self._drop_data(pid)
+            print(
+                f"[named-pipes] dropped data subscriber {pid}: it has not read "
+                f"its pipe for {self.SEND_TIMEOUT_S:g} s",
+                file=sys.stderr,
+                flush=True,
+            )
 
     # --- data pipe ---
 
@@ -157,14 +190,8 @@ class DataNamedPipe(ABC):
         with self._data_send_lock:
             if self._data_role is Role.SERVER:
                 frame = struct.pack(">I", len(data)) + data
-                if pid is None:
-                    for _, f in self._data_subscribers.values():
-                        self._write_all(f, frame)
-                else:
-                    subscriber = self._data_subscribers.get(pid)
-                    if subscriber is None:
-                        return
-                    self._write_all(subscriber[1], frame)
+                for target in list(self._data_subscribers) if pid is None else [pid]:
+                    self._deliver_data(target, frame)
             else:
                 frame = struct.pack(">II", self._pid, len(data)) + data
                 self._write_all(self._data_send, frame)

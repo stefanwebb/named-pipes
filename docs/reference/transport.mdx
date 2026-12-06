@@ -49,7 +49,9 @@ TextNamedPipe(pipe_name: str = "/tmp/pipe", role: Role = Role.SERVER, pid: int |
 </ResponseField>
 <ResponseField name="broadcast_message(data: str)" type="method">Server-side alias for `send_message(data, None)`.</ResponseField>
 <ResponseField name="subscribe(pid, filepath=None) / unsubscribe(pid)" type="server only">
-  Opens or closes the downstream pipe `FILEPATH-PID` (default `PIPE_NAME-PID`). Raises `RuntimeError` on a client.
+  Opens or closes the downstream pipe `FILEPATH-PID` (default `PIPE_NAME-PID`). Raises `RuntimeError` on a client. Subscribing a PID again replaces its pipe; unsubscribing an unknown PID does nothing.
+
+  **A subscriber that stops reading is dropped.** Its pipe is written without blocking. When it has stayed full for `SEND_TIMEOUT_S` (a class attribute, 2 seconds by default) the server forgets that subscriber, prints a line to stderr and carries on, where a blocking write would have stopped it for every client. A client that reads its pipe continuously never comes near the limit. `DataNamedPipe` does the same.
 </ResponseField>
 <ResponseField name="recv_message() -> dict | None" type="method">Reads one complete message without blocking.</ResponseField>
 <ResponseField name="listen() -> threading.Event" type="method">Starts the daemon listener thread. The returned event is set when it exits.</ResponseField>
