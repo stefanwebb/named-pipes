@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "named-pipes"
-version = "0.8.0"
+version = "0.9.0"
 description = "Run local AI models as persistent, isolated server processes connected by low-latency named pipes"
 readme = "README.md"
 license = {text = "CC-BY-SA-4.0"}

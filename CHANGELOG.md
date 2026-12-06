@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — 2026-12-06
 
 ### New features
 
@@ -55,6 +55,11 @@
 - A TTS server with speakers now creates `/tmp/tool-NAME.playback.ring` (about 1 MB, owner-only, removed on shutdown). `TTSConfig(playback_ring=False)` turns it off
 - `VoicePipeline.feed()` takes an optional `capture_time` (Unix time of the chunk's first sample), which the microphone loop now supplies for every chunk
 - The `llm` extra no longer installs `torch`. The default chat backends (MLX-LM on macOS, vLLM on Linux) do not need it; for `Backend.TRANSFORMERS`, install the new `transformers` extra: `pip install "named-pipes[transformers]"`
+
+### Documentation
+
+- The docs site covers this release: dropped clients, ignored `unsubscribe`, chat stopping on a failed load, install hints and exit status for `cpipe --serve`, `write_all` and `install_hint`, the cockpit health check, and `pause_ms` with a faster SAVA setup for voice agents
+- New "np" monogram icon for the favicon, docs logo and README, drawn as one length of pipe
 
 ## 0.8.0 — 2026-11-29
 
