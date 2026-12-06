@@ -1,14 +1,14 @@
 <h1><img src="https://raw.githubusercontent.com/stefanwebb/named-pipes/main/docs/favicon.svg" alt="" width="40" height="40" align="top">&nbsp;named-pipes</h1>
 
-Run each local AI model in its own persistent process, and connect them with low-latency named pipes.
-
-An LLM, a speech recognizer and a voice synthesizer each load once and stay resident. Your code talks to them through a pair of FIFOs on the same machine: no network stack, and a crash in one model leaves the others running.
-
 <p>
   <a href="https://named-pipes.mintlify.site/"><img src="https://img.shields.io/badge/Docs-0D9488?style=for-the-badge" alt="Docs" height="36"></a>
   &nbsp;
   <a href="https://named-pipes.mintlify.site/quickstart"><img src="https://img.shields.io/badge/Quickstart-0F766E?style=for-the-badge" alt="Quickstart" height="36"></a>
 </p>
+
+Run each local AI model in its own persistent process, and connect them with low-latency named pipes.
+
+An LLM, a speech recognizer and a voice synthesizer each load once and stay resident. Your code talks to them through a pair of FIFOs on the same machine: no network stack, and a crash in one model leaves the others running.
 
 ## Demo
 
