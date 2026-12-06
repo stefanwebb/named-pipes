@@ -24,6 +24,8 @@ LOADING → IDLE → INFERRING → IDLE
                            → ERROR
 ```
 
+If the model cannot be loaded, the server prints the reason, goes to `ERROR` and stops; `listen()`'s event is set, `load_error` holds the reason, and `cpipe --serve chat` exits with status 1.
+
 Streaming inference runs in a dedicated thread to avoid blocking the listener loop.
 
 ---
@@ -73,7 +75,7 @@ class ChatState(Enum):
 
 ### `TRANSFORMERS`
 
-Uses `transformers.TextIteratorStreamer` in a separate thread — token events arrive incrementally without blocking the listener loop.
+Uses `transformers.TextIteratorStreamer` in a separate thread — token events arrive incrementally without blocking the listener loop. Needs PyTorch, which the `llm` extra does not install: `pip install "named-pipes[transformers]"`.
 
 ### `VLLM` / `VLLM_MLX`
 

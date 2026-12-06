@@ -152,13 +152,14 @@ class SynthesisWorker:
             self.backend.load()
             if self._warmup:
                 self.backend.warmup()
+            # Before `ready` is set: a caller that waited for it must find the
+            # player started and the playback ring open, not still on the way.
+            self._on_ready()
         except BaseException as exc:
             self.load_error = exc
             self._on_error("load", exc)
         finally:
             self.ready.set()
-        if self.load_error is None:
-            self._on_ready()
 
         try:
             while True:

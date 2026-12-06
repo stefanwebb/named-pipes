@@ -1,0 +1,157 @@
+---
+title: "Echo cancellation"
+sidebarTitle: "Echo cancellation"
+description: "Stop the agent hearing itself, so users can talk over it without headphones."
+icon: "ear-deaf"
+---
+
+With loudspeakers, the microphone hears the agent. The VAD opens a turn, the recognizer transcribes the agent's own words, and barge-in has to be switched off or the agent interrupts itself. The echo canceller removes the agent's voice from the microphone before anything else in the pipeline listens.
+
+```bash
+cpipe --serve tts                    # publishes what it plays (on by default)
+cpipe --serve stt --aec kalman       # removes it from the microphone
+```
+
+```python
+STTConfig(aec="kalman")                                        # TTS server named "tts"
+STTConfig(aec="kalman", aec_options={"reference": "voice"})    # another name, or a ring path
+```
+
+That is all the wiring there is. The two servers do not talk to each other: the TTS server writes its playback to a [shared-memory ring](/concepts/shared-memory), and the STT server reads it.
+
+<Warning>
+`kalman` has been tested on **simulated rooms only**: synthetic echo paths, loudspeaker distortion, clock drift and wrong latency reports, but no real loudspeaker, microphone or driver. Expect to check it on your hardware with `cpipe stt get_stats` (below) before relying on it.
+</Warning>
+
+## How it works
+
+```mermaid
+flowchart LR
+    TTS[TTS server] -- "playback ring<br/>(shared memory)" --> REF[Reference<br/>resample · align]
+    MIC((Mic)) --> KF[Kalman filter<br/>subtracts predicted echo]
+    REF --> KF
+    KF --> RES[Residual suppressor]
+    RES --> PIPE[Isolator → VAD / recognizer]
+```
+
+<Steps>
+  <Step title="Reference">
+    The loudspeaker signal is read from the ring, low-pass filtered and resampled to 16 kHz. The ring's timestamps give a first alignment with the microphone.
+  </Step>
+  <Step title="Delay tracking">
+    Timestamps from two audio devices are only roughly right, and Bluetooth output hides hundreds of milliseconds. The echo's real delay is measured from the audio (GCC-PHAT), and the reference is re-aligned whenever the echo would fall outside the filter. This also follows clock drift between separate input and output devices.
+  </Step>
+  <Step title="Linear filter">
+    A frequency-domain Kalman filter models loudspeaker → room → microphone (192 ms by default) and subtracts the echo it predicts. Its step size is the Kalman gain, so it adapts quickly while the path is unknown and backs off by itself when the microphone holds something the loudspeaker does not explain, such as the user talking. There is no separate double-talk detector. Its starting uncertainty is scaled to the echo level it measures, so it does not depend on the loudspeaker volume or the microphone gain.
+  </Step>
+  <Step title="Residual suppressor">
+    What a linear model cannot remove (loudspeaker distortion, late reverberation, the moment after someone moves the laptop) is attenuated per frequency bin. Bins where the user is louder are left alone. Removed echo is replaced by noise at the room's own level.
+  </Step>
+</Steps>
+
+While the agent is silent the canceller passes the microphone through unchanged and costs almost nothing.
+
+Three safeguards keep a wrong filter from staying wrong:
+
+- **The room changed.** Leftover echo is coherent with the echo estimate and the user's voice is not. When the filter sees more of it than its own uncertainty predicts, it opens up again.
+- **An echo it is not cancelling.** If the delay tracker clearly hears the loudspeaker in the microphone and the filter's output still holds most of it, the filter is re-opened (`rescues`). This is what happens when sound moves from headphones to the loudspeaker.
+- **Louder out than in.** If the filter ever adds sound instead of removing it, it starts over (`restarts`).
+
+## What to expect
+
+Measured in simulation at 16 kHz, with real speech for the agent and the user, a reverberant room (RT60 0.3 s), echo 6 dB below the agent's level and room noise at −60 dBFS:
+
+| | Without | `aec="kalman"` |
+|---|---|---|
+| Agent's echo at the VAD, agent alone | −33 dBFS | at the noise floor (−61 dBFS) |
+| The same with almost no room noise (−80 dBFS) | −33 dBFS | −76 dBFS |
+| Silero VAD frames that fire on the agent's echo | 81% | 0% |
+| User talking over the agent, SI-SDR against the user's voice | 3 dB | 22 dB |
+| User alone | — | unchanged |
+
+- **Delay:** 16 ms, reported as `delay_ms`; the pipeline widens its pre-roll to match.
+- **Compute:** about 3% of one core while the agent speaks, 0.3% otherwise (NumPy, x86 cloud VM).
+- **Convergence:** the filter removes most of the echo within about a second of the agent's first word. Until then the suppressor holds it down.
+- **Limits:** a user much quieter than the echo (more than about 10 dB below it) is partly suppressed along with it. Turning the loudspeaker down helps more than any setting.
+
+With headphones there is no echo. The canceller then learns a path of zero and leaves the user's voice alone, so it is safe to leave on.
+
+## Check it on your hardware
+
+```bash
+cpipe stt get_stats
+```
+
+```json Example
+"aec": {
+  "far_active": true,
+  "bulk_delay_ms": 4.0,
+  "realignments": 1,
+  "rescues": 0,
+  "restarts": 0,
+  "erle_db": 24.3,
+  "attenuation_db": 38.9,
+  "reference": {"source": "/tmp/tool-tts.playback.ring", "connected": true,
+                "sample_rate": 24000, "synced": true, "resyncs": 1, "late_samples": 0}
+}
+```
+
+| Field | Healthy | If not |
+|---|---|---|
+| `reference.connected` | `true` | The TTS server is not running, has no speakers (`--no-speakers`), has another name (set `aec_options.reference`), or runs with `playback_ring=False` |
+| `erle_db` | 15 dB or more while the agent speaks alone | Echo path too long or loudspeaker distorting: try `tail_ms`, or lower the volume |
+| `attenuation_db` | Well above `erle_db` | The suppressor is doing little: raise `over` |
+| `bulk_delay_ms` | A few ms, steady | `null` after the agent has spoken means no echo was found (headphones, or the wrong reference) |
+| `realignments` | 0–1, then rare | Climbing steadily: input and output devices drift apart quickly |
+| `rescues`, `restarts` | 0, or one after changing the output device | Climbing steadily: the echo path keeps changing, or the reference is not what the loudspeaker plays |
+| `reference.late_samples` | 0 | The TTS process is being starved of CPU |
+
+## Options — `aec_options`
+
+<ParamField body="reference" type="str" default="tts">
+  TTS server name (its playback ring is used) or a path to a ring.
+</ParamField>
+<ParamField body="tail_ms" type="float" default="192">
+  Length of echo path the filter models. Raise it for a reverberant room; compute grows in proportion.
+</ParamField>
+<ParamField body="suppress" type="bool" default="true">
+  Run the residual suppressor. `false` gives the linear filter alone: less attenuation, no spectral processing, 8 ms delay.
+</ParamField>
+<ParamField body="over" type="float" default="3.0">
+  Suppressor aggressiveness. Higher removes more leftover echo and more of a quiet user.
+</ParamField>
+<ParamField body="floor_db" type="float" default="-30">
+  Most the suppressor attenuates a frequency bin by.
+</ParamField>
+<ParamField body="comfort_noise" type="bool" default="true">
+  Refill suppressed bins with noise at the room's level.
+</ParamField>
+<ParamField body="headroom_ms" type="float" default="4">
+  Where the direct echo is placed in the filter after a re-alignment.
+</ParamField>
+<ParamField body="search_ms" type="float" default="500">
+  How late an echo is searched for.
+</ParamField>
+
+Swap it on a running server like any other component:
+
+```bash
+cpipe stt set_pipeline -j '{"aec": "kalman", "aec_options": {"tail_ms": 256}}'
+cpipe stt set_pipeline -j '{"aec": "none"}'
+```
+
+## Writing your own
+
+An echo canceller is an [`Enhancer`](/servers/stt-components) whose `process` also takes the capture time of the chunk:
+
+```python
+from named_pipes.stt.pipeline.base import EchoCanceller
+
+class MyCanceller(EchoCanceller):
+    delay_ms = 10.0
+
+    def process(self, audio, capture_time=None):
+        ...                      # return exactly len(audio) samples
+```
+
+`named_pipes.stt.aec.RingReference` gives you the loudspeaker signal addressed by microphone sample index, whichever canceller you put behind it.

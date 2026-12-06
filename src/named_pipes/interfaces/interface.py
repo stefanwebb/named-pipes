@@ -18,12 +18,23 @@ class ArgSpec(BaseModel):
     default: str | None = None
 
 
+#: ``CommandSpec.reply`` for a command the server does not answer.
+NO_REPLY = ""
+
+
 class CommandSpec(BaseModel):
     """A command a server accepts."""
 
     name: str
     description: str
     args: list[ArgSpec] = Field(default_factory=list)
+    #: The event that answers this command, sent to the caller alone. A
+    #: client waiting for the answer can then tell it from the broadcasts
+    #: (``state_changed``, transcripts, playback) that arrive in between.
+    #: ``"state_changed"`` for a command answered only by a change of state,
+    #: ``NO_REPLY`` for one that is not answered, ``None`` when not declared.
+    #: A failed command is answered with ``error`` instead.
+    reply: str | None = None
 
 
 class EventSpec(BaseModel):

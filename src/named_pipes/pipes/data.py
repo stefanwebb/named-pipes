@@ -10,11 +10,12 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 import os
 import select
 import struct
+import sys
 import threading
 from abc import ABC, abstractmethod
 
 from named_pipes.pipes.text import Role
-from named_pipes.utils import ensure_pipe, remove_pipe
+from named_pipes.utils import ensure_pipe, remove_pipe, write_all
 
 
 class DataNamedPipe(ABC):
@@ -37,6 +38,10 @@ class DataNamedPipe(ABC):
         <pipe_name>-<pid>                     server -> client  (one per subscriber)
     """
 
+    #: Seconds a send waits for a subscriber whose pipe is full before giving
+    #: it up as dead. See ``TextNamedPipe.SEND_TIMEOUT_S``.
+    SEND_TIMEOUT_S = 2.0
+
     def __init__(
         self,
         pipe_name: str = "/tmp/pipe_data",
@@ -47,6 +52,9 @@ class DataNamedPipe(ABC):
         self._pid = pid if pid is not None else os.getpid()
         self._data_stop_r, self._data_stop_w = os.pipe()
         self._data_listener_thread: threading.Thread | None = None
+        # Keeps the subscriber table and each frame whole when handlers and
+        # worker threads send at the same time.
+        self._data_send_lock = threading.RLock()
 
         self._data_closed = False
         self._data_pipe_name = pipe_name
@@ -56,7 +64,8 @@ class DataNamedPipe(ABC):
                 os.open(pipe_name, os.O_RDWR), "rb", buffering=0
             )
             self._data_owned_pipes = [pipe_name]
-            self._data_subscribers: dict[int, tuple[str, object]] = {}
+            #: pid -> (path, file descriptor) of each subscriber's pipe.
+            self._data_subscribers: dict[int, tuple[str, int]] = {}
         else:
             downstream = f"{pipe_name}-{self._pid}"
             ensure_pipe(downstream)
@@ -84,18 +93,75 @@ class DataNamedPipe(ABC):
             raise RuntimeError("subscribe is only available on servers")
         path = f"{filepath or self._data_pipe_name}-{pid}"
         ensure_pipe(path)
-        f = os.fdopen(os.open(path, os.O_RDWR), "wb", buffering=0)
-        self._data_subscribers[pid] = (path, f)
+        # Non-blocking: a subscriber that stops reading must not stop the server.
+        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        with self._data_send_lock:
+            self._drop_data(pid)  # subscribing again replaces the old pipe
+            self._data_subscribers[pid] = (path, fd)
 
     def unsubscribe(self, pid: int):
         """Remove the downstream pipe for *pid* and clean up."""
         if self._data_role is not Role.SERVER:
             raise RuntimeError("unsubscribe is only available on servers")
-        path, f = self._data_subscribers.pop(pid)
-        f.close()
-        remove_pipe(path)
+        with self._data_send_lock:
+            path = self._drop_data(pid)
+        if path is not None:
+            remove_pipe(path)
+
+    def _drop_data(self, pid: int) -> str | None:
+        """Forget subscriber *pid*, if it is one; return its pipe's path."""
+        subscriber = self._data_subscribers.pop(pid, None)
+        if subscriber is None:
+            return None
+        try:
+            os.close(subscriber[1])
+        except OSError:
+            pass
+        return subscriber[0]
+
+    def _deliver_data(self, pid: int, frame: bytes) -> None:
+        """Write *frame* to subscriber *pid*, or give the subscriber up."""
+        subscriber = self._data_subscribers.get(pid)
+        if subscriber is None:
+            return
+        if not write_all(subscriber[1], frame, self.SEND_TIMEOUT_S):
+            self._drop_data(pid)
+            print(
+                f"[named-pipes] dropped data subscriber {pid}: it has not read "
+                f"its pipe for {self.SEND_TIMEOUT_S:g} s",
+                file=sys.stderr,
+                flush=True,
+            )
 
     # --- data pipe ---
+
+    def _read_exact(self, n: int) -> bytes:
+        """Read exactly *n* bytes of a frame.
+
+        One ``read()`` on a pipe returns what the pipe holds, which is at most
+        its buffer (64 KiB on Linux, 16 to 64 KiB on macOS), so a larger frame
+        arrives in pieces. Raises ``InterruptedError`` if :meth:`stop_data` is
+        called while the rest of a frame is awaited.
+        """
+        buf = bytearray(n)
+        view = memoryview(buf)
+        got = 0
+        while got < n:
+            readable, _, _ = select.select([self._data_recv, self._data_stop_r], [], [])
+            if self._data_recv not in readable:
+                raise InterruptedError("data pipe stopped in the middle of a frame")
+            count = self._data_recv.readinto(view[got:])
+            if not count:
+                raise EOFError("data pipe closed in the middle of a frame")
+            got += count
+        return bytes(buf)
+
+    @staticmethod
+    def _write_all(f, frame: bytes) -> None:
+        """Write the whole of *frame*, however many writes the pipe takes."""
+        view = memoryview(frame)
+        while view:
+            view = view[f.write(view) :]
 
     def recv_data(self) -> tuple[int | None, bytes]:
         """Read one data frame.
@@ -104,12 +170,11 @@ class DataNamedPipe(ABC):
         Client: reads ``[4-byte length][payload]``; returns ``(None, payload)``.
         """
         if self._data_role is Role.SERVER:
-            (pid,) = struct.unpack(">I", self._data_recv.read(4))
-            (length,) = struct.unpack(">I", self._data_recv.read(4))
-            return pid, self._data_recv.read(length)
+            pid, length = struct.unpack(">II", self._read_exact(8))
+            return pid, self._read_exact(length)
         else:
-            (length,) = struct.unpack(">I", self._data_recv.read(4))
-            return None, self._data_recv.read(length)
+            (length,) = struct.unpack(">I", self._read_exact(4))
+            return None, self._read_exact(length)
 
     def send_data(self, data: bytes, pid: int | None = None):
         """Send *data* to one subscriber (*pid* given) or upstream (client).
@@ -117,25 +182,19 @@ class DataNamedPipe(ABC):
         Server with pid: send length-prefixed frame to that subscriber.
         Server with pid=None: broadcast to all subscribers.
         Client: prepend own PID then send upstream.
+
+        Header and payload go out in one write, which the kernel keeps whole
+        for frames up to ``PIPE_BUF`` (512 bytes on macOS, 4096 on Linux).
+        Larger frames from several clients to one server can still interleave.
         """
-        if self._data_role is Role.SERVER:
-            if pid is None:
-                for _, f in self._data_subscribers.values():
-                    f.write(struct.pack(">I", len(data)))
-                    f.write(data)
-                    f.flush()
+        with self._data_send_lock:
+            if self._data_role is Role.SERVER:
+                frame = struct.pack(">I", len(data)) + data
+                for target in list(self._data_subscribers) if pid is None else [pid]:
+                    self._deliver_data(target, frame)
             else:
-                subscriber = self._data_subscribers.get(pid)
-                if subscriber is None:
-                    return
-                _, f = subscriber
-                f.write(struct.pack(">I", len(data)))
-                f.write(data)
-                f.flush()
-        else:
-            self._data_send.write(struct.pack(">II", self._pid, len(data)))
-            self._data_send.write(data)
-            self._data_send.flush()
+                frame = struct.pack(">II", self._pid, len(data)) + data
+                self._write_all(self._data_send, frame)
 
     def broadcast_data(self, data: bytes):
         """Send *data* to all subscribers (server only convenience alias)."""
@@ -176,7 +235,10 @@ class DataNamedPipe(ABC):
                     )
                     if self._data_stop_r in readable:
                         break
-                    pid, data = self.recv_data()
+                    try:
+                        pid, data = self.recv_data()
+                    except InterruptedError:
+                        break  # stopped while a frame was arriving
                     self.data_handler_fn(data, pid)
             finally:
                 done.set()

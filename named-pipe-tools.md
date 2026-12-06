@@ -81,7 +81,9 @@ Opens the client's downstream pipe.
 
 // No event (downstream pipe is now closed)
 ```
-Closes the client's downstream pipe.
+Closes the client's downstream pipe. An `unsubscribe` from a client that is not subscribed is ignored.
+
+A tool must not wait for ever on a client that has stopped reading its downstream pipe (killed, hung or suspended): the pipe fills, and a blocking write would stop the tool for every other client. The Python server writes without blocking and drops a subscriber whose pipe has stayed full for 2 seconds (`SEND_TIMEOUT_S`). A client that was dropped receives nothing more until it sends `subscribe` again.
 
 #### `ping`
 ```json
@@ -244,6 +246,43 @@ When the tool sends binary data downstream to a specific client, the frame forma
 ```
 
 The downstream direction needs no PID because each client has its own dedicated downstream pipe.
+
+---
+
+## Shared-Memory Audio Rings
+
+Audio that several processes read at once does not travel on a pipe: a pipe is consume-once, and a slow reader holds the writer up. A tool that implements the optional `playback` interface writes the audio it plays to a memory-mapped ring file and reports where it is:
+
+```json
+{ "pid": 1234, "cmd": "get_playback_ring" }
+{ "event": "playback_ring", "path": "/tmp/tool-tts.playback.ring", "sample_rate": 24000, "channels": 1, "capacity": 240000, "format": "f32le" }
+```
+
+`path` is `null` when the tool is not publishing. By convention the file is `/tmp/tool-<name>.<stream>.ring`; it is a regular file, so pipe discovery ignores it.
+
+The file is `128 + capacity × channels × 4` bytes, all integers little-endian:
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | 8 bytes | magic `NPRING01` |
+| 8 | u32 | version (`1`) |
+| 12 | u32 | header size (`128`), the offset of the first sample |
+| 16 | u32 | sample rate, Hz |
+| 20 | u32 | channels |
+| 24 | u32 | sample format (`1` = float32) |
+| 32 | u64 | capacity, in frames |
+| 40 | u64 | epoch: random, non-zero, differs between a ring and its replacement |
+| 48 | u64 | writer PID |
+| 64 | u32 | `seq`: odd while the writer is updating |
+| 68 | u32 | flags; bit 0 = closed by the writer |
+| 72 | u64 | `write_pos`: frames written since creation (never wraps) |
+| 80 | i64 | anchor frame |
+| 88 | i64 | anchor time: Unix nanoseconds at which the anchor frame is heard (`0` = unknown) |
+| 128 | f32 | samples; frame `f`, channel `c` at index `(f mod capacity) × channels + c` |
+
+To read: (1) read `seq`, retrying while it is odd; read `write_pos`; read `seq` again and retry if it changed. (2) Frames `[write_pos − capacity, write_pos)` exist: copy what you need. (3) Repeat step 1; frames below the new `write_pos − capacity` were overwritten during the copy and must be discarded. The writer never blocks and is not told about readers.
+
+A tool replaces the file when it restarts (create under a temporary name, then rename) and deletes it when it stops, after setting the closed flag. Readers that hold a mapping should re-open the path when the file's inode changes.
 
 ---
 

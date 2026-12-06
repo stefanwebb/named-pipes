@@ -55,6 +55,18 @@ cpipe kv set -v -j '{"key": "a", "value": "1"}'
 
 If a stream has started, `cpipe` waits past the timeout until it finishes.
 
+### Which event is the answer
+
+A server also broadcasts to every subscriber: `state_changed` when it gets busy, transcripts, playback. Those reach `cpipe` too, so the first event to arrive is not always the answer.
+
+| Command | `cpipe` waits for |
+|---|---|
+| In a bundled interface (`chat`, `tts`, `stt`, `ardy`, `playback`, and the built-ins) | The event its interface declares as the [reply](/reference/interfaces#commandspec); everything else is ignored. `cpipe chat chat_blocking` prints the `reply`, not the `inferring` state before it |
+| Declared as not answered (`tts text`, `tts flush`) | Nothing; it returns at once |
+| Any other command (your own server) | The first event that is not `state_changed`. If only state changes arrive before the timeout, the last one is printed |
+
+An `error` event always ends the wait and is printed.
+
 ## Options
 
 <ParamField query="-d, --data" type="DATA">Data payload. Alternative to positional `DATA`.</ParamField>

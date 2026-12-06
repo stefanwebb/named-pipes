@@ -8,9 +8,9 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 STTServer — a named-pipe server that streams speech-to-text transcription
 from a microphone to all subscribers.
 
-Audio flows through a configurable :class:`VoicePipeline` (target-speaker
-isolator → denoiser → VAD → streaming recognizer → end-of-turn detector); see
-``named_pipes.stt.pipeline``. The default pipeline — vendored Voxtral Mini 4B
+Audio flows through a configurable :class:`VoicePipeline` (echo canceller →
+target-speaker isolator → denoiser → VAD → streaming recognizer → end-of-turn
+detector); see ``named_pipes.stt.pipeline``. The default pipeline — vendored Voxtral Mini 4B
 Realtime, Silero VAD, silence-only endpointing — reproduces the original
 behaviour.
 
@@ -22,6 +22,7 @@ an input device. Implements the `stt` interface
 
 from __future__ import annotations
 
+import sys
 import threading
 from enum import Enum
 
@@ -40,6 +41,7 @@ from named_pipes.stt.pipeline.engine import (
     VoicePipeline,
 )
 from named_pipes.tools.server import ToolServer, ToolState
+from named_pipes.utils import install_hint
 
 #: Silero frames were 32 ms; legacy ``vad_onset``/``vad_offset`` counted them.
 _LEGACY_FRAME_MS = 32
@@ -255,11 +257,16 @@ class STTServer(ToolServer):
             self._pipeline.load()
         except Exception as e:  # surfaced on "start" and as an error event
             self._load_error = e
-            if self._config.verbose:
+            hint = install_hint(e, "stt")
+            if hint:  # a missing package: always say so, not only with -v
+                print(
+                    f"[STT] pipeline load failed: {hint}", file=sys.stderr, flush=True
+                )
+            elif self._config.verbose:
                 print(f"[STT] pipeline load failed: {e}", flush=True)
             self.set_state(STTState.ERROR)
             with self._broadcast_lock:
-                self.send_event("error", message=f"pipeline load failed: {e}")
+                self.send_event("error", message=f"pipeline load failed: {hint or e}")
             return
         self.set_state(STTState.READY)
 
@@ -390,7 +397,7 @@ class STTServer(ToolServer):
             new_cfg = PipelineConfig(
                 **{**self._pipeline.config.model_dump(), **updates}
             )
-            for kind in ("asr", "vad", "turn", "denoiser", "isolator"):
+            for kind in ("asr", "vad", "turn", "denoiser", "isolator", "aec"):
                 name = getattr(new_cfg, kind)
                 if name and name != "none":
                     registry.spec(kind, name)
@@ -409,7 +416,11 @@ class STTServer(ToolServer):
             new.load()
         except Exception as e:
             self.set_state(STTState.ERROR)
-            self.send_event("error", pid, message=f"set_pipeline load failed: {e}")
+            self.send_event(
+                "error",
+                pid,
+                message=f"set_pipeline load failed: {install_hint(e, 'stt') or e}",
+            )
             return
         old.close()
         self._pipeline = new
@@ -427,7 +438,13 @@ class STTServer(ToolServer):
         self.send_event("speaker_reset", pid)
 
     def _handle_get_stats(self, _msg: dict, pid: int | None) -> None:
-        self.send_event("stats", pid, stats=self._pipeline.stats.to_dict())
+        stats = self._pipeline.stats.to_dict()
+        aec = self._pipeline.aec
+        if aec is not None:
+            # Read from the listener thread while the worker runs: a snapshot
+            # of plain numbers, good enough for monitoring.
+            stats["aec"] = aec.stats()
+        self.send_event("stats", pid, stats=stats)
 
     # -----------------------------------------------------------------------
     # Pipeline callbacks (invoked from the stt-worker thread)

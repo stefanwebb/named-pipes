@@ -11,11 +11,12 @@ import fcntl
 import json
 import os
 import select
+import sys
 import threading
 from abc import ABC, abstractmethod
 from enum import Enum
 
-from named_pipes.utils import ensure_pipe, remove_pipe
+from named_pipes.utils import ensure_pipe, remove_pipe, write_all
 
 
 class Role(Enum):
@@ -36,6 +37,12 @@ class TextNamedPipe(ABC):
         <pipe_name>-<pid>                     server -> client  (one per subscriber)
     """
 
+    #: Seconds a send waits for a subscriber whose pipe is full. A subscriber
+    #: that has not made room by then is taken to be dead (killed, hung or
+    #: suspended) and is dropped, so that it cannot stop the server. A live
+    #: client reads its pipe continuously and never comes near this.
+    SEND_TIMEOUT_S = 2.0
+
     def __init__(
         self,
         pipe_name: str = "/tmp/pipe",
@@ -46,6 +53,10 @@ class TextNamedPipe(ABC):
         self._pid = pid if pid is not None else os.getpid()
         self._text_stop_r, self._text_stop_w = os.pipe()
         self._text_listener_thread: threading.Thread | None = None
+        # Handlers run on the listener thread while a server's workers send
+        # and broadcast from their own: one lock keeps the subscriber table
+        # and each line written to a pipe whole.
+        self._send_lock = threading.RLock()
         # Reassembly state for messages larger than one atomic pipe write.
         self._text_partial: str = ""
         self._text_pending: list[str] = []
@@ -56,7 +67,8 @@ class TextNamedPipe(ABC):
             ensure_pipe(pipe_name)
             self._msg_recv = os.fdopen(os.open(pipe_name, os.O_RDWR), "r", buffering=1)
             self._owned_pipes = [pipe_name]
-            self._subscribers: dict[int, tuple[str, object]] = {}
+            #: pid -> (path, file descriptor) of each subscriber's pipe.
+            self._subscribers: dict[int, tuple[str, int]] = {}
         else:
             downstream = f"{pipe_name}-{self._pid}"
             ensure_pipe(downstream)
@@ -82,15 +94,41 @@ class TextNamedPipe(ABC):
             raise RuntimeError("subscribe is only available on servers")
         path = f"{filepath or self._pipe_name}-{pid}"
         ensure_pipe(path)
-        f = os.fdopen(os.open(path, os.O_RDWR), "w", buffering=1)
-        self._subscribers[pid] = (path, f)
+        # Non-blocking: a subscriber that stops reading must not stop the server.
+        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        with self._send_lock:
+            self._drop(pid)  # subscribing again replaces the old pipe
+            self._subscribers[pid] = (path, fd)
 
     def unsubscribe(self, pid: int):
         """Close the downstream pipe for *pid* on the server side."""
         if self._role is not Role.SERVER:
             raise RuntimeError("unsubscribe is only available on servers")
-        _, f = self._subscribers.pop(pid)
-        f.close()
+        with self._send_lock:
+            self._drop(pid)
+
+    def _drop(self, pid: int) -> None:
+        """Forget subscriber *pid*, if it is one, and close its pipe."""
+        subscriber = self._subscribers.pop(pid, None)
+        if subscriber is not None:
+            try:
+                os.close(subscriber[1])
+            except OSError:
+                pass
+
+    def _deliver(self, pid: int, line: bytes) -> None:
+        """Write *line* to subscriber *pid*, or give the subscriber up."""
+        subscriber = self._subscribers.get(pid)
+        if subscriber is None:
+            return
+        if not write_all(subscriber[1], line, self.SEND_TIMEOUT_S):
+            self._drop(pid)
+            print(
+                f"[named-pipes] dropped subscriber {pid}: it has not read its "
+                f"pipe for {self.SEND_TIMEOUT_S:g} s",
+                file=sys.stderr,
+                flush=True,
+            )
 
     # --- message pipe ---
 
@@ -137,21 +175,14 @@ class TextNamedPipe(ABC):
         On the client side the *pid* parameter is ignored and the message is
         written to the upstream pipe.
         """
-        if self._role is Role.SERVER:
-            if pid is None:
-                for _, f in self._subscribers.values():
-                    f.write(data + "\n")
-                    f.flush()
+        with self._send_lock:
+            if self._role is Role.SERVER:
+                line = (data + "\n").encode()
+                for target in list(self._subscribers) if pid is None else [pid]:
+                    self._deliver(target, line)
             else:
-                subscriber = self._subscribers.get(pid)
-                if subscriber is None:
-                    return
-                _, f = subscriber
-                f.write(data + "\n")
-                f.flush()
-        else:
-            self._msg_send.write(data + "\n")
-            self._msg_send.flush()
+                self._msg_send.write(data + "\n")
+                self._msg_send.flush()
 
     def broadcast_message(self, data: str):
         """Send *data* to all subscribers (server only convenience alias)."""

@@ -11,6 +11,11 @@ Audio output for the TTS server.
 rate and pads underruns with silence, as the original server did, and adds
 ``clear()`` so ``cancel`` can stop speech mid-sentence.
 
+``SpeakerPlayer.tap`` receives every block exactly as it goes to the device —
+speech and the silence between it — with the time it will be heard. The TTS
+server points it at a shared-memory ring so an echo canceller in another
+process knows what the loudspeaker is playing.
+
 ``NullPlayer`` is used when speakers are off (headless servers, tests, or
 clients that take PCM over the pipe). It reports speech start/end from the
 synthesis timeline instead of playback.
@@ -20,12 +25,18 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from collections.abc import Callable
 
 import numpy as np
 
+from named_pipes.pipes.ring import StreamClock
+
 StartCallback = Callable[[str | None], None]
 EndCallback = Callable[[str | None, bool], None]
+#: ``tap(block, play_time)``: a block as sent to the device and the Unix time
+#: its first sample is heard. Called on the audio thread: must not block.
+TapCallback = Callable[[np.ndarray, float], None]
 
 
 def resample(pcm: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
@@ -80,6 +91,10 @@ class NullPlayer:
             uid, self._current = self._current, None
         return uid
 
+    def played_seconds(self, utterance_id: str | None) -> float | None:
+        """Nothing is played here, so how much was heard is not known."""
+        return None
+
     def close(self) -> None:
         pass
 
@@ -104,8 +119,14 @@ class SpeakerPlayer:
         self._remainder_uid: str | None = None
         self._speaking_uid: str | None = None
         self._is_speaking = False
+        # Frames of `_played_uid` handed to the device so far.
+        self._played_uid: str | None = None
+        self._played_frames = 0
         self._stream = None
         self.sample_rate: int | None = None
+        self.tap: TapCallback | None = None
+        self._clock = StreamClock()
+        self._latency = 0.0
 
     @property
     def is_speaking(self) -> bool:
@@ -123,6 +144,10 @@ class SpeakerPlayer:
             device=self._device,
             callback=self._callback,
         )
+        try:
+            self._latency = float(self._stream.latency)
+        except Exception:
+            self._latency = 0.0
         self._stream.start()
 
     def enqueue(self, utterance_id: str | None, pcm: np.ndarray, rate: int) -> None:
@@ -146,6 +171,18 @@ class SpeakerPlayer:
             self._speaking_uid = None
         return uid
 
+    def played_seconds(self, utterance_id: str | None) -> float | None:
+        """Seconds of *utterance_id* that have come out of the loudspeaker.
+
+        Counts the frames handed to the device, less the device's output
+        latency: those last frames have not been heard yet. Still valid after
+        :meth:`clear`, until another utterance starts playing.
+        """
+        with self._lock:
+            if not self.sample_rate or utterance_id != self._played_uid:
+                return 0.0
+            return max(0.0, self._played_frames / self.sample_rate - self._latency)
+
     def _callback(self, outdata, frames, _time, _status) -> None:
         out = np.zeros(frames, dtype=np.float32)
         pos = 0
@@ -157,6 +194,10 @@ class SpeakerPlayer:
                         self._speaking_uid = self._remainder_uid
                         _fire(self._on_start, self._speaking_uid)
                     take = min(frames - pos, self._remainder.size)
+                    if self._remainder_uid != self._played_uid:
+                        self._played_uid = self._remainder_uid
+                        self._played_frames = 0
+                    self._played_frames += take
                     out[pos : pos + take] = self._remainder[:take]
                     self._remainder = self._remainder[take:]
                     pos += take
@@ -171,6 +212,24 @@ class SpeakerPlayer:
                 self._is_speaking = False
                 _fire(self._on_end, self._speaking_uid, False)
         outdata[:, 0] = out
+        tap = self.tap
+        if tap is not None:
+            try:
+                tap(out, self._play_time(_time))
+            except Exception:
+                self.tap = None  # never let a tap break playback
+
+    def _play_time(self, time_info) -> float:
+        """Unix time at which the block being filled reaches the loudspeaker."""
+        now = time.time()
+        try:
+            dac = float(time_info.outputBufferDacTime)
+            current = float(time_info.currentTime)
+        except AttributeError:
+            return now + self._latency
+        if dac <= 0.0 or current <= 0.0:
+            return now + self._latency
+        return self._clock.unix(dac, current, now)
 
     def close(self) -> None:
         if self._stream is not None:

@@ -43,11 +43,15 @@ llm = [
     "vllm; sys_platform == 'linux'",
     "mlx-lm; sys_platform == 'darwin'",
     "transformers>=5.5.0",
-    "torch",
 ]
+# The Hugging Face Transformers chat backend (ChatConfig(backend="transformers")).
+# The default backends (MLX-LM on macOS, vLLM on Linux) do not need it.
+transformers = ["transformers>=5.5.0", "torch"]
 tts = [
     "vllm-omni; sys_platform == 'linux'",
     "mlx-audio>=0.6.8; sys_platform == 'darwin'",
+    # English text processing for Kokoro, the default model on macOS.
+    "misaki[en]; sys_platform == 'darwin'",
     "numpy",
     "soundfile",
     "sounddevice",
@@ -55,9 +59,17 @@ tts = [
 # Kyutai Pocket TTS on the CPU (TTSConfig(model="pocket"))
 pocket = ["pocket-tts>=4", "numpy", "sounddevice"]
 stt = [
+    "numpy",
     "sounddevice",
+    "soundfile",
+    "huggingface_hub",
     "mistral-common",
     "moonshine-voice",
+    # Default pipeline: Silero VAD on onnxruntime, and on macOS the vendored
+    # Voxtral recognizer and the Qwen3 aligner, both on MLX.
+    "silero-vad",
+    "onnxruntime",
+    "mlx-audio>=0.6.8; sys_platform == 'darwin'",
 ]
 # Forced aligners beyond the default Qwen3 (python -m named_pipes.stt.align,
 # STTConfig(aligner="ctc-en" | "mms")); num2words spells non-English numbers.
@@ -66,6 +78,19 @@ align = ["transformers>=5.5.0", "torch", "uroman", "num2words"]
 kokoro = ["misaki[en]"]
 ardy = ["numpy"]
 dev = ["pytest", "ruff", "numpy"]
+# The three bundled servers (chat, TTS, STT) with their default backends.
+all = ["named-pipes[llm,tts,stt]"]
+
+# What `uv run` and `uv sync` install in a checkout, on top of the core
+# dependencies: the test tools and the bundled servers, so that
+# `uv run cpipe --serve tts` works without `--extra`. `pip install` ignores
+# these; use the extras above.
+[dependency-groups]
+dev = ["named-pipes[dev]"]
+servers = ["named-pipes[all]"]
+
+[tool.uv]
+default-groups = ["dev", "servers"]
 
 [project.scripts]
 cpipe = "named_pipes.app.cli:main"

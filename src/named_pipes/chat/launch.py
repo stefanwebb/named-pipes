@@ -33,6 +33,9 @@ def main():
             flush=True,
         )
         done.wait()
+        failed = server.load_error
+    if failed:
+        sys.exit(1)  # the server has already printed why
 
 
 if __name__ == "__main__":

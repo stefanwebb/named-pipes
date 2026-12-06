@@ -14,8 +14,9 @@ import os
 import sys
 import threading
 
+from named_pipes.interfaces import NO_REPLY
 from named_pipes.pipes.text import Role, TextNamedPipe
-from named_pipes.utils import get_version, scan_pipes
+from named_pipes.utils import get_version, install_hint, scan_pipes
 
 
 def _filter_tool_pipes(result: dict) -> dict:
@@ -102,14 +103,52 @@ def _clear_pipes(root: str = "/tmp") -> None:
             print(f"  {path}: {exc}", file=sys.stderr)
 
 
-class _CpipeClient(TextNamedPipe):
-    """Single-shot client: connects, sends one command, prints the response."""
+def _reply_event(cmd: str) -> str | None:
+    """The event that answers *cmd*, from the registered interfaces.
 
-    def __init__(self, pipe_name: str):
+    ``NO_REPLY`` for a command that is not answered; ``None`` when the command
+    is not in any registered interface (a custom server) or two interfaces
+    disagree about it.
+    """
+    from named_pipes.registry import INTERFACES
+
+    declared = {
+        spec.reply
+        for interface in INTERFACES.values()
+        for spec in interface.commands
+        if spec.name == cmd.lower() and spec.reply is not None
+    }
+    return declared.pop() if len(declared) == 1 else None
+
+
+class _CpipeClient(TextNamedPipe):
+    """Single-shot client: connects, sends one command, prints the response.
+
+    A server also broadcasts to every subscriber (``state_changed``,
+    transcripts, playback), so the first event to arrive need not be the
+    answer. *reply* names the event that is; other events are then ignored.
+    Without it, any event but ``state_changed`` counts as the answer, and a
+    state change is kept in :attr:`last_state` in case nothing else comes.
+    """
+
+    def __init__(self, pipe_name: str, reply: str | None = None):
         super().__init__(pipe_name, Role.CLIENT)
+        self.reply = reply
+        self.last_state: dict | None = None
         self.subscribed = threading.Event()
         self.response_received = threading.Event()
         self.streaming = threading.Event()  # set on first streamed chunk
+
+    def _is_answer(self, msg: dict) -> bool:
+        event = msg.get("event")
+        if event is None or event == "error":
+            return True  # basic protocol, or the command failed
+        if self.reply:
+            return event == self.reply
+        if event == "state_changed":
+            self.last_state = msg
+            return False
+        return True
 
     def msg_handler_fn(self, msg: dict, pid: int | None):
         # --- subscribe acknowledgements ---
@@ -121,6 +160,9 @@ class _CpipeClient(TextNamedPipe):
         # Basic protocol: {"cmd": "SUBSCRIBED", ...}
         if msg.get("cmd", "").upper() == "SUBSCRIBED":
             self.subscribed.set()
+            return
+
+        if not self._is_answer(msg):
             return
 
         # --- streaming (token events with done flag) ---
@@ -184,6 +226,7 @@ def _print_stt_components() -> None:
         "turn": "End-of-turn detectors (--turn)",
         "denoiser": "Denoisers, VAD/turn path (--denoiser)",
         "isolator": "Target-speaker isolators (--isolator)",
+        "aec": "Echo cancellers (--aec)",
         "aligner": "Forced aligners (--aligner)",
     }
     for kind, entries in catalogue().items():
@@ -236,13 +279,19 @@ def _serve(
         print(f"cpipe: unknown server type {kind!r}", file=sys.stderr)
         sys.exit(1)
 
+    failed = None
     try:
         with cls() as ch:
             done = ch.listen()
-            print(f"{kind.upper()} server listening on {pipe_path} ...")
+            if not done.is_set():  # a server that has already stopped is not listening
+                print(f"{kind.upper()} server listening on {pipe_path} ...")
             done.wait()
+            # A chat server stops by itself when its model cannot be loaded.
+            failed = getattr(ch, "load_error", None)
     except KeyboardInterrupt:
         print(f"\n{kind.upper()} server shutting down.")
+    if failed:
+        sys.exit(1)  # the server has already printed why
 
 
 def _list_tts_models() -> None:
@@ -277,6 +326,7 @@ Examples:
   cpipe --serve stt --aligner ctc-en           ... aligned by wav2vec2 CTC (CPU)
   cpipe --serve stt --asr nemotron-en --turn smart-turn --denoiser gtcrn
                                                STT with a custom voice pipeline
+  cpipe --serve stt --aec kalman               STT that cancels the TTS server's echo
   cpipe --stt-components                       list STT pipeline components
   cpipe stt set_pipeline -j '{"vad":"ten"}'    swap a component on a running server
   cpipe --list                                 list tool pipes (tool-*) under /tmp
@@ -388,6 +438,7 @@ Examples:
         ("--turn", "end-of-turn detector"),
         ("--denoiser", "denoiser for the VAD/turn path"),
         ("--isolator", "target-speaker isolator"),
+        ("--aec", "echo canceller, removes the TTS server's voice from the microphone"),
     ):
         parser.add_argument(
             flag,
@@ -408,7 +459,7 @@ Examples:
     parser.add_argument(
         "--stt-components",
         action="store_true",
-        help="list STT pipeline components (recognizers, VADs, turn detectors, denoisers, isolators)",
+        help="list STT pipeline components (recognizers, VADs, turn detectors, denoisers, isolators, echo cancellers)",
     )
     parser.add_argument(
         "--tts-model",
@@ -464,7 +515,7 @@ Examples:
         return
     if args.serve is not None:
         overrides = {}
-        for key in ("asr", "vad", "turn", "denoiser", "isolator"):
+        for key in ("asr", "vad", "turn", "denoiser", "isolator", "aec"):
             value = getattr(args, key)
             if value:
                 overrides[key] = value
@@ -472,17 +523,24 @@ Examples:
             overrides["aligner"] = args.aligner
         if args.stt_json:
             overrides.update(json.loads(args.stt_json))
-        _serve(
-            args.serve,
-            verbose=args.verbose,
-            align=args.align or bool(args.aligner),
-            tts_model=args.tts_model,
-            tts_voice=args.tts_voice,
-            isolate=args.isolate,
-            no_speakers=args.no_speakers,
-            stt_overrides=overrides,
-            chat_overrides=json.loads(args.chat_json) if args.chat_json else None,
-        )
+        try:
+            _serve(
+                args.serve,
+                verbose=args.verbose,
+                align=args.align or bool(args.aligner),
+                tts_model=args.tts_model,
+                tts_voice=args.tts_voice,
+                isolate=args.isolate,
+                no_speakers=args.no_speakers,
+                stt_overrides=overrides,
+                chat_overrides=json.loads(args.chat_json) if args.chat_json else None,
+            )
+        except ModuleNotFoundError as exc:
+            # A server's packages are optional extras; say which one is missing.
+            hint = install_hint(exc, args.serve)
+            if hint is None:
+                raise
+            sys.exit(f"cpipe: {hint}")
         return
 
     if args.tts_models:
@@ -547,7 +605,8 @@ Examples:
             print(f"[cpipe] {msg}", file=sys.stderr)
 
     try:
-        with _CpipeClient(pipe) as client:
+        reply = _reply_event(args.cmd) if use_tool_protocol else None
+        with _CpipeClient(pipe, reply) as client:
             pid = client._pid
             client.listen()
 
@@ -595,12 +654,16 @@ Examples:
             # ----------------------------------------------------------------
             # Wait for response
             # ----------------------------------------------------------------
-            if not args.no_wait:
+            # A command its interface declares unanswered has nothing to wait for.
+            if not args.no_wait and reply != NO_REPLY:
                 received = client.response_received.wait(timeout=args.timeout)
                 if not received:
                     if client.streaming.is_set():
                         # Streaming already started — wait indefinitely for done.
                         client.response_received.wait()
+                    elif client.last_state is not None:
+                        # An undeclared command answered only by a state change.
+                        print(client.last_state.get("state", ""))
                     else:
                         print(
                             "\ncpipe: timed out waiting for response", file=sys.stderr

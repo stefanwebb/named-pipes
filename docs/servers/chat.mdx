@@ -110,7 +110,7 @@ with ChatServer(config) as server:
 | `Backend` | Platform | Streaming | Notes |
 |---|---|---|---|
 | `MLX_LM` | macOS (Apple Silicon) | Token-level | Default on macOS. Default model `mlx-community/Qwen3.5-2B-OptiQ-4bit` in the registry |
-| `TRANSFORMERS` | macOS, Linux | Token-level | `TextIteratorStreamer` on a worker thread. Device auto-detected (MPS, CUDA or CPU) |
+| `TRANSFORMERS` | macOS, Linux | Token-level | `TextIteratorStreamer` on a worker thread. Device auto-detected (MPS, CUDA or CPU). Needs `pip install "named-pipes[transformers]"` |
 | `VLLM` | Linux | Whole reply | Default on Linux. vLLM's synchronous API has no token streaming, so `chat` sends one `token` then `done` |
 | `VLLM_MLX` | macOS | Whole reply | vLLM on MLX |
 
@@ -119,6 +119,8 @@ Backend imports are deferred, so you only need the backend you use.
 ## States
 
 `loading` → `idle` ⇄ `inferring`, with `error` on failure. Only one inference runs at a time. See [Server state](/concepts/state).
+
+If the model cannot be loaded, the server prints the reason, broadcasts `state_changed` → `error` and stops: nothing can reload the model, so it does not stay up. `cpipe --serve chat` and `python -m named_pipes.chat.launch` then exit with status 1, and `ChatServer.load_error` holds the reason.
 
 ## Try it
 

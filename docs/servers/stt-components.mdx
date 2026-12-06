@@ -1,10 +1,10 @@
 ---
 title: "Pipeline components"
-description: "Every recognizer, VAD, end-of-turn detector, denoiser and isolator — with measured latency and licence notes."
+description: "Every recognizer, VAD, end-of-turn detector, denoiser, isolator and echo canceller — with measured latency and licence notes."
 icon: "puzzle-piece"
 ---
 
-Choose components by name in `STTConfig`, on the command line (`--asr`, `--vad`, `--turn`, `--denoiser`, `--isolator`), or live with `set_pipeline`. Everything is optional except the recognizer and the VAD.
+Choose components by name in `STTConfig`, on the command line (`--asr`, `--vad`, `--turn`, `--denoiser`, `--isolator`, `--aec`), or live with `set_pipeline`. Everything is optional except the recognizer and the VAD.
 
 ```bash
 cpipe --stt-components                 # live catalogue: licences, runtimes, requirements, cautions
@@ -85,6 +85,16 @@ These numbers come from macOS `say` clips, which are out of domain for most of t
 - `enroll()` with a clean clip, or the `reset_speaker` command, overrides automatic enrollment.
 - With a competing talker at 0 dB, SI-SDR goes from 2.3 to 17.2 dB after enrollment and the competitor is cut by 31 dB, for about half a CPU core.
 
+## Echo canceller — `aec`
+
+`kalman` removes the TTS server's voice from the microphone, so the agent does not hear itself and users can interrupt it without headphones. It runs first in the pipeline and feeds both paths.
+
+- NumPy only, no weights. 16 ms delay; about 3% of a core while the agent speaks.
+- Reads the loudspeaker signal from the TTS server's [shared-memory playback ring](/concepts/shared-memory), so both servers must be on the same machine.
+- Tested on simulated rooms only.
+
+See [Echo cancellation](/servers/stt-echo-cancellation) for how it works, what to expect and how to check it on your hardware.
+
 ## Recipes
 
 <CardGroup cols={2}>
@@ -99,6 +109,9 @@ These numbers come from macOS `say` clips, which are out of domain for most of t
   </Card>
   <Card title="Model-driven endpointing" icon="flag-checkered">
     `--asr parakeet-eou --turn asr-eou`
+  </Card>
+  <Card title="Barge-in without headphones" icon="ear-deaf">
+    `--aec kalman --turn smart-turn`
   </Card>
 </CardGroup>
 

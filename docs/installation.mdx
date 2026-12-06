@@ -26,28 +26,50 @@ git clone https://github.com/stefanwebb/named-pipes
 cd named-pipes
 pip install -e .
 ```
+
+```bash From source (uv)
+git clone https://github.com/stefanwebb/named-pipes
+cd named-pipes
+uv run cpipe --serve tts    # installs the servers and test tools on first use
+```
 </CodeGroup>
 
 The core install depends only on `psutil`, `pydantic` and `textual`, and gives you `ToolServer`, `ToolClient`, the transport classes and the `cpipe` CLI.
 
 ## Extras
 
-Install extras for the servers you want to run. Combine them freely: `pip install "named-pipes[llm,tts,stt]"`.
+Install extras for the servers you want to run. Combine them freely, or take all three bundled servers at once with `pip install "named-pipes[all]"`.
 
 | Extra | What it enables | macOS | Linux |
 |---|---|---|---|
-| `llm` | [Chat server](/servers/chat) | `mlx-lm`, `transformers>=5.5.0`, `torch` | `vllm`, `transformers>=5.5.0`, `torch` |
-| `tts` | [Text-to-speech server](/servers/tts) | `mlx-audio>=0.6.8`, `numpy`, `soundfile`, `sounddevice` | `vllm-omni`, `numpy`, `soundfile`, `sounddevice` |
+| `llm` | [Chat server](/servers/chat) | `mlx-lm`, `transformers>=5.5.0` | `vllm`, `transformers>=5.5.0` |
+| `transformers` | The chat server's `TRANSFORMERS` backend | `transformers>=5.5.0`, `torch` | same |
+| `tts` | [Text-to-speech server](/servers/tts) | `mlx-audio>=0.6.8`, `misaki[en]`, `numpy`, `soundfile`, `sounddevice` | `vllm-omni`, `numpy`, `soundfile`, `sounddevice` |
 | `pocket` | Kyutai Pocket TTS on the CPU | `pocket-tts>=4` | `pocket-tts>=4` |
-| `kokoro` | English phonemiser for Kokoro | `misaki[en]` | `misaki[en]` |
-| `stt` | [Speech-to-text server](/servers/stt) | `sounddevice`, `mistral-common`, `moonshine-voice` | — |
+| `kokoro` | English phonemiser for Kokoro (already in `tts` on macOS) | `misaki[en]` | `misaki[en]` |
+| `stt` | [Speech-to-text server](/servers/stt) | `mlx-audio>=0.6.8`, `silero-vad`, `onnxruntime`, `mistral-common`, `moonshine-voice`, `huggingface_hub`, `numpy`, `soundfile`, `sounddevice` | same, without `mlx-audio` |
 | `align` | Extra [forced aligners](/servers/stt-word-timings) (`ctc-en`, `mms`) | `transformers`, `torch`, `uroman`, `num2words` | same |
 | `ardy` | [Ardy motion client](/servers/ardy) | `numpy` | `numpy` |
+| `all` | The three bundled servers: `llm`, `tts` and `stt` | everything in those three | same |
 | `dev` | Tests and linting | `pytest`, `ruff`, `numpy` | same |
 
 <Note>
 The Voxtral recognizer used by the default STT pipeline is **vendored** under `named_pipes/stt/voxtral/`; its weights download on first use. Other STT components each need their own package — `cpipe --stt-components` lists what each one requires.
 </Note>
+
+If a server's packages are missing, `cpipe --serve` names the extra to install instead of printing a traceback.
+
+## Working in a checkout with uv
+
+In a clone of the repository, `uv run` and `uv sync` install the `dev` and `all` extras by default (through the `dev` and `servers` dependency groups in `pyproject.toml`), so the servers and the tests run with no flags:
+
+```bash
+uv run cpipe --serve stt --aec kalman
+uv run pytest tests/
+uv run --no-default-groups cpipe --list    # core dependencies only
+```
+
+The first run downloads the full model stack. `pip` ignores dependency groups, so `pip install -e .` still installs only the core.
 
 ## Verify
 

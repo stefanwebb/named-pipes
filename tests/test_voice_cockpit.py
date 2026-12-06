@@ -144,6 +144,27 @@ def test_chat_messages_merge_consecutive_roles():
     assert history[1]["content"] == "Can you remind me to"  # not mutated
 
 
+def test_chat_messages_tell_the_model_about_an_interruption():
+    history = [
+        {"role": "user", "content": "How does it work?"},
+        # Only what the user heard of the reply before talking over it.
+        {"role": "assistant", "content": "It listens while", "interrupted": True},
+        {"role": "user", "content": "Shorter, please."},
+        {"role": "assistant", "content": "It listens."},
+        {"role": "user", "content": "Thanks."},
+    ]
+    messages = cockpit.chat_messages(history, "be brief")
+    assert messages == [
+        {"role": "system", "content": "be brief"},
+        {"role": "user", "content": "How does it work?"},
+        {"role": "assistant", "content": "It listens while"},
+        {"role": "user", "content": f"{cockpit.INTERRUPTION_NOTE} Shorter, please."},
+        {"role": "assistant", "content": "It listens."},
+        {"role": "user", "content": "Thanks."},  # only the turn after the cut
+    ]
+    assert history[2]["content"] == "Shorter, please."  # not mutated
+
+
 # ---------------------------------------------------------------------------
 # Scripted servers
 # ---------------------------------------------------------------------------
@@ -220,6 +241,27 @@ def test_silence_endpointing_splits_the_same_sentence():
     assert ends[0]["endpoint_ms"] > 2 * sim.PAUSE_MS
 
 
+def test_scripted_user_gives_a_slow_client_real_time():
+    """A fast script must not give up on a client that reacts in real time."""
+    world = sim.SimWorld(prefix=_prefix("w"), speed=50.0, loop=False)
+    try:
+        # One simulated second is 20 ms at this speed; the client takes 300 ms.
+        reacted = threading.Event()
+        timer = threading.Timer(0.3, reacted.set)
+        timer.start()
+        assert world._wait(reacted.is_set, timeout=1)
+        timer.join()
+
+        # An answer that began before the user's last turn ended, still
+        # playing or just cut off by a barge-in, is not the answer to it.
+        world.tts.last_start, world.stt.last_end = 10.0, 12.0
+        assert not world._answer_started()
+        world.tts.last_start = 12.5
+        assert world._answer_started()
+    finally:
+        world.close()
+
+
 # ---------------------------------------------------------------------------
 # The app, headless, against the scripted servers
 # ---------------------------------------------------------------------------
@@ -283,6 +325,20 @@ def test_scripted_conversation_end_to_end():
     assert agents[3].text.startswith("Short version")
     assert agents[4].text == "Any time."
 
+    # The model is told what the user heard of the answer they talked over,
+    # not all of what it wrote, and that it was interrupted.
+    cut = agents[2]
+    assert cut.heard and len(cut.heard) < len(cut.text)
+    assert " ".join(cut.text.split()).startswith(cut.heard)
+    assert cut.entry == {"role": "assistant", "content": cut.heard, "interrupted": True}
+    assert all(t.heard is None for t in agents if t is not cut)
+    sent = cockpit.chat_messages(app.history, "be brief")
+    assert sent[6] == {"role": "assistant", "content": cut.heard}
+    assert sent[7]["content"] == (
+        f"{cockpit.INTERRUPTION_NOTE} Hang on, just give me the short version."
+    )
+    assert sum(cockpit.INTERRUPTION_NOTE in m["content"] for m in sent) == 1
+
     # Every reply that reached the speakers has a full latency breakdown.
     assert len(app.exchanges) == 5
     for ex in app.exchanges:
@@ -299,6 +355,69 @@ def test_scripted_conversation_end_to_end():
     # History alternates, ready for the next request.
     assert [m["role"] for m in app.history] == ["user", "assistant"] * 5
     assert app.phase() == "listening"
+
+
+def _interrupt_a_reply(tag: str, before, cancelled: dict | None = None):
+    """Run the app, fake a reply in progress, interrupt it; return the app.
+
+    *before* prepares the reply's turn. With *cancelled*, that event is handed
+    to the app in place of the TTS server's own answer.
+    """
+
+    async def run():
+        world = sim.SimWorld(prefix=_prefix(tag), speed=SPEED, loop=False)
+        for server in (world.stt, world.chat, world.tts):
+            server.listen()  # the servers, without the scripted user
+        app = cockpit.VoiceCockpit(world.names, barge_in=True, simulated=True)
+        try:
+            async with app.run_test(size=(150, 46)) as pilot:
+                assert await _until(pilot, lambda: "tts" in app.clients)
+                app.history.append({"role": "user", "content": "Tell me a story."})
+                turn = app._add_turn("assistant")
+                turn.exchange = cockpit.Exchange()
+                before(app, turn)
+                app.assistant = turn
+                if cancelled is not None:
+                    tts = app.clients.pop("tts")  # nothing reaches the TTS server
+                app._interrupt("barge-in")
+                if cancelled is not None:
+                    app._on_tts_cancelled(cancelled)
+                    app.clients["tts"] = tts  # so that shutdown closes its pipe
+                assert await _until(pilot, lambda: not app._cuts)
+                return app
+        finally:
+            app.shutdown()
+            world.close()
+
+    return asyncio.run(run())
+
+
+def test_a_reply_cut_off_before_any_audio_is_not_in_the_history():
+    def thinking(app, turn):
+        turn.text = "Once upon a"  # generated, but the TTS server has said nothing
+
+    app = _interrupt_a_reply("n", thinking)
+    assert app.history == [{"role": "user", "content": "Tell me a story."}]
+    app.history.append({"role": "user", "content": "A short one."})
+    assert cockpit.chat_messages(app.history, "s")[1:] == [
+        {"role": "user", "content": "Tell me a story. A short one."}
+    ]
+
+
+def test_a_tts_server_that_cannot_say_what_was_heard():
+    """No speakers on the server, or an older one: keep what was generated."""
+
+    def spoken(app, turn):
+        turn.text = "Once upon a time there was"
+
+    unknown = {"event": "cancelled", "utterance_id": "u1", "spoken_text": None}
+    app = _interrupt_a_reply("u", spoken, cancelled=unknown)
+    assert app.history[1] == {
+        "role": "assistant",
+        "content": "Once upon a time there was",
+        "interrupted": True,
+    }
+    assert app.turns[-1].heard is None
 
 
 def test_keys_drive_the_live_servers():
@@ -328,8 +447,156 @@ def test_keys_drive_the_live_servers():
                 # A reply already under way finishes first; then the banner
                 # shows the closed microphone.
                 assert await _until(pilot, lambda: app.phase() == "muted")
+
+                # While the app closes, the redraw timer and late pipe events
+                # can still arrive after the widgets are gone: both are ignored.
+                await app.query("#banner").remove()
+                app._tick()
+                app.on_pipe_event(cockpit.PipeEvent("stt", {"event": "pong"}))
         finally:
             app.shutdown()
             world.close()
 
     asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# Health check: a server that goes away, and comes back
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fast_health(monkeypatch):
+    """Ping every 100 ms and give up on a server after 500 ms."""
+    monkeypatch.setattr(cockpit, "HEALTH_INTERVAL_S", 0.1)
+    monkeypatch.setattr(cockpit, "HEALTH_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(cockpit, "CONNECT_TIMEOUT_S", 0.5)
+
+
+def _with_servers(tag: str, scenario):
+    """Run the app against the scripted servers (no scripted user)."""
+
+    async def run():
+        world = sim.SimWorld(prefix=_prefix(tag), speed=SPEED, loop=False)
+        for server in (world.stt, world.chat, world.tts):
+            server.listen()
+        app = cockpit.VoiceCockpit(world.names, barge_in=True, simulated=True)
+        try:
+            async with app.run_test(size=(150, 46)) as pilot:
+                connected = lambda: all(
+                    app.states[s] not in ("connecting", "down") for s in app.names
+                )
+                assert await _until(pilot, connected)
+                await scenario(app, pilot, world)
+                return app
+        finally:
+            app.shutdown()
+            world.close()
+
+    return asyncio.run(run())
+
+
+def test_healthy_servers_are_not_reported_down(fast_health):
+    async def scenario(app, pilot, world):
+        await pilot.pause(1.5)  # three times the timeout, with nothing happening
+        assert app.down == set()
+        assert app.phase() == "listening"
+
+    _with_servers("h", scenario)
+
+
+def test_a_server_that_stops_answering_is_reported_and_reconnected(fast_health):
+    async def scenario(app, pilot, world):
+        # A crash: the server stops answering but its pipe stays on disk.
+        world.chat.stop()
+        assert await _until(pilot, lambda: "chat" in app.down, 5)
+        assert app.states["chat"] == "down"
+        assert app.phase() == "down"
+        assert "chat" not in app.clients
+
+        # The user speaks anyway: the turn is kept, and nothing waits on a reply.
+        world.stt.say("Are you still there?")
+        assert await _until(pilot, lambda: len(app.history) == 1)
+        assert app.assistant is None
+
+        # The server is started again under the same name.
+        world.chat._close()
+        world.chat = sim.SimChat(world.names["chat"], SPEED)
+        world.chat.listen()
+        assert await _until(pilot, lambda: app.states["chat"] == "idle", 10)
+        assert app.down == set()
+        assert app.phase() == "listening"
+
+        # The conversation carries on, with the unanswered turn in the context.
+        world.stt.say("What can you do?")
+        replied = lambda: any(t.role == "assistant" and t.text for t in app.turns)
+        assert await _until(pilot, replied, 10)
+        assert [m["role"] for m in app.history[:2]] == ["user", "user"]
+
+    _with_servers("r", scenario)
+
+
+def test_a_server_that_says_it_is_stopping_is_down_at_once(fast_health):
+    async def scenario(app, pilot, world):
+        app._send("tts", "stop")  # as `cpipe tts stop` does from another client
+        assert await _until(pilot, lambda: app.states["tts"] == "down", 2)
+        assert app.phase() == "down"
+
+    _with_servers("s", scenario)
+
+
+def test_a_reply_is_released_when_its_server_goes_down(fast_health):
+    async def scenario(app, pilot, world):
+        # The model has answered and the reply is waiting to be spoken.
+        turn = app._add_turn("assistant")
+        turn.exchange = cockpit.Exchange()
+        turn.text, turn.llm_done = "Here is the answer.", True
+        app.assistant = turn
+        assert app.phase() == "thinking"
+
+        world.tts.stop()
+        assert await _until(pilot, lambda: "tts" in app.down, 5)
+        assert app.assistant is None  # not stuck on "thinking"
+        assert turn.status == "final"
+        assert turn.note == "tts server went down"
+
+        # And one that the chat server was still writing.
+        turn = app._add_turn("assistant")
+        turn.exchange = cockpit.Exchange()
+        app.assistant, app._llm_streaming = turn, True
+        world.chat.stop()
+        assert await _until(pilot, lambda: "chat" in app.down, 5)
+        assert app.assistant is None
+        assert turn.note == "chat server went down"
+        assert not app._llm_streaming
+
+    _with_servers("d", scenario)
+
+
+def test_a_loading_server_is_given_time(fast_health, monkeypatch):
+    """The STT server cannot answer a ping while it swaps pipelines."""
+    monkeypatch.setattr(cockpit, "LOADING_GRACE_S", 30.0)
+
+    async def scenario(app, pilot, world):
+        world.stt.set_state(sim._State("loading"))
+        assert await _until(pilot, lambda: app.states["stt"] == "loading")
+        world.stt.stop()  # silent, as during a long load
+        await pilot.pause(1.5)
+        assert "stt" not in app.down
+
+    _with_servers("l", scenario)
+
+
+def test_subscribe_gives_up_on_a_pipe_nobody_answers(tmp_path):
+    from named_pipes.tools.server import ToolServer
+
+    name = f"{_prefix('q')}quiet"
+    with ToolServer(name, description="stub", help_text="stub"):  # not listening
+        client = ToolClient(name)
+        client.listen()
+        try:
+            started = time.monotonic()
+            assert client.subscribe(timeout=0.3) is False
+            assert time.monotonic() - started < 2
+        finally:
+            client._close()

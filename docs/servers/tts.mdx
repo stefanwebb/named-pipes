@@ -85,7 +85,7 @@ Several strong models have **restrictive licences** (`voxtral`, `breeze`, `phono
 | `text` | `data`: token string | *(none)*. Speech starts once a chunk is ready |
 | `flush` | — | *(none)*. Speaks the rest and closes the utterance |
 | `speak` | `data`, optional `id`, `voice`, `lang`, `speed` | `speaking` with `utterance_id` |
-| `cancel` | — | `cancelled`, plus a `speech_end` broadcast with `interrupted: true` if audio was playing |
+| `cancel` | — | `cancelled` with `played_s` and `spoken_text`, plus a `speech_end` broadcast with `interrupted: true` and the same fields if audio was playing |
 | `set_voice` | any of `voice`, `lang`, `speed` | `voice` |
 | `list_voices` | — | `voices`: `[{id, lang, cloned}]` and `current` |
 | `clone_voice` | `name`, `wav` (path), `text` (transcript) | `voice_cloned` or `error` |
@@ -93,6 +93,7 @@ Several strong models have **restrictive licences** (`voxtral`, `breeze`, `phono
 | `is_speaking` | — | `is_speaking` with `speaking` |
 | `get_metrics` | — | `metrics` for the last utterance |
 | `list_models` | — | `models` and `current` |
+| `get_playback_ring` | — | `playback_ring` with `path`, `sample_rate`, `channels`, `capacity`, `format`. `path` is `null` when not publishing |
 
 ```json Examples
 {"pid": 1234, "cmd": "text", "data": "Hello there, "}
@@ -104,13 +105,19 @@ Several strong models have **restrictive licences** (`voxtral`, `breeze`, `phono
 
 `clone_voice` only works with models that support cloning. Some need the reference transcript; Phonon takes a `.safetensors` voice file instead of a recording. Cloned voices are saved under `~/.cache/named-pipes/voices/` and can be selected with `set_voice`.
 
+## Playback ring
+
+Everything the speakers play, and the silence between, is also written to a [shared-memory ring](/concepts/shared-memory) at `/tmp/tool-NAME.playback.ring`, stamped with the time each block is heard. The STT server's [echo canceller](/servers/stt-echo-cancellation) reads it, which is what lets a user talk over the agent without headphones. Any other process can read it too.
+
+There is no ring when there are no speakers (`play_audio=False`, or no output device), or with `playback_ring=False`. The server also lists the `playback` interface.
+
 ## Broadcast events
 
 <ResponseField name="speech_start" type="event">
   Audio started playing. Fields: `utterance_id`.
 </ResponseField>
 <ResponseField name="speech_end" type="event">
-  Audio stopped. Fields: `utterance_id`, `interrupted`. This also fires on a brief underrun between chunks.
+  Audio stopped. Fields: `utterance_id`, `interrupted`. This also fires on a brief underrun between chunks. When `interrupted` is true it also carries `played_s` and `spoken_text` (see [What was heard](#what-was-heard)).
 </ResponseField>
 <ResponseField name="tts_metrics" type="event">
   An utterance finished synthesising.
@@ -155,6 +162,12 @@ Several strong models have **restrictive licences** (`voxtral`, `breeze`, `phono
 <ParamField body="output_device" type="int | str | None">
   Output device index or name.
 </ParamField>
+<ParamField body="playback_ring" type="bool" default="true">
+  Publish what the speakers play to a shared-memory ring.
+</ParamField>
+<ParamField body="playback_ring_seconds" type="float" default="10.0">
+  Audio the ring holds before the oldest is overwritten.
+</ParamField>
 <ParamField body="sample_rate" type="int | None">
   Output device rate. `None` uses the model's native rate.
 </ParamField>
@@ -194,7 +207,7 @@ Several strong models have **restrictive licences** (`voxtral`, `breeze`, `phono
 <Steps>
   <Step title="Subscribe">Use `ToolClient("tts")` as a context manager.</Step>
   <Step title="Feed text">Send `text` as LLM tokens arrive, then `flush`. Or send one `speak`.</Step>
-  <Step title="Barge in">Send `cancel` when the user starts talking.</Step>
+  <Step title="Barge in">Send `cancel` when the user starts talking. Run the STT server with `--aec kalman` so it does not mistake the speakers for the user.</Step>
   <Step title="Leave">Exit the context manager to unsubscribe.</Step>
 </Steps>
 
@@ -205,3 +218,17 @@ cpipe tts set_voice -j '{"voice": "af_bella"}'
 ```
 
 See [Build a voice agent](/guides/voice-agent) for the full LLM → TTS pipeline with barge-in.
+
+### What was heard
+
+When speech is cancelled, the reply the LLM wrote is longer than the part the user heard: synthesis runs ahead of playback. `cancelled`, and the interrupted `speech_end`, say how much came out of the loudspeaker:
+
+```json
+{"event": "cancelled", "utterance_id": "u7", "played_s": 1.3, "spoken_text": "One two three four. Five six"}
+```
+
+- `played_s` counts the audio handed to the output device, less the device's reported latency.
+- `spoken_text` is the text for that audio, as the client sent it (not as it was normalised for the voice), cut back to the last whole word. Chunks that played to the end count whole; inside the chunk that was playing the cut is proportional to its audio, so it can be a word or two off.
+- Both are `null` when the server has no speakers (`play_audio=False`): a client that plays the PCM itself is the one that knows.
+
+Store `spoken_text` as the assistant's turn so the model does not assume the user heard the rest. The [voice cockpit](/guides/voice-agent#tell-the-model-what-was-heard) does this.

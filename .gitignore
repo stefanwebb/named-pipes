@@ -7,3 +7,5 @@ obj/
 .vscode/
 .env
 .worktrees/
+.venv/
+uv.lock

@@ -71,10 +71,43 @@ Abstract base class for binary frames, with the same subscriber model. Subclasse
 |---|---|
 | `send_data(data, pid=None)` | Server: to one subscriber or all. Client: upstream, PID prepended automatically |
 | `broadcast_data(data)` | Server: to every subscriber |
-| `recv_data()` | Read one frame → `(pid, bytes)` |
+| `recv_data()` | Read one whole frame → `(pid, bytes)`, however many reads the pipe takes |
 | `listen_data()` / `stop_data()` | Start / stop the data listener thread |
 
 Method names are suffixed `_data` so a class can inherit from both `TextNamedPipe` and `DataNamedPipe`.
+
+---
+
+### `SharedAudioRing`
+
+```python
+from named_pipes.pipes.ring import SharedAudioRing, StreamClock, ring_path
+
+SharedAudioRing.create(path, sample_rate, *, seconds=10.0, capacity=None, channels=1)   # writer
+SharedAudioRing.open(path)                                                              # reader
+```
+
+A single-writer, multi-reader audio ring in a memory-mapped file — the one
+transport here that is not a FIFO. Use it when several processes need the same
+audio and the writer must never wait (an audio callback): a pipe is
+consume-once, and a slow reader holds its writer up. The TTS server publishes its
+playback to one (`/tmp/tool-NAME.playback.ring`) for the STT server's echo
+canceller.
+
+| Method | Description |
+|---|---|
+| `write(frames, play_time=None) -> int` | Writer: append float32 frames; never blocks. `play_time` is the Unix time the first frame is heard |
+| `read(start, n) -> (frames, lo, hi)` | Reader: copy frames `[start, start + n)`; `[lo, hi)` holds real audio, the rest is zero |
+| `read_latest(n)` | Reader: the newest `n` frames |
+| `snapshot()` | Consistent `write_pos`, time anchor and `closed` flag (`None` if the writer died mid-update) |
+| `replaced()` / `writer_alive()` | The path now names another ring / the writing process still exists |
+| `close(unlink=None)` | Detach; a writer also marks the ring closed and deletes the file |
+
+`ring_path(tool, stream="playback")` gives the conventional path. `StreamClock`
+converts a PortAudio stream time to Unix time, ignoring callbacks that ran late.
+The module is imported explicitly (not from `named_pipes`) because it needs
+NumPy. The file format, for readers in other languages, is in the module
+docstring and in `docs/concepts/shared-memory.mdx`.
 
 ## Implementation Notes
 
@@ -82,3 +115,4 @@ Method names are suffixed `_data` so a class can inherit from both `TextNamedPip
 - All FIFOs are opened with `O_RDWR` (read-write), which prevents `open()` from blocking waiting for the other end and means the read end never receives a spurious EOF when a writer closes.
 - `TextNamedPipe` reassembles messages larger than one atomic pipe write, so a torn line never reaches `json.loads`; a malformed line is logged and dropped without killing the listener.
 - After each wake-up the text listener drains complete lines already held in Python's read buffer, so they are not stranded until the next kernel-side write.
+- `SharedAudioRing` uses a sequence lock: the writer makes `seq` odd, copies samples, stores `write_pos`, and makes `seq` even. Readers retry while it is odd or has changed, and discard frames the writer lapped during their copy. The writer takes no lock and makes no system call. The file is created under a temporary name and renamed into place.

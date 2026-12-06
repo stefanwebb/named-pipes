@@ -89,7 +89,9 @@ The chat flags matter for speech. The default model reasons before it answers, a
 | `c` | Clear the conversation |
 | `q` | Quit |
 
-Barge-in is off by default with real servers. Without echo cancellation the microphone hears the speakers, so the agent would interrupt itself. Wear headphones and pass `--barge-in` (or press `b`). While it is off, anything the STT server hears during a reply is ignored.
+The cockpit pings each server every 2 seconds. A server that has sent nothing for 6 seconds, or says it is stopping, is shown as down: the banner turns red, any turn that was waiting on it is released, and commands are no longer written to its dead pipe. When the server is started again the cockpit reconnects by itself and, for the STT server, reopens the microphone. A server that reports `loading` is given two minutes, because the STT server cannot answer while it swaps pipelines.
+
+After a barge-in the model is told what the user heard of the reply, not all of what it wrote: the TTS server reports the text that had been played (`spoken_text`), the conversation shows the rest struck out, and the user's next message to the model starts with a note that they interrupted. Barge-in is off by default with real servers. Without echo cancellation the microphone hears the speakers, so the agent would interrupt itself. Wear headphones and pass `--barge-in` (or press `b`). While it is off, anything the STT server hears during a reply is ignored.
 
 Add `--align` to the STT server (`cpipe --serve stt --align`) to see the forced aligner refine the recognizer's word times after each turn.
 

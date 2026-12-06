@@ -29,7 +29,10 @@ class CommandSpec(BaseModel):
     name: str
     description: str
     args: list[ArgSpec] = []
+    reply: str | None = None
 ```
+
+`reply` names the event that answers the command, sent to the caller alone, so a client can tell the answer from broadcasts such as `state_changed`. Use `"state_changed"` for a command answered only by a change of state, `NO_REPLY` (`""`) for one that is not answered, and leave it `None` when undeclared. Every command in the bundled interfaces declares it; `cpipe` waits for that event.
 
 ### `EventSpec`
 
@@ -159,6 +162,16 @@ Speech-to-text interface (`named_pipes.stt`). Streams transcripts from the micro
 | `speech_end` | `reason`, `turn_prob`, `endpoint_ms`, ... | Turn complete |
 | `devices` / `device` | `devices: list` / `device` | Responses to the device commands |
 | `pipeline` / `components` / `speaker_reset` / `stats` | — | Responses to the pipeline commands |
+
+---
+
+### `PLAYBACK`
+
+Shared-memory playback tap, implemented by `TTSServer`. The server writes what it plays through the loudspeaker to a ring any process can read (`named_pipes.pipes.ring.SharedAudioRing`); this interface says where the ring is.
+
+| Command | Reply event | Description |
+|---|---|---|
+| `get_playback_ring` | `playback_ring` | `path`, `sample_rate`, `channels`, `capacity`, `format` (`f32le`); `path` is null when not publishing |
 
 ---
 

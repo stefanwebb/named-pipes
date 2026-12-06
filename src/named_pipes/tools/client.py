@@ -64,10 +64,14 @@ class ToolClient(TextNamedPipe):
         payload.update(kwargs)
         self.send_message(json.dumps(payload))
 
-    def subscribe(self):
-        """Send ``subscribe`` and block until the server confirms."""
+    def subscribe(self, timeout: float | None = None) -> bool:
+        """Send ``subscribe`` and block until the server confirms.
+
+        With *timeout* (seconds), give up after that long and return ``False``:
+        a pipe left behind by a crashed server exists but never answers.
+        """
         self.send_command("subscribe")
-        self._subscribed.wait()
+        return self._subscribed.wait(timeout)
 
     def unsubscribe(self):
         """Send ``unsubscribe`` (no response expected)."""

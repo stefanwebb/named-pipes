@@ -11,8 +11,10 @@ import errno
 import importlib.metadata
 import json
 import os
+import select
 import stat
 import subprocess
+import time
 
 
 def get_version() -> str:
@@ -59,6 +61,30 @@ def ensure_pipe(path):
 def remove_pipe(path):
     if os.path.exists(path):
         os.remove(path)
+
+
+def write_all(fd: int, data: bytes, timeout: float) -> bool:
+    """Write all of *data* to the non-blocking pipe *fd*.
+
+    Returns ``False`` if the pipe stays full for *timeout* seconds, or cannot
+    be written at all: whoever should be reading it is not. A blocking write
+    would wait for that reader for ever. Part of *data* may have been written.
+    """
+    view = memoryview(data)
+    deadline = None
+    while view:
+        try:
+            view = view[os.write(fd, view) :]
+        except BlockingIOError:
+            # Full. Wait for the reader to make room, but only so long in all.
+            if deadline is None:
+                deadline = time.monotonic() + timeout
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([], [fd], [], remaining)[1]:
+                return False
+        except OSError:
+            return False
+    return True
 
 
 def _is_fifo_connected(path: str) -> bool:
@@ -162,7 +188,14 @@ def scan_pipes(folder: str = "/tmp", *, with_pids: bool = False) -> dict:
         connected: list[dict] = []
         orphaned: list[str] = []
         for path in fifos:
-            if _is_fifo_connected(path):
+            try:
+                alive = _is_fifo_connected(path)
+            except OSError:
+                # Removed by its owner since it was listed, or another user's
+                # pipe that cannot be opened: neither ours to report nor to
+                # clean up. A server starting must not fail on it.
+                continue
+            if alive:
                 connected.append({"path": path, "pids": []})
             else:
                 orphaned.append(path)
@@ -229,3 +262,58 @@ def scan_pipes(folder: str = "/tmp", *, with_pids: bool = False) -> dict:
             orphaned_list.append(orig)
 
     return {"connected": connected_pids, "orphaned": orphaned_list}
+
+
+#: Importable modules that each extra installs, per server type. Extras are
+#: checked in order, so a server's own extra wins over the optional ones.
+_EXTRA_MODULES: dict[str, dict[str, tuple[str, ...]]] = {
+    "chat": {
+        "llm": ("mlx_lm", "vllm", "transformers"),
+        "transformers": ("torch",),
+    },
+    "tts": {
+        "tts": ("numpy", "soundfile", "sounddevice", "mlx_audio", "mlx", "vllm_omni"),
+        "pocket": ("pocket_tts",),
+        "kokoro": ("misaki",),
+    },
+    "stt": {
+        "stt": (
+            "numpy",
+            "sounddevice",
+            "soundfile",
+            "huggingface_hub",
+            "mistral_common",
+            "moonshine_voice",
+            "silero_vad",
+            "onnxruntime",
+            "mlx_audio",
+            "mlx",
+        ),
+        "align": ("torch", "transformers", "uroman", "num2words"),
+    },
+}
+
+
+def install_hint(exc: BaseException, kind: str) -> str | None:
+    """Say how to install the module a server failed to import.
+
+    ``kind`` is the server type (``chat``, ``tts`` or ``stt``). Returns
+    ``None`` when ``exc`` is not a missing third-party module, so callers can
+    fall back to the original error.
+    """
+    name = getattr(exc, "name", None)
+    if not isinstance(exc, ModuleNotFoundError) or not name:
+        return None
+    module = name.partition(".")[0]
+    if module == "named_pipes":
+        return None
+    missing = f"The {kind} server needs the {module!r} module, which is not installed."
+    for extra, modules in _EXTRA_MODULES.get(kind, {}).items():
+        if module in modules:
+            return (
+                f'{missing} Install the server\'s packages with: pip install "named-pipes[{extra}]"'
+                f' (from a source checkout: pip install -e ".[{extra}]", or run it with uv run).'
+            )
+    if kind == "stt":
+        return f"{missing} `cpipe --stt-components` lists what each component requires."
+    return missing

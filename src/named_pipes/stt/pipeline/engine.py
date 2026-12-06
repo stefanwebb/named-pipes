@@ -6,9 +6,10 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 
 VoicePipeline — the realtime ASR engine.
 
-Wires an isolator, denoiser, VAD, streaming recognizer and end-of-turn detector
-into one frame-synchronous loop. Everything runs on the caller's thread (see
-``base`` for why), and the same code path serves the live microphone
+Wires an echo canceller, isolator, denoiser, VAD, streaming recognizer and
+end-of-turn detector into one frame-synchronous loop. Everything runs on the
+caller's thread (see ``base`` for why), and the same code path serves the live
+microphone
 (:meth:`VoicePipeline.run_microphone`) and files (:meth:`VoicePipeline.run_file`),
 so offline A/B runs measure exactly what the live agent does.
 
@@ -37,12 +38,14 @@ from dataclasses import dataclass, field
 import numpy as np
 from pydantic import BaseModel, Field
 
+from named_pipes.pipes.ring import StreamClock
 from named_pipes.stt.pipeline import registry
 from named_pipes.stt.pipeline.base import (
     SAMPLE_RATE,
     VAD,
     ASRUpdate,
     Denoiser,
+    EchoCanceller,
     Isolator,
     StreamingASR,
     TurnDetector,
@@ -80,6 +83,15 @@ class PipelineConfig(BaseModel):
     isolator: str | None = None
     isolator_model: str | None = None
     isolator_options: dict = Field(default_factory=dict)
+
+    #: Echo canceller: removes what the loudspeaker plays (the agent's voice)
+    #: from the microphone, so the agent does not hear itself and the user
+    #: can talk over it without headphones. ``"kalman"`` reads the far end
+    #: from the TTS server's playback ring; ``aec_options={"reference": NAME}``
+    #: names another TTS server or a ring path.
+    aec: str | None = None
+    aec_model: str | None = None
+    aec_options: dict = Field(default_factory=dict)
 
     vad_threshold: float = 0.5
     #: Continuous speech needed to open a turn.
@@ -151,6 +163,7 @@ class RunStats:
     """Cumulative wall-clock compute per stage over a session."""
 
     audio_s: float = 0.0
+    aec_s: float = 0.0
     isolator_s: float = 0.0
     denoiser_s: float = 0.0
     vad_s: float = 0.0
@@ -159,12 +172,20 @@ class RunStats:
     turns: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        busy = self.isolator_s + self.denoiser_s + self.vad_s + self.asr_s + self.turn_s
+        busy = (
+            self.aec_s
+            + self.isolator_s
+            + self.denoiser_s
+            + self.vad_s
+            + self.asr_s
+            + self.turn_s
+        )
         return {
             "audio_s": round(self.audio_s, 3),
             "compute_s": round(busy, 3),
             "rtf": round(busy / self.audio_s, 4) if self.audio_s else None,
             "per_stage_s": {
+                "aec": round(self.aec_s, 3),
                 "isolator": round(self.isolator_s, 3),
                 "denoiser": round(self.denoiser_s, 3),
                 "vad": round(self.vad_s, 3),
@@ -202,6 +223,7 @@ class VoicePipeline:
         self.turn: TurnDetector | None = None
         self.denoiser: Denoiser | None = None
         self.isolator: Isolator | None = None
+        self.aec: EchoCanceller | None = None
         self._loaded = False
         self._running = False
         self._calls: queue.SimpleQueue = queue.SimpleQueue()
@@ -248,6 +270,7 @@ class VoicePipeline:
             return
         c = self.config
         t0 = time.perf_counter()
+        self.aec = self._build("aec", c.aec, c.aec_model, c.aec_options)
         self.isolator = self._build(
             "isolator", c.isolator, c.isolator_model, c.isolator_options
         )
@@ -261,7 +284,14 @@ class VoicePipeline:
             raise ValueError(
                 "pipeline needs at least an asr, a vad and a turn detector"
             )
-        for comp in (self.isolator, self.denoiser, self.vad, self.turn, self.asr):
+        for comp in (
+            self.aec,
+            self.isolator,
+            self.denoiser,
+            self.vad,
+            self.turn,
+            self.asr,
+        ):
             if comp is None:
                 continue
             ts = time.perf_counter()
@@ -283,6 +313,7 @@ class VoicePipeline:
             "turn": d(self.turn),
             "denoiser": d(self.denoiser),
             "isolator": d(self.isolator),
+            "aec": d(self.aec),
             "denoise_asr": self.config.denoise_asr,
             "endpointing": {
                 "vad_threshold": self.config.vad_threshold,
@@ -295,7 +326,14 @@ class VoicePipeline:
         }
 
     def close(self) -> None:
-        for comp in (self.asr, self.turn, self.vad, self.denoiser, self.isolator):
+        for comp in (
+            self.asr,
+            self.turn,
+            self.vad,
+            self.denoiser,
+            self.isolator,
+            self.aec,
+        ):
             if comp is not None:
                 try:
                     comp.close()
@@ -325,7 +363,11 @@ class VoicePipeline:
         self._ts = TurnStats()
         self._last_prob: float | None = None
         delay = 0.0
-        for e in (getattr(self, "isolator", None), getattr(self, "denoiser", None)):
+        for e in (
+            getattr(self, "aec", None),
+            getattr(self, "isolator", None),
+            getattr(self, "denoiser", None),
+        ):
             if e is not None:
                 delay += e.delay_ms
         # Pre-roll is measured from speech onset, so it also covers the onset
@@ -342,7 +384,7 @@ class VoicePipeline:
         for comp in (self.asr, self.vad, self.turn):
             if comp is not None:
                 comp.reset()
-        for enh in (self.denoiser,):
+        for enh in (self.denoiser, self.aec):
             if enh is not None:
                 enh.reset()
         self._reset_stream_state()
@@ -366,11 +408,19 @@ class VoicePipeline:
     # Audio in
     # ------------------------------------------------------------------
 
-    def feed(self, audio, wall0: float | None = None) -> None:
+    def feed(
+        self,
+        audio,
+        wall0: float | None = None,
+        *,
+        capture_time: float | None = None,
+    ) -> None:
         """Process a chunk of 16 kHz mono audio (any length).
 
         ``wall0`` anchors sample 0 to a Unix time so ``abs_start`` in events is
-        absolute; only the first non-None value is used.
+        absolute; only the first non-None value is used. ``capture_time`` is
+        the Unix time this chunk's first sample was captured; the echo
+        canceller uses it to line the microphone up with the loudspeaker.
         """
         if not self._loaded:
             self.load()
@@ -382,6 +432,10 @@ class VoicePipeline:
             return
         self.stats.audio_s += raw.size / SAMPLE_RATE
 
+        if self.aec is not None:
+            t = time.perf_counter()
+            raw = self.aec.process(raw, capture_time)
+            self.stats.aec_s += time.perf_counter() - t
         asr_path = raw
         if self.isolator is not None:
             t = time.perf_counter()
@@ -723,16 +777,27 @@ class VoicePipeline:
         self.reset()
         lock = threading.Lock()
         chunks: list[np.ndarray] = []
-        anchor = {"wall0": None, "captured": 0}
+        anchor = {"wall0": None, "captured": 0, "pending_time": None}
+        clock = StreamClock()
 
         def callback(indata, frames, time_info, status):
+            now = time.time()
+            try:
+                adc = float(time_info.inputBufferAdcTime)
+                current = float(time_info.currentTime)
+            except Exception:
+                adc = current = 0.0
+            # When this block's first sample was captured. The stream clock
+            # absorbs callbacks that run late while the recognizer is busy.
+            if adc > 0.0 and current > 0.0:
+                captured_at = clock.unix(adc, current, now)
+            else:  # no times from the host API: the block has just ended
+                captured_at = now - frames / SAMPLE_RATE
             with lock:
                 if anchor["wall0"] is None:
-                    try:
-                        latency = time_info.currentTime - time_info.inputBufferAdcTime
-                    except Exception:
-                        latency = 0.0
-                    anchor["wall0"] = time.time() - latency
+                    anchor["wall0"] = now - (current - adc)
+                if not chunks:
+                    anchor["pending_time"] = captured_at
                 chunks.append(indata[:, 0].copy())
                 anchor["captured"] += frames
 
@@ -755,11 +820,14 @@ class VoicePipeline:
                     pending = chunks[:]
                     chunks.clear()
                     wall0 = anchor["wall0"]
+                    captured_at = anchor["pending_time"]
                 if not pending:
                     self._run_calls()
                     time.sleep(0.01)
                     continue
-                self.feed(np.concatenate(pending), wall0=wall0)
+                self.feed(
+                    np.concatenate(pending), wall0=wall0, capture_time=captured_at
+                )
         finally:
             self._running = False
             stream.stop()

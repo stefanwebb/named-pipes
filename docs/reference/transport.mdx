@@ -1,7 +1,7 @@
 ---
-title: "Transport: TextNamedPipe & DataNamedPipe"
+title: "Transport: TextNamedPipe, DataNamedPipe & SharedAudioRing"
 sidebarTitle: "Transport"
-description: "The low-level FIFO layer — roles, subscribers, the select loop and framing."
+description: "The low-level layer — FIFO roles, subscribers, the select loop and framing, and the shared-memory audio ring."
 icon: "layer-group"
 ---
 
@@ -49,7 +49,9 @@ TextNamedPipe(pipe_name: str = "/tmp/pipe", role: Role = Role.SERVER, pid: int |
 </ResponseField>
 <ResponseField name="broadcast_message(data: str)" type="method">Server-side alias for `send_message(data, None)`.</ResponseField>
 <ResponseField name="subscribe(pid, filepath=None) / unsubscribe(pid)" type="server only">
-  Opens or closes the downstream pipe `FILEPATH-PID` (default `PIPE_NAME-PID`). Raises `RuntimeError` on a client.
+  Opens or closes the downstream pipe `FILEPATH-PID` (default `PIPE_NAME-PID`). Raises `RuntimeError` on a client. Subscribing a PID again replaces its pipe; unsubscribing an unknown PID does nothing.
+
+  **A subscriber that stops reading is dropped.** Its pipe is written without blocking. When it has stayed full for `SEND_TIMEOUT_S` (a class attribute, 2 seconds by default) the server forgets that subscriber, prints a line to stderr and carries on, where a blocking write would have stopped it for every client. A client that reads its pipe continuously never comes near the limit. `DataNamedPipe` does the same.
 </ResponseField>
 <ResponseField name="recv_message() -> dict | None" type="method">Reads one complete message without blocking.</ResponseField>
 <ResponseField name="listen() -> threading.Event" type="method">Starts the daemon listener thread. The returned event is set when it exits.</ResponseField>
@@ -77,10 +79,49 @@ DataNamedPipe(pipe_name: str = "/tmp/pipe_data", role: Role = Role.SERVER, pid: 
 <ResponseField name="data_handler_fn(data: bytes, pid: int | None)" type="abstract">Called for each frame.</ResponseField>
 <ResponseField name="send_data(data: bytes, pid: int | None = None)" type="method">Server: to one subscriber or all. Client: upstream, with the PID prepended automatically.</ResponseField>
 <ResponseField name="broadcast_data(data: bytes)" type="method">Server: to every subscriber.</ResponseField>
-<ResponseField name="recv_data() -> (pid, bytes)" type="method">Reads one frame.</ResponseField>
+<ResponseField name="recv_data() -> (pid, bytes)" type="method">Reads one whole frame, however many reads the pipe takes: a frame larger than the pipe buffer (16 to 64 KiB) arrives in pieces.</ResponseField>
 <ResponseField name="listen_data() / stop_data()" type="method">Start and stop the data listener thread.</ResponseField>
 
 Method names are prefixed (`*_data`) so one class can inherit from both `TextNamedPipe` and `DataNamedPipe` and run a text pipe and a data pipe side by side.
+
+## `SharedAudioRing`
+
+A single-writer, multi-reader audio ring in a memory-mapped file. See [Shared-memory rings](/concepts/shared-memory) for when to use one and for the file format.
+
+```python
+from named_pipes.pipes.ring import SharedAudioRing, ring_path
+```
+
+It is imported from its module, not from `named_pipes`, because it needs NumPy and the core package does not.
+
+<ResponseField name="SharedAudioRing.create(path, sample_rate, *, seconds=10.0, capacity=None, channels=1)" type="classmethod">
+  Create or replace the ring and return its writer. `capacity` (frames) overrides `seconds`.
+</ResponseField>
+<ResponseField name="SharedAudioRing.open(path)" type="classmethod">
+  Attach as a reader. Raises `FileNotFoundError` if there is no ring, `RingError` if the file is not one.
+</ResponseField>
+<ResponseField name="write(frames, play_time=None) -> int" type="writer">
+  Append `(n,)` or `(n, channels)` float32 frames. Never blocks. `play_time` is the Unix time the first frame is heard. Returns the first frame's index.
+</ResponseField>
+<ResponseField name="read(start, n) -> (frames, lo, hi)" type="reader">
+  Copy frames `[start, start + n)` as an `(n, channels)` array. `[lo, hi)` is the part that holds real audio; frames outside it (overwritten, or not written yet) are zero.
+</ResponseField>
+<ResponseField name="read_latest(n) -> frames" type="reader">The newest `n` frames.</ResponseField>
+<ResponseField name="snapshot() -> RingSnapshot | None" type="reader">
+  A consistent `write_pos`, `anchor_frame`, `anchor_time_ns` and `closed`. `frame_at(unix_time, sample_rate)` converts a time to a frame index. `None` means the writer died mid-update.
+</ResponseField>
+<ResponseField name="replaced() / writer_alive()" type="reader">Whether the path now names another ring, and whether the writing process still exists.</ResponseField>
+<ResponseField name="close(unlink=None)" type="method">Detach. A writer also marks the ring closed and deletes the file.</ResponseField>
+<ResponseField name="ring_path(tool, stream='playback') -> str" type="function">`/tmp/tool-TOOL.STREAM.ring`.</ResponseField>
+
+Attributes: `sample_rate`, `channels`, `capacity`, `epoch`, `writer_pid`, `write_pos`, `path`.
+
+```python
+with SharedAudioRing.create("/tmp/tool-demo.playback.ring", 16000, seconds=5) as ring:
+    ring.write(block, play_time=time.time() + 0.02)      # from the audio callback
+```
+
+`StreamClock` in the same module converts a PortAudio stream time to Unix time for `play_time`, ignoring callbacks that ran late.
 
 ## Example: a raw text server
 

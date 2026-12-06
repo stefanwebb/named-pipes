@@ -23,12 +23,14 @@ chat_blocking
 
 import json
 import platform
+import sys
 import threading
 from enum import Enum
 
 from pydantic import BaseModel
 
 from named_pipes.tools.server import ToolServer, ToolState
+from named_pipes.utils import install_hint
 
 
 class Backend(Enum):
@@ -119,8 +121,17 @@ class ChatServer(ToolServer):
                         raise ValueError(f"unknown backend: {config.backend!r}")
                 self.set_state(ChatState.IDLE)
             except Exception as exc:
-                self._load_error = str(exc)
+                self._load_error = install_hint(exc, "chat") or str(exc)
+                print(
+                    f"[CHAT] model failed to load: {self._load_error}",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 self.set_state(ChatState.ERROR)
+                # Nothing can reload the model, so a server left running here
+                # would only ever answer with this error. Stop the listener;
+                # `listen()`'s event is set and the caller can exit.
+                self.stop()
             finally:
                 self._model_ready.set()
 
@@ -142,6 +153,11 @@ class ChatServer(ToolServer):
         if self._verbose and event != "pong":
             print(f"<< {json.dumps({'event': event, **kwargs})}", flush=True)
         super().send_event(event, pid, **kwargs)
+
+    @property
+    def load_error(self) -> str | None:
+        """Why the model failed to load, or ``None``. The server stops when it does."""
+        return self._load_error
 
     # -----------------------------------------------------------------------
     # Command handlers

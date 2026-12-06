@@ -56,6 +56,10 @@ Isolation does not include failure detection. FIFOs are opened `O_RDWR`, so a cl
   </Card>
 </CardGroup>
 
+<Note>
+Shared memory is used in exactly one place, and not for speed: the TTS server publishes what its loudspeaker plays to a [shared-memory ring](/concepts/shared-memory), because an echo canceller in another process has to read that audio without ever making the audio thread wait. Commands and events stay on pipes.
+</Note>
+
 ## Compared with the alternatives
 
 | | In one process | CLI per call | Local HTTP | MCP | **Named pipes** |

@@ -29,6 +29,9 @@ All four are Pydantic models in `named_pipes.interfaces`.
 <ParamField body="name" type="str" required />
 <ParamField body="description" type="str" required />
 <ParamField body="args" type="list[ArgSpec]" default="[]" />
+<ParamField body="reply" type="str | None" default="None">
+  The event that answers the command, sent to the caller alone. A client waiting for the answer uses it to tell the answer from broadcasts such as `state_changed`. Use `"state_changed"` for a command answered only by a change of state, `NO_REPLY` (`""`) for a command that is not answered, and leave it `None` when undeclared. A failed command is answered with `error` instead. Every command in the bundled interfaces declares it, and [`cpipe`](/cli/cpipe#which-event-is-the-answer) relies on it.
+</ParamField>
 
 ### `EventSpec`
 
@@ -52,6 +55,7 @@ All four are Pydantic models in `named_pipes.interfaces`.
 | `chat` | `named_pipes.interfaces.CHAT` | [`ChatServer`](/servers/chat) |
 | `tts` | `named_pipes.interfaces.TTS` | [`TTSServer`](/servers/tts) |
 | `stt` | `named_pipes.interfaces.STT` | [`STTServer`](/servers/stt) |
+| `playback` | `named_pipes.interfaces.PLAYBACK` | [`TTSServer`](/servers/tts#playback-ring): where its [shared-memory playback ring](/concepts/shared-memory) is |
 
 `named_pipes.registry.INTERFACES` maps names to these objects, and `get_interface` looks names up there.
 
