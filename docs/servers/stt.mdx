@@ -150,7 +150,7 @@ cpipe stt list_components -j '{"kind": "asr"}'
 <ParamField body="denoise_asr" type="bool" default="false">Also feed denoised audio to the recognizer.</ParamField>
 <ParamField body="vad_threshold" type="float" default="0.5">Speech probability threshold.</ParamField>
 <ParamField body="vad_onset_ms" type="int" default="64">Continuous speech needed to open a turn.</ParamField>
-<ParamField body="pause_ms" type="int" default="200">Silence after which the end-of-turn model is consulted.</ParamField>
+<ParamField body="pause_ms" type="int" default="200">Silence after which the end-of-turn model is consulted. Smart Turn is consulted once per pause, so lowering this makes some finished sentences wait for `max_silence_ms`; `turn="sava"` re-checks throughout the pause. See [Tune for latency](/guides/voice-agent#4-tune-for-latency).</ParamField>
 <ParamField body="max_silence_ms" type="int | None">
   Silence that always closes the turn. `None` means 1000 ms for `turn="silence"`, otherwise 2500 ms.
 </ParamField>

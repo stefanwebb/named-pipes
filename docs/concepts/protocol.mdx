@@ -60,6 +60,9 @@ All messages are **JSON objects, one per line** (`\n`-terminated).
   <Accordion title="Replies go to the sender only" icon="reply" defaultOpen>
     For every command **except `unsubscribe`**, the server sends a response event to the sender's downstream pipe only, identified by the command's `pid`.
   </Accordion>
+  <Accordion title="A client that stops reading is dropped" icon="user-slash">
+    A client that is killed, hangs or is suspended without sending `unsubscribe` leaves a downstream pipe that nobody reads. The server writes to it without blocking; if it stays full for 2 seconds, the server forgets that client and carries on, instead of stopping for everyone. A dropped client receives nothing more until it sends `subscribe` again. An `unsubscribe` from a client the server doesn't know is ignored.
+  </Accordion>
   <Accordion title="state_changed is broadcast" icon="tower-broadcast">
     Whenever the server's state changes, it broadcasts `{"event": "state_changed", "state": "..."}` to **all** subscribers. Clients can follow the lifecycle without polling.
   </Accordion>

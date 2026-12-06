@@ -29,7 +29,7 @@ icon: "toolbox"
   {"connected": [{"path": str, "pids": [int, ...]}, ...], "orphaned": [str, ...]}
   ```
 
-  Without `with_pids` it's a fast non-blocking probe, O(1) per pipe. With it, it does a full process scan (`/proc` on Linux, `lsof` on macOS) to fill in `pids`.
+  Without `with_pids` it's a fast non-blocking probe, O(1) per pipe. With it, it does a full process scan (`/proc` on Linux, `lsof` on macOS) to fill in `pids`. A pipe that disappears or can't be opened while it's being checked is left out of both lists.
 </ResponseField>
 
 <ResponseField name="list_fifos(folder='/tmp') -> list[str]" type="function">
@@ -38,6 +38,14 @@ icon: "toolbox"
 
 <ResponseField name="ensure_pipe(path) / remove_pipe(path)" type="function">
   Create a FIFO if it doesn't exist, or remove one if it does.
+</ResponseField>
+
+<ResponseField name="write_all(fd, data, timeout) -> bool" type="function">
+  Writes all of `data` to a non-blocking pipe. Returns `False` if the pipe stays full for `timeout` seconds or can't be written, because whoever should read it isn't. The servers use it so that a dead client can't block them.
+</ResponseField>
+
+<ResponseField name="install_hint(exc, kind) -> str | None" type="function">
+  For a `ModuleNotFoundError` raised while starting a `chat`, `tts` or `stt` server, a sentence naming the extra that installs the missing module. `None` for any other error.
 </ResponseField>
 
 ## `named_pipes.registry`

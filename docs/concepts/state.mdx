@@ -46,6 +46,8 @@ Model-backed servers load in the background so the pipe is available immediately
     | `error` | Unrecoverable error during load or inference |
 
     While the model is loading, chat commands return `{"event": "error", "message": "model is still loading"}`.
+
+    If the model can't be loaded, the server broadcasts `error` and then stops, since nothing can reload it. See [chat server](/servers/chat#states).
   </Tab>
   <Tab title="tts">
     ```mermaid
