@@ -27,7 +27,7 @@ client.Unsubscribe();
 
 <Steps>
   <Step title="Construct">
-    `new ToolClient("NAME")` removes any stale `/tmp/tool-NAME-PID`, creates it with `mkfifo`, then opens it and the server's upstream pipe with `FileAccess.ReadWrite`, so neither open blocks. If the server isn't running, opening the upstream pipe throws.
+    `new ToolClient("NAME")` removes any stale `/tmp/tool-NAME-PID`, creates it with `mkfifo`, then opens it and the server's upstream pipe with `FileAccess.ReadWrite`, so neither open blocks. If the server isn't running it throws `ServerNotFoundException` and leaves no pipe behind.
   </Step>
   <Step title="Register handlers">
     `On(eventName, Action<JsonObject>)` registers one handler per event name. The `EventReceived` .NET event also fires for every event except `subscribed`.

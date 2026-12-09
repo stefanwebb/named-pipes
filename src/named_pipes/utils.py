@@ -18,7 +18,7 @@ import subprocess
 import time
 
 from named_pipes.errors import NotAPipeError, ServerAlreadyRunningError
-from named_pipes.paths import TOOL_PREFIX, lock_path, pipe_dir
+from named_pipes.paths import LOCK_SUFFIX, TOOL_PREFIX, lock_path, pipe_dir
 
 
 def get_version() -> str:
@@ -143,6 +143,11 @@ class ServerLock:
         self.path = path
         self._fd: int | None = fd
 
+    def fileno(self) -> int:
+        if self._fd is None:
+            raise ValueError("lock has been released")
+        return self._fd
+
     def release(self) -> None:
         """Give the name up and remove the lock file. Safe to call twice."""
         fd, self._fd = self._fd, None
@@ -158,13 +163,8 @@ class ServerLock:
             pass
 
 
-def acquire_server_lock(name: str) -> ServerLock:
-    """Become the only server named *name*, or raise ``ServerAlreadyRunningError``.
-
-    Two servers on one FIFO would each read part of the traffic, and the
-    first to exit would delete the pipe the other is still serving.
-    """
-    path = lock_path(name)
+def _lock_file(path: str, name: str | None = None) -> ServerLock:
+    """Lock the file at *path*, creating it; see :func:`acquire_server_lock`."""
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     while True:
         fd = os.open(path, flags, 0o600)
@@ -173,7 +173,7 @@ def acquire_server_lock(name: str) -> ServerLock:
         except OSError as exc:
             os.close(fd)
             if exc.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
-                raise ServerAlreadyRunningError(name) from None
+                raise ServerAlreadyRunningError(name or path) from None
             raise
         # A server that was shutting down may have removed the file between
         # our open and our lock; a lock on a file nobody can find guards
@@ -183,14 +183,52 @@ def acquire_server_lock(name: str) -> ServerLock:
         except FileNotFoundError:
             current = False
         if current:
-            break
+            return ServerLock(path, fd)
         os.close(fd)
+
+
+def acquire_server_lock(name: str) -> ServerLock:
+    """Become the only server named *name*, or raise ``ServerAlreadyRunningError``.
+
+    Two servers on one FIFO would each read part of the traffic, and the
+    first to exit would delete the pipe the other is still serving.
+    """
+    lock = _lock_file(lock_path(name), name)
     try:
-        os.ftruncate(fd, 0)
-        os.write(fd, f"{os.getpid()}\n".encode())
+        os.ftruncate(lock.fileno(), 0)
+        os.write(lock.fileno(), f"{os.getpid()}\n".encode())
     except OSError:
         pass  # the pid is a convenience for whoever looks; the lock is held
-    return ServerLock(path, fd)
+    return lock
+
+
+def remove_stale_locks(folder: str | None = None) -> list[str]:
+    """Remove the lock files in *folder* that no running server holds.
+
+    A server that was killed leaves its lock file behind. The file is
+    harmless, since the kernel released the lock, but it is litter. Returns
+    the paths removed.
+    """
+    folder = folder or pipe_dir()
+    removed: list[str] = []
+    try:
+        names = [n for n in os.listdir(folder) if n.startswith(TOOL_PREFIX)]
+    except OSError:
+        return removed
+    for file_name in names:
+        if not file_name.endswith(LOCK_SUFFIX):
+            continue
+        path = os.path.join(folder, file_name)
+        try:
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                continue
+            # Taking the lock proves nobody holds it; releasing removes the file.
+            lock = _lock_file(path)
+        except (ServerAlreadyRunningError, OSError):
+            continue
+        lock.release()
+        removed.append(path)
+    return removed
 
 
 def server_is_running(name: str) -> bool:

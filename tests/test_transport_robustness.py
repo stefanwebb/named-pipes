@@ -418,3 +418,18 @@ def test_json_lines_stay_ascii_on_the_wire(server):
         assert got.wait(5)
         assert echoed[0]["text"] == "naïve 日本語"
         assert json.dumps({"text": "é"}).isascii()
+
+
+def test_a_killed_servers_lock_file_is_cleaned_up_by_the_next_server(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(paths.PIPE_DIR_ENV, str(tmp_path))
+    stale = tmp_path / "tool-killed.lock"
+    stale.write_text("4242\n")  # the kernel dropped the lock when it died
+    with ToolServer("live", description="stub", help_text="stub"):
+        assert not stale.exists()
+        # A lock that is held is left alone, by the scan and by --clear.
+        assert utils.remove_stale_locks(str(tmp_path)) == []
+        assert utils.server_is_running("live")
+    assert not utils.server_is_running("live")
+    assert sorted(os.listdir(tmp_path)) == []

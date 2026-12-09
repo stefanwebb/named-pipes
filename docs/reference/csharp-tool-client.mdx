@@ -20,7 +20,7 @@ public ToolClient(string name)
   Tool name. Connects to `/tmp/tool-NAME` and receives on `/tmp/tool-NAME-PID`.
 </ParamField>
 
-Removes any stale downstream FIFO, creates a new one with mode `0666`, and opens both FIFOs with `FileAccess.ReadWrite` so neither open blocks. Throws `IOException` if `mkfifo` fails, and an I/O exception if the server's pipe doesn't exist.
+Removes any stale downstream FIFO, creates a new one with mode `0600`, and opens both FIFOs with `FileAccess.ReadWrite` so neither open blocks. Throws `ServerNotFoundException` (an `IOException`) if the server's pipe doesn't exist, leaving no FIFO behind, and `IOException` if `mkfifo` fails. The pipes live in `/tmp`, or in `NAMED_PIPES_DIR` if that environment variable is set; `ToolClient.PipePath(name)` gives the server's pipe.
 
 ## Methods
 
@@ -36,8 +36,12 @@ Removes any stale downstream FIFO, creates a new one with mode `0666`, and opens
   Starts the background thread `ToolClientListener`. The returned event is set when the listener exits.
 </ResponseField>
 
-<ResponseField name="void Subscribe()" type="method">
-  Sends `subscribe` and blocks until `subscribed` arrives. Call `StartListening()` first.
+<ResponseField name="bool Subscribe(TimeSpan? timeout = null)" type="method">
+  Sends `subscribe` and blocks until `subscribed` arrives. Call `StartListening()` first. With a `timeout` it gives up after that long and returns `false`: a pipe left behind by a crashed server exists but never answers.
+</ResponseField>
+
+<ResponseField name="event HandlerFailed" type="event">
+  Raised when a handler throws, with the event's name and the exception. The listener carries on; a line that is not a JSON object is skipped. Neither ends the process.
 </ResponseField>
 
 <ResponseField name="void Unsubscribe()" type="method">

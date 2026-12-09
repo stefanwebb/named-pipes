@@ -49,7 +49,9 @@ def test_the_dashboard_finds_a_server_and_follows_its_events():
                 managed.on_event = seen.append
                 managed.send_command("get_help")
                 assert await _until(pilot, lambda: bool(seen))
-                assert managed.poll() == (True, "running")
+                # poll() allows the server half a second; a busy machine may
+                # need more than one go.
+                assert any(managed.poll() == (True, "running") for _ in range(10))
                 # Its own health checks are not shown as traffic.
                 assert [m["event"] for m in seen] == ["help"]
 

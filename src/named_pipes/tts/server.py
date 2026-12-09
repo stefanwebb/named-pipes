@@ -548,8 +548,9 @@ class TTSServer(ModelServer):
         self._idle_timer.start()
 
     def _cancel_idle_timer(self) -> None:
-        if self._idle_timer is not None:
-            self._idle_timer.cancel()
+        timer = getattr(self, "_idle_timer", None)  # absent if construction failed
+        if timer is not None:
+            timer.cancel()
             self._idle_timer = None
 
     def _on_idle(self) -> None:
@@ -759,8 +760,9 @@ class TTSServer(ModelServer):
         player = getattr(self, "_player", None)
         if player is not None:
             player.close()
-            if self._ring is not None:
+            ring = getattr(self, "_ring", None)
+            if ring is not None:
                 player.tap = None
-                self._ring.close()
+                ring.close()
                 self._ring = None
         super().close()

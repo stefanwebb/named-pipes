@@ -30,6 +30,7 @@ def make_tool(**kwargs):
         patch.object(text_named_pipe.os, "pipe", return_value=(-1, -1)),
         patch.object(text_named_pipe, "open_pipe", return_value=-1),
         patch("named_pipes.tools.server.acquire_server_lock"),
+        patch("named_pipes.tools.server.remove_stale_locks"),
         patch(
             "named_pipes.tools.server.scan_pipes",
             return_value={"connected": [], "orphaned": []},
@@ -206,6 +207,7 @@ def make_ardy_like_tool():
         patch.object(text_named_pipe.os, "pipe", return_value=(-1, -1)),
         patch.object(text_named_pipe, "open_pipe", return_value=-1),
         patch("named_pipes.tools.server.acquire_server_lock"),
+        patch("named_pipes.tools.server.remove_stale_locks"),
         patch(
             "named_pipes.tools.server.scan_pipes",
             return_value={"connected": [], "orphaned": []},

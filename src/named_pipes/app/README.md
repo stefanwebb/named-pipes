@@ -54,7 +54,7 @@ cpipe tts cancel --no-wait
 cpipe chat chat -j '{"messages": [...]}' --timeout 30
 ```
 
-Other options: `--no-subscribe` (skip the handshake), `--tool` / `--basic` (force a protocol), `-v` (log sent messages to stderr).
+Other options: `--no-subscribe` (skip the handshake), `-v` (log sent messages to stderr).
 
 ### Protocol detection
 

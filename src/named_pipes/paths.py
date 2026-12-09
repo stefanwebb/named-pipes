@@ -28,6 +28,8 @@ PIPE_DIR_ENV = "NAMED_PIPES_DIR"
 DEFAULT_PIPE_DIR = "/tmp"
 #: Every tool pipe's file name starts with this.
 TOOL_PREFIX = "tool-"
+#: A running server's lock file is its pipe's name plus this.
+LOCK_SUFFIX = ".lock"
 
 _NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 _PID_SUFFIX_RE = re.compile(r"-\d+\Z")
@@ -71,7 +73,7 @@ def client_pipe_path(pipe_path: str, pid: int) -> str:
 
 def lock_path(name: str) -> str:
     """The lock file a running server named *name* holds."""
-    return f"{tool_pipe_path(name)}.lock"
+    return f"{tool_pipe_path(name)}{LOCK_SUFFIX}"
 
 
 def log_path(name: str) -> str:

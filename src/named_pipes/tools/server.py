@@ -22,7 +22,7 @@ from pathlib import Path
 from named_pipes.paths import TOOL_PREFIX, tool_pipe_path, validate_tool_name
 from named_pipes.pipes.text import Role, TextNamedPipe
 from named_pipes.registry import INTERFACES
-from named_pipes.utils import acquire_server_lock, scan_pipes
+from named_pipes.utils import acquire_server_lock, remove_stale_locks, scan_pipes
 
 log = logging.getLogger(__name__)
 
@@ -110,6 +110,7 @@ class ToolServer(TextNamedPipe):
                     os.remove(orphan)
                 except OSError:
                     pass
+        remove_stale_locks(folder)  # and the lock files of servers that were killed
 
     # --- state management ---
 

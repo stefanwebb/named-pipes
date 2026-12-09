@@ -13,6 +13,7 @@ pip install -e ".[dev]"            # core + pytest/ruff (add llm, tts, stt, ... 
 uv run cpipe --serve tts           # with uv: dev tools and the three servers install by default, no --extra needed
 pytest tests/                      # model-dependent tests skip when weights/packages are missing
 ruff check . && ruff format --check .
+mypy                               # the files listed under [tool.mypy] in pyproject.toml
 
 cpipe --serve chat|tts|stt         # start a bundled server
 cpipe chat ping                    # send one command (like curl for pipes)
@@ -34,7 +35,7 @@ cpipe --serve stt                           # Terminal 1
 cd src/MyClientConsole && dotnet run        # Terminal 2 — Program.cs is a streaming STT client
 ```
 
-**Startup order matters:** the server creates the upstream FIFO (`/tmp/tool-{name}`) before a client opens it. Clients exit with "server pipe ... not found" otherwise.
+**Startup order matters:** the server creates the upstream FIFO (`/tmp/tool-{name}`) before a client opens it. `ToolClient` raises `ServerNotFoundError` otherwise.
 
 ### Docs site
 
@@ -64,29 +65,19 @@ calls never block and the read end never sees EOF when the remote writer closes.
 See `named-pipe-tools.md` for the full protocol specification and `docs/` for the Mintlify site.
 
 #### Python side (`src/named_pipes/`)
-- `pipes/text.py`, `pipes/data.py`: transport layer (`TextNamedPipe`, `DataNamedPipe`, `Role`) — role-based pipe management, per-PID subscribers, background listener thread with `select`.
+- `paths.py`: every pipe, lock and ring path is built here (`tool_pipe_path`, `client_pipe_path`, `lock_path`, `ring_path`); `NAMED_PIPES_DIR` moves them out of `/tmp`. `errors.py`: the exceptions the library raises (`ServerNotFoundError`, `ServerAlreadyRunningError`, `ServerNotRespondingError`, ...); only the command-line entry points turn them into an exit status. `logs.py`: library code logs, it does not print.
+- `pipes/text.py`, `pipes/data.py`: transport layer (`TextNamedPipe`, `DataNamedPipe`, `Role`) — role-based pipe management, background listener thread with `select` on a non-blocking descriptor. `pipes/subscribers.py`: `SubscriberTable`, the per-PID downstream pipes both transports share. Anything on a pipe that is not a JSON object is discarded, and a handler that raises is reported, never fatal to the listener.
 - `pipes/ring.py`: `SharedAudioRing` — single-writer, multi-reader audio ring in a memory-mapped file (`/tmp/tool-{name}.playback.ring`), for audio several processes read at once. The TTS server publishes its playback there; the STT echo canceller reads it. Needs NumPy, so it is not imported by `named_pipes/__init__.py`.
-- `tools/server.py`: `ToolServer` — listens on `/tmp/tool-{name}`.  Register custom commands with `@server.handler("cmd")` (handlers take `(msg, pid)`).  Built-in: `subscribe`, `unsubscribe`, `ping`, `get_state`, `get_description`, `get_help` (serves `HELP.md` beside the subclass), `get_config`, `list_interfaces`, `get_interface`, `stop`.
-- `tools/client.py`: `ToolClient` — creates the per-PID downstream FIFO and subscribes.  Register event handlers with `@client.on("event")`.
-- `interfaces/`: Pydantic `Interface` schemas (`BASE`, `CHAT`, `TTS`, `STT`, `ARDY`, `PLAYBACK`); `registry.INTERFACES` must contain every interface a server advertises via `_list_interfaces()`.
-- `chat/`, `tts/`, `stt/`, `ardy/`: bundled servers (each has a Pydantic config, `launch.py` subprocess entry point, `HELP.md`).
+- `tools/server.py`: `ToolServer` — listens on `/tmp/tool-{name}` and holds `/tmp/tool-{name}.lock` (one server per name).  Register custom commands with `@server.handler("cmd")` (handlers take `(msg, pid)`); answer with `server.reply(pid, event, ...)`, tell everyone with `server.broadcast(event, ...)`.  A command's `req_id` is echoed in its replies.  Built-in: `subscribe`, `unsubscribe`, `ping`, `get_state`, `get_description`, `get_help` (serves `HELP.md` beside the subclass), `get_config`, `list_interfaces`, `get_interface`, `stop`.
+- `tools/client.py`: `ToolClient` — creates the per-PID downstream FIFO and subscribes.  Register event handlers with `@client.on("event")` or `client.on_any(fn)`; `client.request(cmd)` sends a command and returns its answer.
+- `tools/model_server.py`: `ModelServer` — what the bundled servers share: the model loads off the listener thread, `load_error`, `wait_until_ready()`, and one policy for a load that fails. `ModelWorker` is the single thread that loads a model and runs its requests. `tools/launch.py`: the entry point behind every `launch.py` and `cpipe --serve` (SIGTERM stops a server cleanly).
+- `interfaces/`: Pydantic `Interface` schemas (`BASE`, `CHAT`, `TTS`, `STT`, `ARDY`, `PLAYBACK`); `registry.INTERFACES` must contain every interface a server advertises via `_list_interfaces()`. `tests/test_interface_conformance.py` fails when a server sends an event or field, or handles a command, that no interface declares.
+- `chat/`, `tts/`, `stt/`, `ardy/`: bundled servers (each has a Pydantic config, `launch.py` subprocess entry point, `HELP.md`). `chat/backends.py`: one class per LLM backend.
 - `stt/aec/`: echo cancellation (`STTConfig(aec="kalman")`) — ring reference, GCC-PHAT delay tracking, frequency-domain Kalman filter, residual suppressor. Tests use simulated rooms and a simulated playback process (`tests/_stt_aec_helpers.py`).
 - `app/cli.py`, `app/tui.py`: `cpipe` CLI and Textual TUI.
-- `registry.py`: server types, backends, models, interfaces.  `utils.py`: `scan_pipes()`, `get_pids_for_pipe()` (psutil), orphan detection.
+- `registry.py`: server types, backends, models, interfaces.  `utils.py`: FIFO creation and checks, the server lock, `scan_pipes()` (only `tool-*` directly in the pipe directory), `get_pids_for_pipe()`, orphan detection.
 
 #### C# side (`src/MyClientConsole/`)
-- `ToolClient.cs`: mirrors `tools/client.py`.  Creates `/tmp/tool-{name}-{pid}` via `mkfifo` P/Invoke, opens both FIFOs `O_RDWR`, runs a background `ToolClientListener` thread.  Register handlers with `On("event", handler)`.  Call `StartListening()`, then `Subscribe()` before sending commands.
+- `ToolClient.cs`: mirrors `tools/client.py`.  Creates `/tmp/tool-{name}-{pid}` via `mkfifo` P/Invoke, opens both FIFOs `O_RDWR`, runs a background `ToolClientListener` thread.  Register handlers with `On("event", handler)`.  Call `StartListening()`, then `Subscribe()` before sending commands.  Throws `ServerNotFoundException` when the server is not running.
 - `Program.cs`: streaming STT client (mirror of `src/examples/stt_client.py`) — lists devices, starts transcription, redraws the transcript in place.
-
-### Legacy PipeChannel protocol
-
-`src/MyClientConsole/PipeChannel.cs` (tested by `tests/PipeChannel.Tests/`) predates the tool protocol and uses four named pipes derived from a `pipe_name` parameter (default `/tmp/agent`):
-
-| Pipe path | Direction | Format |
-|---|---|---|
-| `<pipe_name>-cmd-upstream` | C# → Python | Newline-delimited JSON `{"cmd": "...", "data": "..."}` |
-| `<pipe_name>-cmd-downstream` | Python → C# | Same |
-| `<pipe_name>-data-upstream` | C# → Python | 4-byte big-endian length prefix + raw bytes |
-| `<pipe_name>-data-downstream` | Python → C# | Same |
-
-`MessageReceived` and `DataReceived` events fire on listener threads — handlers must be thread-safe.
+- `tests/ToolClient.Tests/`: xUnit tests against `tests/tool_stub_server.py` (`pip install -e .` first, then `dotnet test`).

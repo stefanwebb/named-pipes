@@ -61,6 +61,7 @@ from textual.css.query import NoMatches
 from textual.message import Message
 from textual.widgets import Footer, RichLog, Static
 
+from named_pipes.paths import tool_pipe_path
 from named_pipes.tools.client import ToolClient
 from named_pipes.utils import _is_fifo_connected
 
@@ -459,7 +460,7 @@ class VoiceCockpit(App):
         name = self.names[source]
         client = None
         try:
-            if not os.path.exists(f"/tmp/tool-{name}"):
+            if not os.path.exists(tool_pipe_path(name)):
                 raise FileNotFoundError("its pipe is not there")
             if self._pipes_closed:
                 return
@@ -624,7 +625,7 @@ class VoiceCockpit(App):
     def _reconnect(self, source: str) -> None:
         if source in self._reconnecting or self._pipes_closed:
             return
-        if not os.path.exists(f"/tmp/tool-{self.names[source]}"):
+        if not os.path.exists(tool_pipe_path(self.names[source])):
             return  # the server has not been started again yet
         self._reconnecting.add(source)
         thread = threading.Thread(
@@ -1313,7 +1314,7 @@ def main(argv: list[str] | None = None) -> None:
         names = world.names
     else:
         missing = [
-            n for n in names.values() if not _is_fifo_connected_safe(f"/tmp/tool-{n}")
+            n for n in names.values() if not _is_fifo_connected_safe(tool_pipe_path(n))
         ]
         if missing:
             print("These servers are not running:", file=sys.stderr)

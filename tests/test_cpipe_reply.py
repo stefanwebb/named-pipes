@@ -224,14 +224,15 @@ def test_a_stream_may_run_longer_than_the_timeout_while_it_keeps_coming(server, 
     @server.handler("slow_stream")
     def _(msg, pid):
         def run():
-            for chunk in ("a", "b", "c", "d"):
-                time.sleep(0.15)
+            for chunk in "abcdefgh":
+                time.sleep(0.1)
                 server.send_event("token", pid, text=chunk, done=False)
             server.send_event("token", pid, text="", done=True)
 
         threading.Thread(target=run, daemon=True).start()
 
-    assert cpipe(server, capsys, "slow_stream", "--timeout", "0.3") == "abcd"
+    # 0.8 s of stream against a 0.5 s timeout: each chunk renews the wait.
+    assert cpipe(server, capsys, "slow_stream", "--timeout", "0.5") == "abcdefgh"
 
 
 def test_a_stream_that_stops_coming_times_out(server, capsys):

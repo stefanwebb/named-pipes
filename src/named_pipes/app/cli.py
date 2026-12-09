@@ -19,7 +19,12 @@ from named_pipes.errors import NamedPipesError, ServerNotFoundError
 from named_pipes.interfaces import NO_REPLY
 from named_pipes.paths import pipe_dir, tool_pipe_path
 from named_pipes.tools.client import ToolClient
-from named_pipes.utils import get_version, install_hint, scan_pipes
+from named_pipes.utils import (
+    get_version,
+    install_hint,
+    remove_stale_locks,
+    scan_pipes,
+)
 
 # ---------------------------------------------------------------------------
 # Discovery: --list, --pid, --clear
@@ -69,6 +74,7 @@ def _pid_pipes(root: str) -> None:
 def _clear_pipes(root: str) -> None:
     """Delete orphaned named pipes in *root*."""
     orphaned = scan_pipes(root)["orphaned"]
+    remove_stale_locks(root)  # left by servers that were killed; never shown
 
     if not orphaned:
         print(f"No orphaned pipes found in {root!r}.")

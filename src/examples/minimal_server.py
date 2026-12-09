@@ -10,18 +10,16 @@ microphone, and broadcasts transcribed tokens plus VAD speech-start /
 speech-end events to all subscribers of /tmp/tool-stt.
 """
 
+import sys
+
 from named_pipes.stt import STTServer
+from named_pipes.tools import launch
 
 
-def main():
-    with STTServer() as ch:
-        done = ch.listen()
-        print("STT server listening on /tmp/tool-stt ...")
-        done.wait()
+def main() -> int:
+    # Listens until `stop`, Ctrl-C or SIGTERM, then removes the pipes.
+    return launch.start(STTServer, "STT")
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("\nShutting down.")
+    sys.exit(main())

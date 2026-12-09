@@ -53,7 +53,7 @@ def serve(server: ToolServer, label: str) -> int:
             print(f"\n{label} server shutting down.", flush=True)
             return 0
         finally:
-            if in_main_thread:
+            if in_main_thread and previous is not None:
                 signal.signal(signal.SIGTERM, previous)
         return 1 if getattr(server, "load_error", None) else 0
 

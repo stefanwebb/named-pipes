@@ -70,6 +70,21 @@ Construction:
   Writes a raw JSON string to every subscriber.
 </ResponseField>
 
+<ResponseField name="reply(pid, event, **fields) / broadcast(event, **fields)" type="method">
+  `reply` answers the client that sent the command being handled; `broadcast` tells every subscriber. Prefer them to `send_event(event, pid, ...)`, where a `pid` of `None` silently means "everyone": `reply` with no sender sends nothing. A reply sent while a handler runs carries the command's `req_id` by itself; a handler that answers later, from another thread, passes `**server.request_tag(msg)`.
+</ResponseField>
+
+<ResponseField name="close()" type="method">
+  Stops the listener, closes every pipe, removes the server's pipe and releases its name. The context manager calls it. (`_close()` is the old spelling and still works.)
+</ResponseField>
+
+## What a handler can rely on
+
+- `msg` is a JSON object and `pid` is a positive integer or `None`: anything else on the pipe was discarded or cleaned before the handler was called.
+- A handler that raises doesn't stop the server. The caller gets `{"event": "error", "cmd": ..., "message": "ErrorType: ..."}` and the listener carries on.
+- Handlers run on the listener thread, one at a time. Start a thread, or use `ModelWorker` (`named_pipes.tools.model_server`), for anything slow, so `ping` is still answered.
+- Only one server per name runs: a second `ToolServer("demo", ...)` raises `ServerAlreadyRunningError`. A name the pipe layout can't hold raises `InvalidToolNameError`.
+
 ## Hooks for subclasses
 
 <ResponseField name="_get_config() -> dict" type="override">

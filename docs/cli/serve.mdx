@@ -10,7 +10,7 @@ cpipe --serve {chat,tts,stt} [options]
 
 Starts a server with its default config and blocks until it's stopped (Ctrl+C or `cpipe NAME stop`).
 
-If the server's packages aren't installed, it names the extra to install (for example `pip install "named-pipes[tts]"`) and exits. A chat server whose model can't be loaded prints the reason and exits with status 1.
+If the server's packages aren't installed, it names the extra to install (for example `pip install "named-pipes[tts]"`) and exits. A chat or TTS server whose model can't be loaded prints the reason and exits with status 1. Starting a server whose name is already being served is refused. `kill` (SIGTERM) stops a server as `cpipe NAME stop` does, removing its pipes.
 
 <Tabs>
   <Tab title="chat">

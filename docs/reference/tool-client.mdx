@@ -20,7 +20,7 @@ ToolClient(name: str)
   Tool name. The client writes to `/tmp/tool-NAME` and reads from `/tmp/tool-NAME-PID`.
 </ParamField>
 
-Construction creates the downstream FIFO and opens both pipes `O_RDWR`. If the server's pipe doesn't exist, it removes its own FIFO, prints `Error: server pipe '...' not found. Is the server running?` and raises `SystemExit(1)`.
+Construction creates the downstream FIFO and opens both pipes `O_RDWR`. If the server's pipe doesn't exist, it removes its own FIFO and raises `ServerNotFoundError` (a `ConnectionError`, from `named_pipes.errors`). Used as a context manager it also raises `ServerNotRespondingError` if the server doesn't confirm the subscription within `ToolClient.SUBSCRIBE_TIMEOUT_S` (10 seconds).
 
 ## Methods
 
@@ -34,8 +34,21 @@ Construction creates the downstream FIFO and opens both pipes `O_RDWR`. If the s
   ```
 </ResponseField>
 
+<ResponseField name="on_any(fn)" type="method">
+  Registers `fn(msg)` for every event, called after the event's own handler. Any number can be registered. `subscribed` isn't passed on.
+</ResponseField>
+
 <ResponseField name="send_command(cmd: str, **kwargs)" type="method">
   Sends `{"pid": PID, "cmd": cmd, **kwargs}` to the server.
+</ResponseField>
+
+<ResponseField name="request(cmd: str, timeout=5.0, **kwargs) -> dict | None" type="method">
+  Sends `cmd` with a `req_id` and returns the event that answers it, or `None` if nothing does within `timeout` seconds. Broadcasts that arrive in between are left to the handlers. A command that fails is answered with an `error` event, so check `reply["event"]`. Don't call it from an event handler: handlers run on the listener thread.
+
+  ```python
+  with ToolClient("chat") as client:
+      state = client.request("get_state")["state"]
+  ```
 </ResponseField>
 
 <ResponseField name="subscribe(timeout=None)" type="method">

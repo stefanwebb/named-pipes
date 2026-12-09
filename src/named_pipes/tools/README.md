@@ -52,8 +52,10 @@ server = ToolServer("myservice", description="Greets people by name.")
 
 @server.handler("greet")
 def handle_greet(msg, pid):
-    server.send_event("greeting", pid, message=f"Hello, {msg.get('name', 'world')}!")
+    server.reply(pid, "greeting", message=f"Hello, {msg.get('name', 'world')}!")
 ```
+
+A handler that raises does not stop the server: the caller is answered with an `error` event and the listener carries on. `reply(pid, event, ...)` answers the sender (and sends nothing when there is none); `broadcast(event, ...)` tells every subscriber. A command's `req_id` is echoed in its replies.
 
 **Key methods**
 
@@ -82,7 +84,7 @@ Handlers run on the listener thread; hand long work to another thread so the ser
 ToolClient(name: str)
 ```
 
-Creates the per-PID downstream FIFO, opens the server's upstream FIFO, and delivers events to registered handlers. Raises `SystemExit(1)` if the server pipe does not exist.
+Creates the per-PID downstream FIFO, opens the server's upstream FIFO, and delivers events to registered handlers. Raises `ServerNotFoundError` if the server pipe does not exist. `on_any(fn)` registers a handler for every event; `request(cmd, timeout=5.0, **fields)` sends a command and returns the event that answers it (matched by `req_id`), or `None`.
 
 ```python
 import threading

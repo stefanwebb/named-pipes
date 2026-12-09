@@ -141,7 +141,7 @@ There is no ring when there are no speakers (`play_audio=False`, or no output de
   </Expandable>
 </ResponseField>
 <ResponseField name="error" type="event">
-  A load or synthesis failure. Fields: `message`.
+  A load or synthesis failure. Fields: `message`. If the model cannot be loaded the server broadcasts this, goes to `error` and stops, as the chat server does: `cpipe --serve tts` then exits with status 1 and `TTSServer.load_error` holds the reason.
 </ResponseField>
 
 ## Config — `TTSConfig`

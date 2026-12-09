@@ -23,9 +23,12 @@ from named_pipes.tools.client import ToolClient
 
 
 class FakeBackend(ChatBackend):
-    def __init__(self, load_delay: float = 0.0):
+    def __init__(self, hold_load: bool = False):
         super().__init__("fake", {}, {})
-        self.load_delay = load_delay
+        #: Set to let load() finish; set from the start unless *hold_load*.
+        self.load_gate = threading.Event()
+        if not hold_load:
+            self.load_gate.set()
         self.threads: set[int] = set()
         self.running = 0
         self.most_at_once = 0
@@ -33,7 +36,7 @@ class FakeBackend(ChatBackend):
 
     def load(self) -> None:
         self.threads.add(threading.get_ident())
-        time.sleep(self.load_delay)
+        assert self.load_gate.wait(10)
 
     def _enter(self):
         self.threads.add(threading.get_ident())
@@ -76,6 +79,7 @@ def chat(request):
     with ChatServer(config, backend=backend) as server:
         server.listen()
         yield server, backend
+        backend.load_gate.set()  # never leave the worker waiting at teardown
 
 
 def _collect(client: ToolClient, until):
@@ -162,16 +166,27 @@ def test_messages_of_the_wrong_shape_are_refused(chat, messages):
     assert backend.most_at_once == 0
 
 
-@pytest.mark.parametrize("chat", [{"load_delay": 0.5}], indirect=True)
+@pytest.mark.parametrize("chat", [{"hold_load": True}], indirect=True)
 def test_the_server_answers_while_the_model_loads_and_requests_wait_for_it(chat):
-    server, _ = chat
+    server, backend = chat
     with ToolClient(server.name) as client:
-        assert client.request("get_state", timeout=0.3)["state"] == "loading"
-        assert client.request("ping", timeout=0.3)["event"] == "pong"
-        # Both commands wait for the model; neither is refused for being early.
-        assert (
-            client.request("chat_blocking", messages=_user("early"))["text"] == "EARLY"
-        )
+        assert client.request("get_state")["state"] == "loading"
+        assert client.request("ping")["event"] == "pong"
+        # A request made now is not refused for being early: it waits its turn.
+        replies: list[dict] = []
+        answered = threading.Event()
+
+        @client.on("reply")
+        def _(msg):
+            replies.append(msg)
+            answered.set()
+
+        client.send_command("chat_blocking", messages=_user("early"))
+        assert client.request("ping")["event"] == "pong"
+        assert not answered.is_set()
+        backend.load_gate.set()
+        assert answered.wait(5)
+        assert replies[0]["text"] == "EARLY"
 
 
 def test_get_config_reports_the_model_and_backend(chat):

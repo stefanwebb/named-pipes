@@ -20,7 +20,15 @@ Each tool exposes two named pipes:
 | **Upstream** | `/tmp/tool-{name}` | One or more clients | The tool (single reader) |
 | **Downstream** (per client) | `/tmp/tool-{name}-{pid}` | The tool | A single client |
 
-> **Naming constraint**: A tool's human-readable name must not end with `-{integer}`, as that suffix is reserved for downstream pipe identification.
+> **Naming constraint**: A tool's name is letters, digits, `_`, `.` and `-`, and must not end with `-{integer}`, as that suffix is reserved for downstream pipe identification. `ToolServer` rejects any other name.
+
+**Where the pipes live.** `/tmp` unless the `NAMED_PIPES_DIR` environment variable names another directory; servers and clients must agree on it. `/tmp` is shared with every user of the machine, so:
+
+- pipes are created with mode `0600` (this user only): they carry prompts and transcripts;
+- before a pipe is opened it is checked to be a named pipe that belongs to this user, not a regular file or a symlink someone else put at that name;
+- on a machine you share, point `NAMED_PIPES_DIR` at a directory only you can write to (for example `$XDG_RUNTIME_DIR/named-pipes`).
+
+**One server per name.** A running tool holds a lock on `/tmp/tool-{name}.lock` (`flock`). A second server with the same name refuses to start; the kernel releases the lock when the process ends, however it ends.
 
 ### Lifecycle
 
@@ -33,7 +41,7 @@ Each tool exposes two named pipes:
 
 1. Client creates its downstream pipe at `/tmp/tool-{name}-{pid}`.
 2. Client sends a `subscribe` message to the upstream pipe.
-3. Tool opens the downstream pipe and responds with a `subscribed` event sent **only to the subscribing client**.
+3. Tool opens the downstream pipe and responds with a `subscribed` event sent **only to the subscribing client**. The tool never creates this pipe: a `subscribe` whose pipe does not exist, or whose `pid` is not a positive integer, is ignored.
 4. Subsequent responses are routed to the **sender's** downstream pipe only, not broadcast to all subscribers.
 
 ---
@@ -59,6 +67,19 @@ Additional key-value pairs are event-specific.
 ### Routing Rule
 
 For every command received **except `unsubscribe`**, the tool must send a response event to the **sender's** downstream pipe only (identified by the `pid` field). The sole exception is `state_changed`: the tool broadcasts that event to **all** subscribed clients whenever the tool's state changes.
+
+A command that carries no usable `pid` has no sender: it is carried out, but its answer is dropped rather than broadcast.
+
+### Request IDs
+
+Any command may carry a `req_id` (a string or a number, chosen by the client). The tool echoes it, unchanged, in the events that answer that command, including an `error`. Broadcasts never carry one. This is how a client tells the answer to its request from the transcripts, state changes and other clients' traffic that arrive in between:
+
+```json
+// Command
+{ "pid": 1234, "cmd": "get_state", "req_id": "1234-7" }
+// Event (to sender only)
+{ "event": "state", "state": "idle", "req_id": "1234-7" }
+```
 
 ### Required Commands
 
@@ -170,6 +191,15 @@ If the tool receives a command it does not recognise, it sends an error event to
 // Event (to sender only)
 { "event": "error", "message": "unknown command '<cmd>'" }
 ```
+
+A command whose handler fails is answered the same way, with the command's name, and the tool carries on:
+
+```json
+// Event (to sender only)
+{ "event": "error", "cmd": "<cmd>", "message": "<ErrorType>: <what went wrong>" }
+```
+
+A line that is not a JSON object is discarded. Nothing a client sends may stop the tool.
 
 ---
 
