@@ -10,6 +10,7 @@ Tests for the dashboard, run headless against real servers.
 
 import asyncio
 import os
+import time
 
 import pytest
 
@@ -30,7 +31,7 @@ async def _until(pilot, predicate, timeout: float = 5.0) -> bool:
     return False
 
 
-def test_the_dashboard_finds_a_server_and_follows_its_events():
+def test_the_dashboard_finds_a_server_and_learns_what_it_is():
     async def scenario():
         with ToolServer(_name("tui"), description="a server", help_text="h") as server:
             server.listen()
@@ -44,18 +45,37 @@ def test_the_dashboard_finds_a_server_and_follows_its_events():
                 managed = clients[server.name]
                 assert managed.description == "a server"
                 assert managed.interfaces == ["base"]
-
-                seen: list[dict] = []
-                managed.on_event = seen.append
-                managed.send_command("get_help")
-                assert await _until(pilot, lambda: bool(seen))
-                # poll() allows the server half a second; a busy machine may
-                # need more than one go.
-                assert any(managed.poll() == (True, "running") for _ in range(10))
-                # Its own health checks are not shown as traffic.
-                assert [m["event"] for m in seen] == ["help"]
+                assert await _until(pilot, lambda: managed._state_val == "running")
 
     asyncio.run(scenario())
+
+
+def test_a_managed_client_passes_on_events_but_not_its_own_housekeeping():
+    """Its health checks and the interface definitions it fetches for itself
+    are not traffic the user asked to see."""
+    with ToolServer(_name("tuimc"), description="a server", help_text="h") as server:
+        server.listen()
+        managed = _ManagedClient(server.name)
+        try:
+            seen: list[dict] = []
+            managed.on_event = seen.append
+            deadline = time.monotonic() + 5
+            while managed._discovering and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert not managed._discovering
+            assert managed.interfaces == ["base"]
+
+            assert any(managed.poll()[0] for _ in range(10)), "no pong at all"
+            managed.send_command("get_help")
+            while (
+                "help" not in [m["event"] for m in seen] and time.monotonic() < deadline
+            ):
+                time.sleep(0.01)
+            events = [m["event"] for m in seen]
+            assert "help" in events
+            assert "pong" not in events and "interface" not in events
+        finally:
+            managed.close()
 
 
 def test_a_server_that_does_not_answer_does_not_stall_the_dashboard(monkeypatch):

@@ -505,6 +505,42 @@ def test_healthy_servers_are_not_reported_down(fast_health):
     _with_servers("h", scenario)
 
 
+def _diagnose(app, world) -> str:
+    """What the app and the servers looked like, for a failed assertion."""
+    from textual.widgets import RichLog
+
+    try:
+        tape = [
+            "".join(segment.text for segment in strip)
+            for strip in app.query_one("#tape", RichLog).lines[-60:]
+        ]
+    except Exception as exc:  # the app is closing
+        tape = [f"(no tape: {exc})"]
+    servers = {
+        source: {
+            "subscribers": sorted(server._subscribers),
+            "listening": server._text_listener_thread is not None
+            and server._text_listener_thread.is_alive(),
+            "pipe": os.path.exists(server.pipe_path),
+        }
+        for source, server in (
+            ("stt", world.stt),
+            ("chat", world.chat),
+            ("tts", world.tts),
+        )
+    }
+    return "\n".join(
+        [
+            f"states={app.states} down={app.down} clients={sorted(app.clients)}",
+            f"turns={[(t.role, t.text) for t in app.turns]}",
+            f"history={app.history}",
+            f"servers={servers}",
+            "tape:",
+            *tape,
+        ]
+    )
+
+
 def test_a_server_that_stops_answering_is_reported_and_reconnected(fast_health):
     async def scenario(app, pilot, world):
         # A crash: the server stops answering but its pipe stays on disk.
@@ -530,7 +566,7 @@ def test_a_server_that_stops_answering_is_reported_and_reconnected(fast_health):
         # The conversation carries on, with the unanswered turn in the context.
         world.stt.say("What can you do?")
         replied = lambda: any(t.role == "assistant" and t.text for t in app.turns)
-        assert await _until(pilot, replied, 10)
+        assert await _until(pilot, replied, 10), _diagnose(app, world)
         assert [m["role"] for m in app.history[:2]] == ["user", "user"]
 
     _with_servers("r", scenario)
