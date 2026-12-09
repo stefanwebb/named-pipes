@@ -249,3 +249,14 @@ def test_a_transformers_stream_whose_generation_dies_does_not_hang():
         backend._model.generate.side_effect = RuntimeError("cuda out of memory")
         with pytest.raises(RuntimeError, match="cuda out of memory"):
             list(backend.stream(_user("hi")))
+
+
+def test_every_chat_backend_is_in_the_registry_under_the_same_value():
+    """The dashboard maps one enum to the other; a misspelt value breaks it."""
+    from named_pipes.registry import BACKENDS
+    from named_pipes.registry import Backend as RegistryBackend
+
+    for backend in Backend:
+        assert RegistryBackend[backend.name].value == backend.value
+    for backend, entry in BACKENDS.items():
+        assert backend.value == entry.name, backend

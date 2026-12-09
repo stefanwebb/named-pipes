@@ -28,7 +28,7 @@ class Backend(str, Enum):
     # chat backends
     TRANSFORMERS = "transformers"
     VLLM = "vllm"
-    VLLM_MLX = "vlm_mlx"
+    VLLM_MLX = "vllm_mlx"
     MLX_LM = "mlx_lm"
     # TTS backends
     MLX_AUDIO = "mlx_audio"
