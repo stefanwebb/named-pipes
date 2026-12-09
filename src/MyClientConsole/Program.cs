@@ -17,7 +17,7 @@
 using System.Text.Json.Nodes;
 
 const string ToolName = "stt";
-var pipePath = $"/tmp/tool-{ToolName}";
+var pipePath = ToolClient.PipePath(ToolName);
 
 if (!File.Exists(pipePath))
 {

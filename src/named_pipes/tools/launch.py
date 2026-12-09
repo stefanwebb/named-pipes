@@ -17,6 +17,8 @@ SIGTERM becomes a clean stop, so that a server told to end removes its pipes.
 import signal
 import sys
 import threading
+from collections.abc import Callable
+from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
@@ -56,7 +58,7 @@ def serve(server: ToolServer, label: str) -> int:
         return 1 if getattr(server, "load_error", None) else 0
 
 
-def start(make_server, label: str) -> int:
+def start(make_server: Callable[[], ToolServer], label: str) -> int:
     """Create a server with ``make_server()`` and :func:`serve` it.
 
     Errors a user can act on (a second server of the same name, an invalid
@@ -73,7 +75,7 @@ def start(make_server, label: str) -> int:
 
 
 def main(
-    server_cls: type[ToolServer],
+    server_cls: Callable[[Any], ToolServer],
     config_cls: type[BaseModel],
     label: str,
     *,

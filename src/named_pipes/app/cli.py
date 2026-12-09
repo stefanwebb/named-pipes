@@ -89,8 +89,8 @@ def _clear_pipes(root: str) -> None:
 
     if failed:
         print(f"\nFailed to delete {len(failed)} pipe(s):", file=sys.stderr)
-        for path, exc in failed:
-            print(f"  {path}: {exc}", file=sys.stderr)
+        for path, error in failed:
+            print(f"  {path}: {error}", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------

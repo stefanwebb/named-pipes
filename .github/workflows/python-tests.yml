@@ -8,6 +8,31 @@ on:
 
 jobs:
   test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS is where the servers run (MLX); 3.11 is the oldest Python
+        # the package claims to support.
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.11", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package and test dependencies
+        run: uv pip install -e ".[dev]"
+
+      - name: Run tests
+        run: uv run --no-project pytest tests/ -v
+
+  wheel:
+    # What `pip install named-pipes` gets: the package and its HELP.md files,
+    # and nothing else from src/.
     runs-on: ubuntu-latest
 
     steps:
@@ -17,8 +42,8 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install package and test dependencies
-        run: uv pip install -e ".[dev]"
+      - name: Build the wheel
+        run: uv build --wheel
 
-      - name: Run tests
-        run: uv run --no-project pytest tests/ -v
+      - name: Check its contents
+        run: uv run --no-project python tests/check_wheel.py dist/*.whl

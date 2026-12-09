@@ -193,6 +193,22 @@ def acquire_server_lock(name: str) -> ServerLock:
     return ServerLock(path, fd)
 
 
+def server_is_running(name: str) -> bool:
+    """True if a server named *name* holds its lock, i.e. is running now.
+
+    Unlike a look at the pipe, this is not fooled by clients that still hold
+    a crashed server's pipe open, nor by a server that has not yet created it.
+    """
+    try:
+        lock = acquire_server_lock(name)
+    except ServerAlreadyRunningError:
+        return True
+    except OSError:
+        return False
+    lock.release()
+    return False
+
+
 def _is_fifo_connected(path: str) -> bool:
     """Return True if at least one process has the read end of *path* open.
 

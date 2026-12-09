@@ -129,8 +129,9 @@ class DataNamedPipe(ABC):
         view = memoryview(buf)
         got = 0
         while got < n:
-            readable, _, _ = select.select([self._data_recv, self._data_stop_r], [], [])
-            if self._data_recv not in readable:
+            recv_fd = self._data_recv.fileno()
+            readable, _, _ = select.select([recv_fd, self._data_stop_r], [], [])
+            if recv_fd not in readable:
                 raise InterruptedError("data pipe stopped in the middle of a frame")
             count = self._data_recv.readinto(view[got:])
             if not count:
@@ -218,7 +219,7 @@ class DataNamedPipe(ABC):
             try:
                 while True:
                     readable, _, _ = select.select(
-                        [self._data_recv, self._data_stop_r], [], []
+                        [self._data_recv.fileno(), self._data_stop_r], [], []
                     )
                     if self._data_stop_r in readable:
                         break

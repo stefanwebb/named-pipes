@@ -16,7 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Link PipeChannel.cs from src without referencing the Exe project -->
-    <Compile Include="..\..\src\MyClientConsole\PipeChannel.cs" />
+    <!-- Link ToolClient.cs from src without referencing the Exe project -->
+    <Compile Include="..\..\src\MyClientConsole\ToolClient.cs" />
   </ItemGroup>
 </Project>

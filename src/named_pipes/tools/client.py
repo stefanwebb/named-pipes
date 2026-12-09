@@ -108,7 +108,7 @@ class ToolClient(TextNamedPipe):
         it from an event handler, which runs on the listener thread.
         """
         req_id = f"{self._pid}-{next(self._request_ids)}"
-        waiter = (threading.Event(), [])
+        waiter: tuple[threading.Event, list[dict]] = (threading.Event(), [])
         with self._request_waiters_lock:
             self._request_waiters[req_id] = waiter
         try:
@@ -120,8 +120,10 @@ class ToolClient(TextNamedPipe):
             with self._request_waiters_lock:
                 self._request_waiters.pop(req_id, None)
 
-    def subscribe(self, timeout: float | None = None) -> bool:
+    def subscribe(self, timeout: float | None = None) -> bool:  # type: ignore[override]
         """Send ``subscribe`` and block until the server confirms.
+
+        (A client's ``subscribe`` asks; a server's, on the base class, grants.)
 
         With *timeout* (seconds), give up after that long and return ``False``:
         a pipe left behind by a crashed server exists but never answers.
@@ -129,7 +131,7 @@ class ToolClient(TextNamedPipe):
         self.send_command("subscribe")
         return self._subscribed.wait(timeout)
 
-    def unsubscribe(self):
+    def unsubscribe(self):  # type: ignore[override]
         """Send ``unsubscribe`` (no response expected)."""
         self.send_command("unsubscribe")
 

@@ -6,6 +6,7 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 """
 
 import json
+import logging
 import re
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from huggingface_hub import snapshot_download
 from mlx import nn
 
 from .model import VoxtralRealtime
+
+log = logging.getLogger(__name__)
 
 
 def download_model(model_id: str = "mistralai/Voxtral-Mini-4B-Realtime-2602") -> Path:
@@ -218,7 +221,7 @@ def _load_original(model_path: Path) -> tuple[VoxtralRealtime, dict]:
         remapped[new_name] = tensor
 
     if skipped:
-        print(f"Warning: skipped {len(skipped)} unrecognized weights: {skipped[:5]}...")
+        log.warning("skipped %d unrecognized weights: %s...", len(skipped), skipped[:5])
 
     model.load_weights(list(remapped.items()))
     mx.eval(model.parameters())
