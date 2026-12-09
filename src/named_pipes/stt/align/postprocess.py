@@ -523,32 +523,32 @@ def repair_timings(
     return out, [spoken[k] for k in moved]
 
 
-def _repair_spoken(
-    words: Sequence[WordTiming],
-    *,
-    duration: float | None,
-    suspects: Iterable[int],
-    audio: np.ndarray | None,
-    outlier_s: float,
-    min_word_s: float,
-    overlap_tol_s: float,
-) -> tuple[list[WordTiming], list[int]]:
-    n = len(words)
-    if n == 0:
-        return [], []
-    dur = duration if duration is not None else max(max(w.end for w in words), 0.0)
-    s = np.clip([float(w.start) for w in words], 0.0, dur)
-    e = np.clip([float(w.end) for w in words], 0.0, dur)
-    lens = [spoken_len(w.word) for w in words]
-    changed = np.zeros(n, bool)
+#: Hop of the speech mask used to place re-laid-out words, in samples.
+_MASK_HOP = 160
+#: A word this close to either end of the audio may have been dragged there.
+_EDGE_S = 0.04
 
-    # 1. Misplaced words.
+
+def _mark_misplaced(
+    words: Sequence[WordTiming],
+    s: np.ndarray,
+    e: np.ndarray,
+    suspects: Iterable[int],
+    outlier_s: float,
+    overlap_tol_s: float,
+) -> np.ndarray:
+    """Which words stand in the wrong place: a boolean mask over *words*.
+
+    A word is misplaced if the aligner itself flagged it (*suspects*), if it
+    breaks the order of the rest, or if it starts well before the word ahead
+    of it ends; of such a pair the one stretched further beyond its plausible
+    length takes the blame.
+    """
+    n = len(words)
     bad = np.zeros(n, bool)
     for i in suspects:
         if 0 <= i < n:
             bad[i] = True
-    collapsed = e < s
-    e = np.maximum(e, s)
     idx = [i for i in range(n) if not bad[i]]
     keep = _non_decreasing_subset([s[i] for i in idx], overlap_tol_s)
     for k, i in enumerate(idx):
@@ -568,19 +568,74 @@ def _repair_spoken(
                 bad[i] = True
                 continue
         last = i
+    return bad
 
-    good = [i for i in range(n) if not bad[i]]
+
+def _speaking_rate(
+    words: Sequence[WordTiming],
+    s: np.ndarray,
+    e: np.ndarray,
+    lens: Sequence[float],
+    good: Sequence[int],
+    min_word_s: float,
+) -> float:
+    """Seconds per spoken unit, from the well-placed words of plausible length.
+
+    The prior is used when fewer than five words can be trusted.
+    """
     rates = [
         (e[i] - s[i]) / lens[i]
         for i in good
         if min_word_s <= e[i] - s[i] <= max_word_duration(words[i].word)
     ]
     rate = float(np.median(rates)) if len(rates) >= 5 else PRIOR_RATE_S
-    rate = float(np.clip(rate, 0.05, 0.12))
-    hop = 160
-    hop_s = hop / SAMPLE_RATE
-    mask = speech_mask(audio, hop) if audio is not None else None
+    return float(np.clip(rate, 0.05, 0.12))
 
+
+def _make_room(
+    s: np.ndarray,
+    e: np.ndarray,
+    left: int | None,
+    right: int | None,
+    need: float,
+    dur: float,
+) -> tuple[float, float]:
+    """The span ``(lo, hi)`` in which to lay out a run of misplaced words.
+
+    That is the gap between the run's neighbours *left* and *right* (``None``
+    at either end of the audio). When the gap is under half of what the run
+    needs, the neighbours abut and the words must be hiding inside them: room
+    is taken from both, in place, but never past their midpoints.
+    """
+    lo = e[left] if left is not None else 0.0
+    hi = s[right] if right is not None else dur
+    if hi - lo >= 0.5 * need:
+        return lo, hi
+    mid_lo = (s[left] + e[left]) / 2 if left is not None else 0.0
+    mid_hi = (s[right] + e[right]) / 2 if right is not None else dur
+    a = max(mid_lo, (lo + hi) / 2 - need / 2)
+    b = min(mid_hi, a + need)
+    a = max(mid_lo, min(a, b - need))
+    if left is not None:
+        e[left] = min(e[left], a)
+    if right is not None:
+        s[right] = max(s[right], b)
+    return a, b
+
+
+def _relayout_misplaced(
+    s: np.ndarray,
+    e: np.ndarray,
+    bad: np.ndarray,
+    lens: Sequence[float],
+    rate: float,
+    dur: float,
+    mask: np.ndarray | None,
+    changed: np.ndarray,
+) -> None:
+    """Give every run of misplaced words new times between its neighbours."""
+    n = len(bad)
+    hop_s = _MASK_HOP / SAMPLE_RATE
     i = 0
     while i < n:
         if not bad[i]:
@@ -589,25 +644,15 @@ def _repair_spoken(
         j = i
         while j < n and bad[j]:
             j += 1
-        left = i - 1 if i > 0 else None
-        right = j if j < n else None
         run = lens[i:j]
-        need = rate * sum(run)
-        lo = e[left] if left is not None else 0.0
-        hi = s[right] if right is not None else dur
-        if hi - lo < 0.5 * need:
-            # The neighbours abut: the words must be hiding inside them.
-            # Take room from both sides, but never past their midpoints.
-            mid_lo = (s[left] + e[left]) / 2 if left is not None else 0.0
-            mid_hi = (s[right] + e[right]) / 2 if right is not None else dur
-            a = max(mid_lo, (lo + hi) / 2 - need / 2)
-            b = min(mid_hi, a + need)
-            a = max(mid_lo, min(a, b - need))
-            if left is not None:
-                e[left] = min(e[left], a)
-            if right is not None:
-                s[right] = max(s[right], b)
-            lo, hi = a, b
+        lo, hi = _make_room(
+            s,
+            e,
+            left=i - 1 if i > 0 else None,
+            right=j if j < n else None,
+            need=rate * sum(run),
+            dur=dur,
+        )
         for k, (a, b) in zip(
             range(i, j), _layout(lo, hi, run, rate, mask, hop_s), strict=True
         ):
@@ -615,15 +660,30 @@ def _repair_spoken(
         changed[i:j] = True
         i = j
 
-    # 2. Collapsed, edge-dragged and over-long words (the good ones).
-    edge = 0.04
+
+def _fix_durations(
+    words: Sequence[WordTiming],
+    s: np.ndarray,
+    e: np.ndarray,
+    good: Sequence[int],
+    collapsed: np.ndarray,
+    lens: Sequence[float],
+    rate: float,
+    dur: float,
+    min_word_s: float,
+    overlap_tol_s: float,
+    changed: np.ndarray,
+) -> None:
+    """Fix well-placed words of the wrong length: collapsed, dragged to an
+    edge of the audio, or longer than the word could be spoken."""
+    n = len(words)
     for i in good:
         d = e[i] - s[i]
         expect = rate * lens[i]
         longest = max_word_duration(words[i].word)
         nxt = s[i + 1] if i + 1 < n else dur
         prv = e[i - 1] if i > 0 else 0.0
-        at_start, at_end = s[i] <= edge, e[i] >= dur - edge
+        at_start, at_end = s[i] <= _EDGE_S, e[i] >= dur - _EDGE_S
         if collapsed[i] or d < min_word_s:
             e[i] = max(e[i], min(s[i] + expect, max(nxt, s[i] + min_word_s)))
         elif d > 1.5 * expect and at_start and not at_end:
@@ -632,20 +692,73 @@ def _repair_spoken(
             e[i] = s[i] + expect
         elif d > longest:
             if s[i] - prv <= overlap_tol_s < nxt - e[i]:
-                s[i] = e[i] - longest
+                s[i] = e[i] - longest  # touching the word before: keep the end
             else:
                 e[i] = s[i] + longest
         else:
             continue
         changed[i] = True
 
-    # 3. Tidy: non-decreasing, overlaps split at their midpoint.
-    for i in range(1, n):
+
+def _tidy(s: np.ndarray, e: np.ndarray) -> None:
+    """Make the times non-decreasing; split each overlap at its midpoint."""
+    for i in range(1, len(s)):
         s[i] = max(s[i], s[i - 1])
         if s[i] < e[i - 1]:
             e[i - 1] = max(s[i - 1], (s[i] + e[i - 1]) / 2)
             s[i] = e[i - 1]
         e[i] = max(e[i], s[i])
+
+
+def _repair_spoken(
+    words: Sequence[WordTiming],
+    *,
+    duration: float | None,
+    suspects: Iterable[int],
+    audio: np.ndarray | None,
+    outlier_s: float,
+    min_word_s: float,
+    overlap_tol_s: float,
+) -> tuple[list[WordTiming], list[int]]:
+    """Repair the timings of *words* (spoken words only).
+
+    Returns the repaired words and the indices of those that were moved.
+    """
+    n = len(words)
+    if n == 0:
+        return [], []
+    dur = duration if duration is not None else max(max(w.end for w in words), 0.0)
+    s = np.clip([float(w.start) for w in words], 0.0, dur)
+    e = np.clip([float(w.end) for w in words], 0.0, dur)
+    lens = [spoken_len(w.word) for w in words]
+    changed = np.zeros(n, bool)
+    collapsed = e < s
+    e = np.maximum(e, s)
+
+    # 1. Misplaced words: find them, then lay each run out afresh.
+    bad = _mark_misplaced(words, s, e, suspects, outlier_s, overlap_tol_s)
+    good = [i for i in range(n) if not bad[i]]
+    rate = _speaking_rate(words, s, e, lens, good, min_word_s)
+    mask = speech_mask(audio, _MASK_HOP) if audio is not None else None
+    _relayout_misplaced(s, e, bad, lens, rate, dur, mask, changed)
+
+    # 2. Collapsed, edge-dragged and over-long words (the good ones).
+    _fix_durations(
+        words,
+        s,
+        e,
+        good,
+        collapsed,
+        lens,
+        rate,
+        dur,
+        min_word_s,
+        overlap_tol_s,
+        changed,
+    )
+
+    # 3. Tidy: non-decreasing, overlaps split at their midpoint.
+    _tidy(s, e)
     s, e = np.clip(s, 0.0, dur), np.clip(e, 0.0, dur)
     out = [
         WordTiming(w.word, round(float(a), 4), round(float(b), 4))
