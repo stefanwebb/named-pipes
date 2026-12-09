@@ -43,6 +43,9 @@ class EventSpec(BaseModel):
     name: str
     description: str
     fields: list[ArgSpec] = Field(default_factory=list)
+    #: The event also carries fields that are not listed, which differ from
+    #: one server to the next (``config``).
+    extra_fields: bool = False
 
 
 class Interface(BaseModel):

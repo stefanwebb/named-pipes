@@ -301,7 +301,8 @@ class TextNamedPipe(ABC):
             remove_pipe(path)
 
     def _close(self):
-        """Deprecated spelling of :meth:`close`."""
+        """Deprecated spelling of :meth:`close`, kept for subclasses that
+        still override it: leaving a ``with`` block goes through here."""
         self.close()
 
     def __del__(self):
@@ -315,7 +316,7 @@ class TextNamedPipe(ABC):
         return self
 
     def __exit__(self, *_):
-        self.close()
+        self._close()
 
 
 def _preview(line: bytes | str, limit: int = 120) -> str:

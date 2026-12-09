@@ -203,11 +203,11 @@ class STTServer(ToolServer):
     # Cleanup
     # -----------------------------------------------------------------------
 
-    def _close(self):
+    def close(self):
         # moonshine_voice's stop()/close() aren't idempotent, and __del__
         # calls _close() again after an explicit close — guard accordingly.
         if self._closed:
             return
         self._transcriber.stop()
         self._transcriber.close()
-        super()._close()
+        super().close()

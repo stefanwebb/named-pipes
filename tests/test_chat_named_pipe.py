@@ -10,7 +10,6 @@ Unit tests for chat_named_pipe.ChatNamedPipe (backends stubbed, no real FIFOs).
 
 import os
 import sys
-import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -35,13 +34,10 @@ def _fresh_vllm_mock():
     mock_vllm.reset_mock()
 
 
-def run_chat(pipe, msg):
-    """Send a ``chat`` command and wait for the inference thread it starts."""
-    before = set(threading.enumerate())
-    pipe._handlers["chat"](msg, msg["pid"])
-    for thread in set(threading.enumerate()) - before:
-        thread.join(5)
-        assert not thread.is_alive(), "inference did not finish"
+def run_chat(pipe, msg, cmd="chat"):
+    """Send a ``chat`` command and wait for the worker to answer it."""
+    pipe._handlers[cmd](msg, msg["pid"])
+    assert pipe.wait_idle(5), "inference did not finish"
 
 
 def make_chat_pipe(
@@ -82,7 +78,7 @@ def make_chat_pipe(
         ),
     ):
         pipe = ChatServer(config)
-        assert pipe._model_ready.wait(5), "model did not load"
+        assert pipe.wait_until_ready(5), "model did not load"
     return pipe
 
 
@@ -102,7 +98,10 @@ class TestChatNamedPipe:
         pipe = make_chat_pipe(reply="Hi there!")
         pipe.send_message = MagicMock()
 
-        pipe._infer_stream([{"role": "user", "content": "Hey"}], 1)
+        run_chat(
+            pipe,
+            {"pid": 1, "cmd": "chat", "messages": [{"role": "user", "content": "Hey"}]},
+        )
 
         pipe.send_message.assert_any_call(
             json.dumps({"event": "token", "text": "Hi there!", "done": False}), 1
@@ -130,7 +129,7 @@ class TestChatNamedPipe:
     def test_template_kwargs_reach_vllm(self):
         pipe = make_chat_pipe(template_kwargs={"enable_thinking": False})
 
-        pipe._infer([{"role": "user", "content": "Hi"}])
+        pipe.backend.generate([{"role": "user", "content": "Hi"}])
 
         kwargs = mock_vllm.LLM.return_value.chat.call_args.kwargs
         assert kwargs == {"chat_template_kwargs": {"enable_thinking": False}}
@@ -138,7 +137,7 @@ class TestChatNamedPipe:
     def test_no_template_kwargs_by_default(self):
         pipe = make_chat_pipe()
 
-        pipe._infer([{"role": "user", "content": "Hi"}])
+        pipe.backend.generate([{"role": "user", "content": "Hi"}])
 
         assert mock_vllm.LLM.return_value.chat.call_args.kwargs == {}
 
@@ -152,7 +151,7 @@ class TestChatNamedPipe:
             pipe = make_chat_pipe(
                 backend=Backend.MLX_LM, template_kwargs={"enable_thinking": False}
             )
-        pipe._infer(messages)
+        pipe.backend.generate(messages)
 
         tokenizer.apply_chat_template.assert_called_once_with(
             messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
@@ -184,7 +183,7 @@ def _unloadable(tag: str) -> dict:
     return {"name": f"t{os.getpid()}{tag}", "model": "none", "backend": "mlx_lm"}
 
 
-def test_a_failed_model_load_stops_the_server(capsys):
+def test_a_failed_model_load_stops_the_server(caplog):
     with (
         patch.dict(sys.modules, {"mlx_lm": None}),  # importing it now fails
         ChatServer(ChatConfig(**_unloadable("load"))) as server,
@@ -193,7 +192,7 @@ def test_a_failed_model_load_stops_the_server(capsys):
         assert stopped.wait(5), "the server kept running without a model"
         assert server.load_error
         assert server._state is ChatState.ERROR
-    assert "[CHAT] model failed to load" in capsys.readouterr().err
+    assert "model failed to load" in caplog.text
 
 
 def test_cpipe_serve_chat_exits_with_an_error_when_the_model_fails(capsys):
@@ -205,5 +204,5 @@ def test_cpipe_serve_chat_exits_with_an_error_when_the_model_fails(capsys):
     ):
         cli._serve("chat", chat_overrides=_unloadable("serve"))
     assert exit_info.value.code == 1
-    assert "[CHAT] model failed to load" in capsys.readouterr().err
+    assert "model failed to load" in capsys.readouterr().err
     assert not os.path.exists(f"/tmp/tool-t{os.getpid()}serve")

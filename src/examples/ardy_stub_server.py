@@ -91,8 +91,12 @@ def main():
                 message="deliberate failure",
             )
 
+        @server.handler("hang")
+        def _(msg, pid):
+            pass  # never answered: lets a client exercise its timeout
+
         done = server.listen()
-        print("stub ardy server listening on /tmp/tool-ardy", flush=True)
+        print(f"stub ardy server listening on {server.pipe_path}", flush=True)
         done.wait()
 
 

@@ -14,7 +14,7 @@ import pytest
 from named_pipes.tools.client import ToolClient
 from named_pipes.tts.backends.base import TTSBackend
 from named_pipes.tts.catalog import resolve_model
-from named_pipes.tts.server import TTSConfig, TTSServer
+from named_pipes.tts.server import TTSConfig, TTSServer, TTSState
 
 _names = itertools.count()
 
@@ -73,7 +73,7 @@ def server():
     s, name = _server()
     yield s, name
     s.stop()
-    s._close()
+    s.close()
 
 
 def test_model_loads_and_runs_on_one_owner_thread(server):
@@ -184,7 +184,7 @@ def test_cancel_interrupts_speech():
             c.wait_for("tts_metrics", utterance_id="next")
     finally:
         s.stop()
-        s._close()
+        s.close()
 
 
 def test_idle_flush_releases_first_chunk_on_a_pause():
@@ -202,7 +202,7 @@ def test_idle_flush_releases_first_chunk_on_a_pause():
             assert c.wait_for("tts_metrics")["segments"] == 2
     finally:
         s.stop()
-        s._close()
+        s.close()
 
 
 class _BrokenBackend(TTSBackend):
@@ -215,23 +215,22 @@ class _BrokenBackend(TTSBackend):
         yield from ()
 
 
-def test_load_failure_is_reported():
+def test_load_failure_is_reported_and_stops_the_server():
+    """Nothing can reload the model, so the server ends instead of answering
+    every command with the same error; `cpipe --serve tts` then exits 1."""
     name = f"tts-test{next(_names)}"
     s = TTSServer(
         TTSConfig(name=name, model="sine", play_audio=False, verbose=False),
         backend=_BrokenBackend(resolve_model("sine")),
     )
-    s.listen()
     try:
+        stopped = s.listen()
+        assert stopped.wait(5), "the server kept running without a model"
         assert s.wait_until_ready(5) is False
-        with _Collector(name) as c:
-            c.send_command("get_state")
-            assert c.wait_for("state")["state"] == "error"
-            c.send_command("speak", data="hello")
-            assert "no weights" in c.wait_for("error")["message"]
+        assert "no weights" in s.load_error
+        assert s._state is TTSState.ERROR
     finally:
-        s.stop()
-        s._close()
+        s.close()
 
 
 def test_isolated_backend_runs_in_child_process():
@@ -250,4 +249,4 @@ def test_isolated_backend_runs_in_child_process():
             assert c.wait_for("voices")["voices"]
     finally:
         s.stop()
-        s._close()
+        s.close()

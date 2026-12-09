@@ -206,7 +206,7 @@ def _stt_events(turn: str) -> list[dict]:
             assert aligned.wait(2)
             time.sleep(0.1)
     finally:
-        server._close()
+        server.close()
     return events
 
 
@@ -520,7 +520,7 @@ def test_a_server_that_stops_answering_is_reported_and_reconnected(fast_health):
         assert app.assistant is None
 
         # The server is started again under the same name.
-        world.chat._close()
+        world.chat.close()
         world.chat = sim.SimChat(world.names["chat"], SPEED)
         world.chat.listen()
         assert await _until(pilot, lambda: app.states["chat"] == "idle", 10)
@@ -599,4 +599,4 @@ def test_subscribe_gives_up_on_a_pipe_nobody_answers(tmp_path):
             assert client.subscribe(timeout=0.3) is False
             assert time.monotonic() - started < 2
         finally:
-            client._close()
+            client.close()

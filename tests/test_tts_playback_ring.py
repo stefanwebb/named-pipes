@@ -164,7 +164,7 @@ def test_ready_means_the_ring_is_already_published(sound_card, monkeypatch):
         assert server._ring.path == ring_path(name)
     finally:
         server.stop()
-        server._close()
+        server.close()
 
 
 def test_server_publishes_playback_and_says_where(sound_card):
@@ -200,7 +200,7 @@ def test_server_publishes_playback_and_says_where(sound_card):
         path = info["path"]
     finally:
         server.stop()
-        server._close()
+        server.close()
     assert not os.path.exists(path)  # removed on shutdown
 
 
@@ -213,7 +213,7 @@ def test_no_ring_without_speakers():
         assert not os.path.exists(ring_path(name))
     finally:
         server.stop()
-        server._close()
+        server.close()
 
 
 def test_ring_can_be_turned_off(sound_card):
@@ -227,4 +227,4 @@ def test_ring_can_be_turned_off(sound_card):
         assert not os.path.exists(ring_path(name))
     finally:
         server.stop()
-        server._close()
+        server.close()

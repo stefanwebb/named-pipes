@@ -608,4 +608,4 @@ def test_stt_server_reports_and_swaps_the_aec():
         server._handle_set_pipeline({"aec": "nope"}, 1)
         assert sent[-1][0] == "error" and "unknown aec" in sent[-1][1]["message"]
     finally:
-        server._close()
+        server.close()

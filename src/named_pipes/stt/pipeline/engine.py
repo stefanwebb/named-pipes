@@ -303,6 +303,11 @@ class VoicePipeline:
         self._log(f"pipeline loaded in {time.perf_counter() - t0:.1f}s")
         self._reset_stream_state()
 
+    @property
+    def loaded(self) -> bool:
+        """True once :meth:`load` has built every component."""
+        return self._loaded
+
     def describe(self) -> dict:
         def d(comp):
             return comp.describe() if comp is not None else None

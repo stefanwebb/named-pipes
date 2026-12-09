@@ -473,7 +473,7 @@ class VoiceCockpit(App):
         except BaseException as exc:  # includes ToolClient's SystemExit
             if client is not None:
                 try:
-                    client._close()
+                    client.close()
                 except Exception:
                     pass
             self._sink(
@@ -481,7 +481,7 @@ class VoiceCockpit(App):
             )
             return
         if self._pipes_closed:  # the app quit while this was connecting
-            client._close()
+            client.close()
             return
         self.clients[source] = client
         self._sink("app", {"event": "connected", "source": source})
@@ -500,7 +500,7 @@ class VoiceCockpit(App):
                 if source == "stt" and self.started_mic:
                     client.send_command("pause")
                 client.unsubscribe()
-                client._close()
+                client.close()
             except Exception:
                 pass
 
@@ -648,7 +648,7 @@ class VoiceCockpit(App):
                 # If the server is only slow, not dead, this stops it writing
                 # to a pipe that nobody reads any more.
                 client.unsubscribe()
-                client._close()
+                client.close()
             except Exception:
                 pass
         self._tape("app", "down", f"{source}: {why}")

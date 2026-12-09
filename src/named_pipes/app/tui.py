@@ -171,7 +171,7 @@ class _ManagedClient:
     def close(self) -> None:
         try:
             self._client.unsubscribe()
-            self._client._close()
+            self._client.close()
         except Exception:
             pass
 

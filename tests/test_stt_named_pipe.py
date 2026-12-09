@@ -78,7 +78,7 @@ def _collect_messages(path: str, count: int, timeout: float = 2.0) -> list[dict]
     t = threading.Thread(target=reader, daemon=True)
     t.start()
     t.join(timeout=timeout + 0.5)
-    client._close()
+    client.close()
     return collected
 
 
@@ -92,7 +92,7 @@ def test_start_command_starts_worker_with_callbacks(stub):
         assert callable(stub.on_end)
         assert isinstance(stub.stop_event, threading.Event)
     finally:
-        pipe._close()
+        pipe.close()
 
 
 def test_on_token_broadcasts_token_and_speech(stub):
@@ -152,7 +152,7 @@ def test_close_sets_stop_event_and_joins_worker(stub):
     pipe = STTServer(STTConfig(name="stt-test", preload=False))
     pipe._handle_start({}, None)
     assert stub.entered.wait(timeout=2.0)
-    pipe._close()
+    pipe.close()
     assert stub.stop_event.is_set()
     assert not pipe._worker.is_alive()
 

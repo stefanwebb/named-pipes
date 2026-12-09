@@ -9,7 +9,10 @@ from named_pipes.interfaces.interface import ArgSpec, CommandSpec, EventSpec, In
 
 BASE = Interface(
     name="base",
-    description="Built-in commands available on every ToolServer.",
+    description=(
+        "Built-in commands available on every ToolServer. Any command may carry "
+        "a req_id, which the server echoes in the events that answer it."
+    ),
     commands=[
         CommandSpec(
             name="get_config",
@@ -61,10 +64,11 @@ BASE = Interface(
     events=[
         EventSpec(
             name="config",
-            description="Response to get_config.",
-            fields=[
-                ArgSpec(name="config", description="Configuration dict.", type="dict")
-            ],
+            description=(
+                "Response to get_config. The configuration keys are the event's "
+                "own fields, and differ from one server to the next."
+            ),
+            extra_fields=True,
         ),
         EventSpec(
             name="description",
@@ -76,7 +80,7 @@ BASE = Interface(
         EventSpec(
             name="help",
             description="Response to get_help.",
-            fields=[ArgSpec(name="text", description="Full help text.")],
+            fields=[ArgSpec(name="help", description="Full help text.")],
         ),
         EventSpec(
             name="interface",
@@ -98,6 +102,21 @@ BASE = Interface(
                     description="List of interface names the server implements.",
                     type="list",
                 )
+            ],
+        ),
+        EventSpec(
+            name="error",
+            description=(
+                "A command failed: it is unknown, its arguments are wrong, or its "
+                "handler raised. Sent to the caller alone."
+            ),
+            fields=[
+                ArgSpec(name="message", description="What went wrong."),
+                ArgSpec(
+                    name="cmd",
+                    required=False,
+                    description="The command that failed, when its handler raised.",
+                ),
             ],
         ),
         EventSpec(name="pong", description="Response to ping."),

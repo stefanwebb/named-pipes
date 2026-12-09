@@ -12,6 +12,7 @@ when it gets busy, transcripts, playback — and those reach cpipe too.
 The tests run the real CLI against a stub ToolServer over real FIFOs.
 """
 
+import json
 import os
 import threading
 import time
@@ -101,9 +102,9 @@ class StubServer(ToolServer):
 
         threading.Thread(target=run, daemon=True).start()
 
-    def _close(self):
+    def close(self):
         self._noise.set()
-        super()._close()
+        super().close()
 
 
 @pytest.fixture
@@ -183,3 +184,70 @@ def test_reply_lookup():
     assert cli._reply_event("PING") == "pong"  # commands are case-insensitive
     assert cli._reply_event("text") == NO_REPLY
     assert cli._reply_event("greet") is None
+
+
+# ---------------------------------------------------------------------------
+# Errors a user can act on are messages and an exit status, not tracebacks
+# ---------------------------------------------------------------------------
+
+
+def _exit_status(argv) -> int:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+    return exit_info.value.code
+
+
+def test_a_server_that_is_not_running_is_reported(capsys):
+    assert _exit_status([f"t{os.getpid()}absent", "ping"]) == 1
+    assert "pipe not found" in capsys.readouterr().err
+
+
+def test_invalid_json_for_a_server_config_is_reported(capsys):
+    status = _exit_status(["--serve", "chat", "--chat-json", "{bad"])
+    assert "invalid --chat-json value" in str(status)
+
+
+def test_an_invalid_server_config_is_reported(capsys):
+    assert _exit_status(["--serve", "chat", "--chat-json", '{"backend": "nope"}']) == 1
+    assert "backend" in capsys.readouterr().err
+
+
+def test_serving_a_name_that_is_taken_is_reported(server, capsys):
+    config = json.dumps({"name": server._tool_name, "model": "none"})
+    assert _exit_status(["--serve", "chat", "--chat-json", config]) == 1
+    assert "already running" in capsys.readouterr().err
+    cli.main([server._tool_name, "ping"])  # the server that had the name still does
+    assert capsys.readouterr().out.strip() == "pong"
+
+
+def test_a_stream_may_run_longer_than_the_timeout_while_it_keeps_coming(server, capsys):
+    @server.handler("slow_stream")
+    def _(msg, pid):
+        def run():
+            for chunk in ("a", "b", "c", "d"):
+                time.sleep(0.15)
+                server.send_event("token", pid, text=chunk, done=False)
+            server.send_event("token", pid, text="", done=True)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    assert cpipe(server, capsys, "slow_stream", "--timeout", "0.3") == "abcd"
+
+
+def test_a_stream_that_stops_coming_times_out(server, capsys):
+    @server.handler("stalled_stream")
+    def _(msg, pid):
+        server.send_event("token", pid, text="a", done=False)
+
+    assert _exit_status([server._tool_name, "stalled_stream", "--timeout", "0.3"]) == 1
+    assert "timed out" in capsys.readouterr().err
+
+
+def test_listing_shows_only_tool_pipes_in_the_directory(tmp_path, capsys):
+    os.mkfifo(tmp_path / "tool-orphan")
+    os.mkfifo(tmp_path / "someone-elses")
+    cli.main(["--list", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "tool-orphan" in out and "someone-elses" not in out
+    cli.main(["--clear", str(tmp_path)])
+    assert sorted(os.listdir(tmp_path)) == ["someone-elses"]

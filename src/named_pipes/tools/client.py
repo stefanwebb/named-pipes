@@ -56,8 +56,9 @@ class ToolClient(TextNamedPipe):
     #: left behind by a crashed server exists but never answers.
     SUBSCRIBE_TIMEOUT_S: float | None = 10.0
 
-    def __init__(self, name: str):
-        super().__init__(tool_pipe_path(name), Role.CLIENT)
+    def __init__(self, name: str, *, pipe_path: str | None = None):
+        """Connect to the server named *name*, or to the one at *pipe_path*."""
+        super().__init__(pipe_path or tool_pipe_path(name), Role.CLIENT)
         self._tool_name = name
         self._subscribed = threading.Event()
         self._handlers: dict[str, EventHandler] = {}
@@ -174,4 +175,4 @@ class ToolClient(TextNamedPipe):
             self.unsubscribe()
         except OSError:
             pass  # the server is gone or has stopped reading; nothing to undo
-        self.close()
+        self._close()

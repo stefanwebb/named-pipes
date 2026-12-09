@@ -13,24 +13,17 @@ import json
 import os
 import sys
 import threading
+import time
 
+from named_pipes.errors import NamedPipesError, ServerNotFoundError
 from named_pipes.interfaces import NO_REPLY
-from named_pipes.pipes.text import Role, TextNamedPipe
+from named_pipes.paths import pipe_dir, tool_pipe_path
+from named_pipes.tools.client import ToolClient
 from named_pipes.utils import get_version, install_hint, scan_pipes
 
-
-def _filter_tool_pipes(result: dict) -> dict:
-    """Keep only pipes whose basename starts with 'tool-' (tool-* convention)."""
-    return {
-        "connected": [
-            e
-            for e in result["connected"]
-            if os.path.basename(e["path"]).startswith("tool-")
-        ],
-        "orphaned": [
-            p for p in result["orphaned"] if os.path.basename(p).startswith("tool-")
-        ],
-    }
+# ---------------------------------------------------------------------------
+# Discovery: --list, --pid, --clear
+# ---------------------------------------------------------------------------
 
 
 def _print_scan_result(root: str, result: dict, show_pids: bool) -> None:
@@ -39,7 +32,7 @@ def _print_scan_result(root: str, result: dict, show_pids: bool) -> None:
     total = len(connected) + len(orphaned)
 
     if total == 0:
-        print(f"No tool pipes found under {root!r}.")
+        print(f"No tool pipes found in {root!r}.")
         return
 
     print(f"{total} pipe(s): {len(connected)} connected, {len(orphaned)} orphaned.\n")
@@ -62,26 +55,23 @@ def _print_scan_result(root: str, result: dict, show_pids: bool) -> None:
         print("No orphaned pipes found.")
 
 
-def _list_pipes(root: str = "/tmp") -> None:
+def _list_pipes(root: str) -> None:
     """Print connected/orphaned pipes (fast O_WRONLY probe, no process scan)."""
-    _print_scan_result(root, _filter_tool_pipes(scan_pipes(root)), show_pids=False)
+    _print_scan_result(root, scan_pipes(root), show_pids=False)
 
 
-def _pid_pipes(root: str = "/tmp") -> None:
+def _pid_pipes(root: str) -> None:
     """Print connected pipes with PIDs and orphaned pipes (full process scan)."""
     print(f"Scanning {root!r} for tool pipes (this may take a moment)...", flush=True)
-    _print_scan_result(
-        root, _filter_tool_pipes(scan_pipes(root, with_pids=True)), show_pids=True
-    )
+    _print_scan_result(root, scan_pipes(root, with_pids=True), show_pids=True)
 
 
-def _clear_pipes(root: str = "/tmp") -> None:
-    """Delete orphaned named pipes under *root*."""
-    result = _filter_tool_pipes(scan_pipes(root))
-    orphaned = result["orphaned"]
+def _clear_pipes(root: str) -> None:
+    """Delete orphaned named pipes in *root*."""
+    orphaned = scan_pipes(root)["orphaned"]
 
     if not orphaned:
-        print(f"No orphaned pipes found under {root!r}.")
+        print(f"No orphaned pipes found in {root!r}.")
         return
 
     deleted, failed = [], []
@@ -103,118 +93,9 @@ def _clear_pipes(root: str = "/tmp") -> None:
             print(f"  {path}: {exc}", file=sys.stderr)
 
 
-def _reply_event(cmd: str) -> str | None:
-    """The event that answers *cmd*, from the registered interfaces.
-
-    ``NO_REPLY`` for a command that is not answered; ``None`` when the command
-    is not in any registered interface (a custom server) or two interfaces
-    disagree about it.
-    """
-    from named_pipes.registry import INTERFACES
-
-    declared = {
-        spec.reply
-        for interface in INTERFACES.values()
-        for spec in interface.commands
-        if spec.name == cmd.lower() and spec.reply is not None
-    }
-    return declared.pop() if len(declared) == 1 else None
-
-
-class _CpipeClient(TextNamedPipe):
-    """Single-shot client: connects, sends one command, prints the response.
-
-    A server also broadcasts to every subscriber (``state_changed``,
-    transcripts, playback), so the first event to arrive need not be the
-    answer. *reply* names the event that is; other events are then ignored.
-    Without it, any event but ``state_changed`` counts as the answer, and a
-    state change is kept in :attr:`last_state` in case nothing else comes.
-    """
-
-    def __init__(self, pipe_name: str, reply: str | None = None):
-        super().__init__(pipe_name, Role.CLIENT)
-        self.reply = reply
-        self.last_state: dict | None = None
-        self.subscribed = threading.Event()
-        self.response_received = threading.Event()
-        self.streaming = threading.Event()  # set on first streamed chunk
-
-    def _is_answer(self, msg: dict) -> bool:
-        event = msg.get("event")
-        if event is None or event == "error":
-            return True  # basic protocol, or the command failed
-        if self.reply:
-            return event == self.reply
-        if event == "state_changed":
-            self.last_state = msg
-            return False
-        return True
-
-    def msg_handler_fn(self, msg: dict, pid: int | None):
-        # --- subscribe acknowledgements ---
-        # Tool protocol: {"event": "subscribed"}
-        if msg.get("event") == "subscribed":
-            self.subscribed.set()
-            return
-
-        # Basic protocol: {"cmd": "SUBSCRIBED", ...}
-        if msg.get("cmd", "").upper() == "SUBSCRIBED":
-            self.subscribed.set()
-            return
-
-        if not self._is_answer(msg):
-            return
-
-        # --- streaming (token events with done flag) ---
-        # End sentinel: {"event": "token", "text": "", "done": true}
-        if msg.get("done") is True:
-            print()  # newline after streamed tokens
-            self.response_received.set()
-            return
-
-        # In-flight chunk: {"event": "token", "text": "<chunk>", "done": false}
-        if "done" in msg:
-            self.streaming.set()
-            print(msg.get("text", ""), end="", flush=True)
-            return
-
-        # --- one-shot event responses ---
-        if "event" in msg:
-            # Extract payload: all fields except "event"
-            payload = {k: v for k, v in msg.items() if k != "event"}
-            if len(payload) == 0:
-                print(msg["event"])
-            elif len(payload) == 1:
-                print(next(iter(payload.values())))
-            else:
-                print(json.dumps(payload))
-        elif "cmd" in msg:
-            # Basic protocol response: {"cmd": "PONG", "data": "...", "pid": ...}
-            cmd = msg["cmd"]
-            data = msg.get("data", "")
-            print(f"{cmd}: {data}" if data else cmd)
-        else:
-            # Unknown format — dump raw JSON
-            print(json.dumps(msg))
-
-        self.response_received.set()
-
-
-def _resolve_pipe(pipe: str) -> tuple[str, bool]:
-    """Return (absolute_pipe_path, is_tool_protocol).
-
-    Rules:
-    - Bare name (no slash), e.g. "chat"   → /tmp/tool-chat  (tool protocol)
-    - Path starting with /tmp/tool-        → tool protocol
-    - Any other absolute path              → basic protocol
-    """
-    if "/" not in pipe:
-        return f"/tmp/tool-{pipe}", True
-    last_component = pipe.rstrip("/").rsplit("/", 1)[-1]
-    return pipe, last_component.startswith("tool-")
-
-
-_SERVE_CHOICES = ("chat", "tts", "stt")
+# ---------------------------------------------------------------------------
+# Catalogues: --stt-components, --tts-models
+# ---------------------------------------------------------------------------
 
 
 def _print_stt_components() -> None:
@@ -239,61 +120,6 @@ def _print_stt_components() -> None:
         print()
 
 
-def _serve(
-    kind: str,
-    verbose: bool = False,
-    align: bool = False,
-    tts_model: str | None = None,
-    tts_voice: str | None = None,
-    isolate: bool = False,
-    no_speakers: bool = False,
-    stt_overrides: dict | None = None,
-    chat_overrides: dict | None = None,
-) -> None:
-    """Launch a server with default config and block until interrupted."""
-    if kind == "chat":
-        from named_pipes.chat import ChatConfig, ChatServer
-
-        cls = lambda: ChatServer(ChatConfig(verbose=verbose, **(chat_overrides or {})))
-        pipe_path = "/tmp/tool-chat"
-    elif kind == "tts":
-        from named_pipes.tts import TTSConfig, TTSServer
-
-        tts_kwargs = {"verbose": verbose, "isolate": isolate}
-        if tts_model:
-            tts_kwargs["model"] = tts_model
-        if tts_voice:
-            tts_kwargs["voice"] = tts_voice
-        if no_speakers:
-            tts_kwargs["play_audio"] = False
-        cls = lambda: TTSServer(TTSConfig(**tts_kwargs))
-        pipe_path = "/tmp/tool-tts"
-    elif kind == "stt":
-        from named_pipes.stt import STTConfig, STTServer
-
-        cls = lambda: STTServer(
-            STTConfig(verbose=verbose, align=align, **(stt_overrides or {}))
-        )
-        pipe_path = "/tmp/tool-stt"
-    else:
-        print(f"cpipe: unknown server type {kind!r}", file=sys.stderr)
-        sys.exit(1)
-
-    failed = None
-    try:
-        with cls() as ch:
-            done = ch.listen()
-            if not done.is_set():  # a server that has already stopped is not listening
-                print(f"{kind.upper()} server listening on {pipe_path} ...")
-            done.wait()
-            # A chat server stops by itself when its model cannot be loaded.
-            failed = getattr(ch, "load_error", None)
-    except KeyboardInterrupt:
-        print(f"\n{kind.upper()} server shutting down.")
-    if failed:
-        sys.exit(1)  # the server has already printed why
-
-
 def _list_tts_models() -> None:
     """Print the TTS catalogue: alias, backend, licence, description."""
     from named_pipes.tts.catalog import DEFAULT_MODEL, list_models
@@ -308,12 +134,306 @@ def _list_tts_models() -> None:
     print("\n* default. Any other Hugging Face id runs through mlx-audio's loader.")
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        prog="cpipe",
-        description="Send a command to a ToolServer (like curl for pipes).",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""\
+# ---------------------------------------------------------------------------
+# Serving: --serve
+# ---------------------------------------------------------------------------
+
+_SERVE_CHOICES = ("chat", "tts", "stt")
+#: STT pipeline components that have a flag of their own with --serve stt.
+_STT_COMPONENT_FLAGS = ("asr", "vad", "turn", "denoiser", "isolator", "aec")
+
+
+def _make_server(
+    kind: str,
+    *,
+    verbose: bool,
+    align: bool,
+    tts_model: str | None,
+    tts_voice: str | None,
+    isolate: bool,
+    no_speakers: bool,
+    stt_overrides: dict | None,
+    chat_overrides: dict | None,
+):
+    """Build the server of type *kind* from the command line's settings.
+
+    The server's packages are imported here, not at the top: they are
+    optional extras, and a missing one is reported as an install hint.
+    """
+    if kind == "chat":
+        from named_pipes.chat import ChatConfig, ChatServer
+
+        return ChatServer(ChatConfig(**{"verbose": verbose, **(chat_overrides or {})}))
+    if kind == "tts":
+        from named_pipes.tts import TTSConfig, TTSServer
+
+        tts_kwargs: dict = {"verbose": verbose, "isolate": isolate}
+        if tts_model:
+            tts_kwargs["model"] = tts_model
+        if tts_voice:
+            tts_kwargs["voice"] = tts_voice
+        if no_speakers:
+            tts_kwargs["play_audio"] = False
+        return TTSServer(TTSConfig(**tts_kwargs))
+    if kind == "stt":
+        from named_pipes.stt import STTConfig, STTServer
+
+        return STTServer(
+            STTConfig(**{"verbose": verbose, "align": align, **(stt_overrides or {})})
+        )
+    raise ValueError(f"unknown server type {kind!r}")
+
+
+def _serve(
+    kind: str,
+    verbose: bool = False,
+    align: bool = False,
+    tts_model: str | None = None,
+    tts_voice: str | None = None,
+    isolate: bool = False,
+    no_speakers: bool = False,
+    stt_overrides: dict | None = None,
+    chat_overrides: dict | None = None,
+) -> None:
+    """Launch a server and block until it stops; exit non-zero if it failed."""
+    from named_pipes.tools import launch
+
+    status = launch.start(
+        lambda: _make_server(
+            kind,
+            verbose=verbose,
+            align=align,
+            tts_model=tts_model,
+            tts_voice=tts_voice,
+            isolate=isolate,
+            no_speakers=no_speakers,
+            stt_overrides=stt_overrides,
+            chat_overrides=chat_overrides,
+        ),
+        kind.upper(),
+    )
+    if status:
+        sys.exit(status)  # the server has already printed why
+
+
+def _json_object(text: str | None, flag: str) -> dict:
+    """Parse the JSON object given to *flag*; exit with a message if it is not one."""
+    if not text:
+        return {}
+    try:
+        value = json.loads(text)
+        if not isinstance(value, dict):
+            raise TypeError("the value must be a JSON object")
+    except (json.JSONDecodeError, TypeError) as exc:
+        sys.exit(f"cpipe: invalid {flag} value: {exc}")
+    return value
+
+
+def _run_serve(args: argparse.Namespace) -> None:
+    overrides = {
+        key: getattr(args, key) for key in _STT_COMPONENT_FLAGS if getattr(args, key)
+    }
+    if args.aligner:
+        overrides["aligner"] = args.aligner
+    overrides.update(_json_object(args.stt_json, "--stt-json"))
+    try:
+        _serve(
+            args.serve,
+            verbose=args.verbose,
+            align=args.align or bool(args.aligner),
+            tts_model=args.tts_model,
+            tts_voice=args.tts_voice,
+            isolate=args.isolate,
+            no_speakers=args.no_speakers,
+            stt_overrides=overrides,
+            chat_overrides=_json_object(args.chat_json, "--chat-json") or None,
+        )
+    except ModuleNotFoundError as exc:
+        # A server's packages are optional extras; say which one is missing.
+        hint = install_hint(exc, args.serve)
+        if hint is None:
+            raise
+        sys.exit(f"cpipe: {hint}")
+
+
+# ---------------------------------------------------------------------------
+# Sending one command: cpipe PIPE CMD [DATA]
+# ---------------------------------------------------------------------------
+
+
+def _reply_event(cmd: str) -> str | None:
+    """The event that answers *cmd*, from the registered interfaces.
+
+    ``NO_REPLY`` for a command that is not answered; ``None`` when the command
+    is not in any registered interface (a custom server) or two interfaces
+    disagree about it.
+    """
+    from named_pipes.registry import INTERFACES
+
+    declared = {
+        spec.reply
+        for interface in INTERFACES.values()
+        for spec in interface.commands
+        if spec.name == cmd.lower() and spec.reply is not None
+    }
+    return declared.pop() if len(declared) == 1 else None
+
+
+class _CpipeClient(ToolClient):
+    """Single-shot client: connects, sends one command, prints the response.
+
+    A server also broadcasts to every subscriber (``state_changed``,
+    transcripts, playback), so the first event to arrive need not be the
+    answer. *reply* names the event that is; other events are then ignored.
+    Without it, any event but ``state_changed`` counts as the answer, and a
+    state change is kept in :attr:`last_state` in case nothing else comes.
+    """
+
+    def __init__(self, pipe_path: str, reply: str | None = None):
+        super().__init__(os.path.basename(pipe_path), pipe_path=pipe_path)
+        self.reply = reply
+        self.last_state: dict | None = None
+        self.response_received = threading.Event()
+        #: When the last streamed chunk arrived (monotonic); None before the first.
+        self.last_chunk: float | None = None
+        self.on_any(self._on_event)
+
+    def _is_answer(self, msg: dict) -> bool:
+        event = msg.get("event")
+        if event is None or event == "error":
+            return True  # not an event at all, or the command failed
+        if self.reply:
+            return event == self.reply
+        if event == "state_changed":
+            self.last_state = msg
+            return False
+        return True
+
+    def _on_event(self, msg: dict) -> None:
+        if not self._is_answer(msg):
+            return
+
+        # --- streaming (token events with done flag) ---
+        # End sentinel: {"event": "token", "text": "", "done": true}
+        if msg.get("done") is True:
+            print()  # newline after streamed tokens
+            self.response_received.set()
+            return
+
+        # In-flight chunk: {"event": "token", "text": "<chunk>", "done": false}
+        if "done" in msg:
+            self.last_chunk = time.monotonic()
+            print(msg.get("text", ""), end="", flush=True)
+            return
+
+        # --- one-shot event responses ---
+        if "event" in msg:
+            # The payload is every field but the event's name and the
+            # request id cpipe never sent.
+            payload = {k: v for k, v in msg.items() if k not in ("event", "req_id")}
+            if len(payload) == 0:
+                print(msg["event"])
+            elif len(payload) == 1:
+                print(next(iter(payload.values())))
+            else:
+                print(json.dumps(payload))
+        else:
+            print(json.dumps(msg))  # unknown format — dump raw JSON
+
+        self.response_received.set()
+
+    def wait_for_response(self, timeout: float) -> bool:
+        """Wait for the answer; a stream may take as long as it keeps coming.
+
+        False if *timeout* seconds pass with no answer and no new chunk.
+        """
+        while not self.response_received.wait(timeout):
+            last = self.last_chunk
+            if last is None or time.monotonic() - last >= timeout:
+                return False
+        return True
+
+
+def _resolve_pipe(pipe: str) -> str:
+    """The pipe path for *pipe*: a bare tool name (``chat``) or a path."""
+    return pipe if "/" in pipe else tool_pipe_path(pipe)
+
+
+def _request_fields(args: argparse.Namespace) -> dict:
+    """The fields of the command to send, beyond ``pid`` and ``cmd``."""
+    fields: dict = {}
+    raw_data = args.data or args.data_opt  # positional wins over -d
+    if raw_data is not None:
+        try:
+            fields["data"] = json.loads(raw_data)
+        except json.JSONDecodeError:
+            fields["data"] = raw_data
+    fields.update(_json_object(args.json, "--json"))
+    return fields
+
+
+def _run_command(args: argparse.Namespace) -> int:
+    """Send ``args.cmd`` to ``args.pipe`` and print the answer. Exit status."""
+    pipe = _resolve_pipe(args.pipe)
+    fields = _request_fields(args)
+    reply = _reply_event(args.cmd)
+
+    def log(msg: str) -> None:
+        if args.verbose:
+            print(f"[cpipe] {msg}", file=sys.stderr)
+
+    try:
+        client = _CpipeClient(pipe, reply)
+    except ServerNotFoundError:
+        print(f"cpipe: pipe not found: {pipe}", file=sys.stderr)
+        print(
+            f"cpipe: is the server running?  (expected FIFO at {pipe})",
+            file=sys.stderr,
+        )
+        return 1
+
+    subscribed = False
+    try:
+        client.listen()
+        if not args.no_subscribe:
+            log("-> subscribe")
+            if not client.subscribe(timeout=args.timeout):
+                print(
+                    "cpipe: timed out waiting for subscribe acknowledgement",
+                    file=sys.stderr,
+                )
+                return 1
+            subscribed = True
+            log("subscribed")
+
+        log(f"-> {json.dumps({'cmd': args.cmd, **fields})}")
+        client.send_command(args.cmd, **fields)
+
+        # A command its interface declares unanswered has nothing to wait for.
+        if args.no_wait or reply == NO_REPLY:
+            return 0
+        if client.wait_for_response(args.timeout):
+            return 0
+        if client.last_state is not None and client.last_chunk is None:
+            # An undeclared command answered only by a state change.
+            print(client.last_state.get("state", ""))
+            return 0
+        print("\ncpipe: timed out waiting for response", file=sys.stderr)
+        return 1
+    finally:
+        if subscribed:
+            try:
+                client.unsubscribe()
+            except OSError:
+                pass  # the server may have exited already (e.g. after "stop")
+        client.close()
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+_EPILOG = """\
 Examples:
   cpipe --serve chat                           start the chat server with defaults
   cpipe --serve tts                            start the TTS server with defaults
@@ -342,45 +462,60 @@ Examples:
   cpipe chat ping                              send a custom command
   cpipe chat greet -d Alice                    send data with a command
   cpipe chat chat -j '{"messages":[...]}'      merge extra JSON fields
-""",
+"""
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="cpipe",
+        description="Send a command to a ToolServer (like curl for pipes).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=_EPILOG,
     )
     parser.add_argument(
-        "--version",
-        action="version",
-        version=f"%(prog)s {get_version()}",
+        "--version", action="version", version=f"%(prog)s {get_version()}"
     )
     parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="print sent messages and status to stderr; with --serve, log the "
+        "server's commands and events",
+    )
+
+    send = parser.add_argument_group("sending a command")
+    send.add_argument(
         "pipe",
         metavar="PIPE",
         nargs="?",
-        help="pipe path (/tmp/tool-chat) or bare tool name (chat)",
+        help="bare tool name (chat) or pipe path (/tmp/tool-chat)",
     )
-    parser.add_argument(
+    send.add_argument(
         "cmd",
         metavar="CMD",
         nargs="?",
-        help="command to send (e.g. description, help, ping)",
+        help="command to send (e.g. get_description, get_help, ping)",
     )
-    parser.add_argument(
+    send.add_argument(
         "data",
         metavar="DATA",
         nargs="?",
         help="optional data payload (JSON value or plain text)",
     )
-    parser.add_argument(
+    send.add_argument(
         "-d",
         "--data",
         dest="data_opt",
         metavar="DATA",
         help="data payload (alternative to positional DATA)",
     )
-    parser.add_argument(
+    send.add_argument(
         "-j",
         "--json",
         metavar="JSON",
         help="extra JSON object fields to merge into the request",
     )
-    parser.add_argument(
+    send.add_argument(
         "-t",
         "--timeout",
         type=float,
@@ -388,45 +523,57 @@ Examples:
         metavar="SECS",
         help="response timeout in seconds (default: 5.0)",
     )
-    parser.add_argument(
+    send.add_argument(
         "-n",
         "--no-wait",
         action="store_true",
         help="fire-and-forget: send without waiting for a response",
     )
-    parser.add_argument(
+    send.add_argument(
         "--no-subscribe",
         action="store_true",
         help="skip the subscribe/unsubscribe handshake",
     )
-    parser.add_argument(
-        "--basic",
-        action="store_true",
-        help="force basic pipe protocol (SUBSCRIBE/SUBSCRIBED handshake)",
-    )
-    parser.add_argument(
-        "--tool",
-        action="store_true",
-        help="force tool protocol (subscribe/unsubscribe handshake)",
-    )
-    parser.add_argument(
-        "-v",
-        "--verbose",
-        action="store_true",
-        help="print sent messages and status to stderr",
-    )
-    parser.add_argument(
+    # Accepted and ignored: every pipe speaks the tool protocol now.
+    send.add_argument("--tool", action="store_true", help=argparse.SUPPRESS)
+
+    serve = parser.add_argument_group("serving")
+    serve.add_argument(
         "--serve",
         metavar="TYPE",
         choices=_SERVE_CHOICES,
         help="start a server with default config: chat, tts, or stt",
     )
-    parser.add_argument(
+    serve.add_argument(
+        "--chat-json",
+        metavar="JSON",
+        help="with --serve chat: extra ChatConfig fields as a JSON object, e.g. "
+        '\'{"template_kwargs": {"enable_thinking": false}}\'',
+    )
+    serve.add_argument(
+        "--tts-model",
+        metavar="MODEL",
+        help="with --serve tts: catalogue alias (kokoro, phonon, pocket, qwen3-tts, …) or Hugging Face id",
+    )
+    serve.add_argument(
+        "--tts-voice", metavar="VOICE", help="with --serve tts: default voice"
+    )
+    serve.add_argument(
+        "--isolate",
+        action="store_true",
+        help="with --serve tts: run the model in a child process",
+    )
+    serve.add_argument(
+        "--no-speakers",
+        action="store_true",
+        help="with --serve tts: do not play audio locally (clients can take PCM via set_output)",
+    )
+    serve.add_argument(
         "--align",
         action="store_true",
         help="with --serve stt: attach per-word forced-alignment timestamps to speech events",
     )
-    parser.add_argument(
+    serve.add_argument(
         "--aligner",
         metavar="NAME",
         help="with --serve stt: forced aligner for --align (qwen3, qwen3-8bit, ctc-en, "
@@ -440,268 +587,83 @@ Examples:
         ("--isolator", "target-speaker isolator"),
         ("--aec", "echo canceller, removes the TTS server's voice from the microphone"),
     ):
-        parser.add_argument(
+        serve.add_argument(
             flag,
             metavar="NAME",
             help=f"with --serve stt: {kind} (see --stt-components)",
         )
-    parser.add_argument(
-        "--chat-json",
-        metavar="JSON",
-        help="with --serve chat: extra ChatConfig fields as a JSON object, e.g. "
-        '\'{"template_kwargs": {"enable_thinking": false}}\'',
-    )
-    parser.add_argument(
+    serve.add_argument(
         "--stt-json",
         metavar="JSON",
         help="with --serve stt: extra STTConfig fields as a JSON object",
     )
-    parser.add_argument(
+
+    find = parser.add_argument_group("discovery and catalogues")
+    find.add_argument(
+        "--list",
+        metavar="DIR",
+        nargs="?",
+        const="",
+        help="list tool pipes (tool-*) in DIR (default: the pipe directory); fast, no process scan",
+    )
+    find.add_argument(
+        "--pid",
+        metavar="DIR",
+        nargs="?",
+        const="",
+        help="list tool pipes with PIDs in DIR; slower, full process scan",
+    )
+    find.add_argument(
+        "--clear",
+        metavar="DIR",
+        nargs="?",
+        const="",
+        help="delete orphaned tool pipes (tool-*) in DIR",
+    )
+    find.add_argument(
         "--stt-components",
         action="store_true",
         help="list STT pipeline components (recognizers, VADs, turn detectors, denoisers, isolators, echo cancellers)",
     )
-    parser.add_argument(
-        "--tts-model",
-        metavar="MODEL",
-        help="with --serve tts: catalogue alias (kokoro, phonon, pocket, qwen3-tts, …) or Hugging Face id",
-    )
-    parser.add_argument(
-        "--tts-voice",
-        metavar="VOICE",
-        help="with --serve tts: default voice",
-    )
-    parser.add_argument(
-        "--isolate",
-        action="store_true",
-        help="with --serve tts: run the model in a child process",
-    )
-    parser.add_argument(
-        "--no-speakers",
-        action="store_true",
-        help="with --serve tts: do not play audio locally (clients can take PCM via set_output)",
-    )
-    parser.add_argument(
+    find.add_argument(
         "--tts-models",
         action="store_true",
         help="list the TTS model catalogue and exit",
     )
-    parser.add_argument(
-        "--list",
-        metavar="DIR",
-        nargs="?",
-        const="/tmp",
-        help="list tool pipes (tool-* convention) under DIR (default: /tmp); fast, no process scan",
-    )
-    parser.add_argument(
-        "--pid",
-        metavar="DIR",
-        nargs="?",
-        const="/tmp",
-        help="list tool pipes with PIDs under DIR (default: /tmp); slower, full scan",
-    )
-    parser.add_argument(
-        "--clear",
-        metavar="DIR",
-        nargs="?",
-        const="/tmp",
-        help="delete orphaned tool pipes (tool-* convention) under DIR (default: /tmp)",
-    )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
 
     # Standalone modes — PIPE and CMD are not required.
     if args.stt_components:
         _print_stt_components()
-        return
-    if args.serve is not None:
-        overrides = {}
-        for key in ("asr", "vad", "turn", "denoiser", "isolator", "aec"):
-            value = getattr(args, key)
-            if value:
-                overrides[key] = value
-        if args.aligner:
-            overrides["aligner"] = args.aligner
-        if args.stt_json:
-            overrides.update(json.loads(args.stt_json))
-        try:
-            _serve(
-                args.serve,
-                verbose=args.verbose,
-                align=args.align or bool(args.aligner),
-                tts_model=args.tts_model,
-                tts_voice=args.tts_voice,
-                isolate=args.isolate,
-                no_speakers=args.no_speakers,
-                stt_overrides=overrides,
-                chat_overrides=json.loads(args.chat_json) if args.chat_json else None,
-            )
-        except ModuleNotFoundError as exc:
-            # A server's packages are optional extras; say which one is missing.
-            hint = install_hint(exc, args.serve)
-            if hint is None:
-                raise
-            sys.exit(f"cpipe: {hint}")
-        return
-
-    if args.tts_models:
+    elif args.serve is not None:
+        _run_serve(args)
+    elif args.tts_models:
         _list_tts_models()
-        return
-
-    if args.list is not None:
-        _list_pipes(args.list)
-        return
-
-    if args.pid is not None:
-        _pid_pipes(args.pid)
-        return
-
-    if args.clear is not None:
-        _clear_pipes(args.clear)
-        return
-
-    if not args.pipe or not args.cmd:
+    elif args.list is not None:
+        _list_pipes(args.list or pipe_dir())
+    elif args.pid is not None:
+        _pid_pipes(args.pid or pipe_dir())
+    elif args.clear is not None:
+        _clear_pipes(args.clear or pipe_dir())
+    elif not args.pipe or not args.cmd:
         from named_pipes.app.tui import TuiApp
 
         TuiApp().run()
-        return
-
-    pipe, auto_tool = _resolve_pipe(args.pipe)
-
-    # Explicit flags override auto-detection
-    if args.tool:
-        use_tool_protocol = True
-    elif args.basic:
-        use_tool_protocol = False
     else:
-        use_tool_protocol = auto_tool
-
-    do_subscribe = not args.no_subscribe
-
-    # Validate pipe exists
-    if not os.path.exists(pipe):
-        print(f"cpipe: pipe not found: {pipe}", file=sys.stderr)
-        print(
-            f"cpipe: is the server running?  (expected FIFO at {pipe})",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-
-    # Resolve data payload (positional wins over -d)
-    raw_data = args.data or args.data_opt
-
-    # Parse --json extra fields
-    extra: dict = {}
-    if args.json:
         try:
-            extra = json.loads(args.json)
-            if not isinstance(extra, dict):
-                raise TypeError("--json value must be a JSON object (dict)")
-        except (json.JSONDecodeError, TypeError) as exc:
-            print(f"cpipe: invalid --json value: {exc}", file=sys.stderr)
-            sys.exit(1)
-
-    def _log(msg: str):
-        if args.verbose:
-            print(f"[cpipe] {msg}", file=sys.stderr)
-
-    try:
-        reply = _reply_event(args.cmd) if use_tool_protocol else None
-        with _CpipeClient(pipe, reply) as client:
-            pid = client._pid
-            client.listen()
-
-            # ----------------------------------------------------------------
-            # Subscribe handshake
-            # ----------------------------------------------------------------
-            if do_subscribe:
-                if use_tool_protocol:
-                    sub_msg = json.dumps({"pid": pid, "cmd": "subscribe"})
-                else:
-                    sub_msg = json.dumps({"cmd": "SUBSCRIBE", "data": "", "pid": pid})
-
-                _log(f"-> {sub_msg}")
-                client.send_message(sub_msg)
-
-                if not client.subscribed.wait(timeout=args.timeout):
-                    print(
-                        "cpipe: timed out waiting for subscribe acknowledgement",
-                        file=sys.stderr,
-                    )
-                    sys.exit(1)
-                _log("subscribed")
-
-            # ----------------------------------------------------------------
-            # Build and send command message
-            # ----------------------------------------------------------------
-            if use_tool_protocol:
-                msg: dict = {"pid": pid, "cmd": args.cmd}
-            else:
-                msg = {"cmd": args.cmd.upper(), "data": "", "pid": pid}
-
-            if raw_data is not None:
-                try:
-                    parsed_data = json.loads(raw_data)
-                except json.JSONDecodeError:
-                    parsed_data = raw_data
-                msg["data"] = parsed_data
-
-            msg.update(extra)
-
-            request = json.dumps(msg)
-            _log(f"-> {request}")
-            client.send_message(request)
-
-            # ----------------------------------------------------------------
-            # Wait for response
-            # ----------------------------------------------------------------
-            # A command its interface declares unanswered has nothing to wait for.
-            if not args.no_wait and reply != NO_REPLY:
-                received = client.response_received.wait(timeout=args.timeout)
-                if not received:
-                    if client.streaming.is_set():
-                        # Streaming already started — wait indefinitely for done.
-                        client.response_received.wait()
-                    elif client.last_state is not None:
-                        # An undeclared command answered only by a state change.
-                        print(client.last_state.get("state", ""))
-                    else:
-                        print(
-                            "\ncpipe: timed out waiting for response", file=sys.stderr
-                        )
-                        # Best-effort unsubscribe before exiting
-                        if do_subscribe:
-                            try:
-                                unsub = json.dumps({"pid": pid, "cmd": "unsubscribe"})
-                                client.send_message(unsub)
-                            except OSError:
-                                pass
-                        sys.exit(1)
-
-            # ----------------------------------------------------------------
-            # Unsubscribe
-            # ----------------------------------------------------------------
-            if do_subscribe:
-                if use_tool_protocol:
-                    unsub_msg = json.dumps({"pid": pid, "cmd": "unsubscribe"})
-                else:
-                    unsub_msg = json.dumps(
-                        {"cmd": "UNSUBSCRIBE", "data": "", "pid": pid}
-                    )
-                _log(f"-> {unsub_msg}")
-                try:
-                    client.send_message(unsub_msg)
-                except OSError:
-                    # Server may have already exited (e.g. after "exit" command)
-                    pass
-
-            client.stop()
-
-    except OSError as exc:
-        print(f"cpipe: {exc}", file=sys.stderr)
-        sys.exit(1)
-    except KeyboardInterrupt:
-        print("\ncpipe: interrupted", file=sys.stderr)
-        sys.exit(130)
+            status = _run_command(args)
+        except (NamedPipesError, OSError) as exc:
+            print(f"cpipe: {exc}", file=sys.stderr)
+            status = 1
+        except KeyboardInterrupt:
+            print("\ncpipe: interrupted", file=sys.stderr)
+            status = 130
+        if status:
+            sys.exit(status)
 
 
 if __name__ == "__main__":

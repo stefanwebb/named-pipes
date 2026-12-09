@@ -255,6 +255,14 @@ STT = Interface(
                         "{word, start, end} with absolute Unix epoch seconds (ms precision)."
                     ),
                 ),
+                ArgSpec(
+                    name="words_source",
+                    required=False,
+                    description=(
+                        "Where the word timings come from: 'asr' (the recognizer, "
+                        "live) or 'aligner' (forced alignment, more accurate)."
+                    ),
+                ),
             ],
         ),
         EventSpec(

@@ -181,6 +181,16 @@ class ToolServer(TextNamedPipe):
         """Send *event* to every subscriber."""
         self.send_event(event, None, **fields)
 
+    @staticmethod
+    def request_tag(msg: dict) -> dict:
+        """The fields that mark an event as the answer to *msg*.
+
+        ``req_id`` is echoed by itself in replies sent while the handler
+        runs. A handler that answers later, from another thread, passes
+        these along: ``self.reply(pid, "done", **tag)``.
+        """
+        return {"req_id": msg["req_id"]} if msg.get("req_id") is not None else {}
+
     # --- config hook for subclasses ---
 
     def _get_config(self) -> dict:
@@ -259,19 +269,24 @@ class ToolServer(TextNamedPipe):
         super()._dispatch(msg)
 
     def msg_handler_fn(self, msg: dict, pid: int | None):
-        cmd = msg.get("cmd")
-        if not isinstance(cmd, str) or not cmd:
-            self.reply(pid, "error", message="message has no 'cmd'")
-            return
-        fn = self._handlers.get(cmd.lower())
-        if fn is None:
-            self.reply(pid, "error", message=f"unknown command '{cmd}'")
-            return
-        self._current_request.pid, self._current_request.req_id = pid, msg.get("req_id")
+        self._current_request.pid = pid
+        self._current_request.req_id = msg.get("req_id")
         try:
+            cmd = msg.get("cmd")
+            if not isinstance(cmd, str) or not cmd:
+                self.reply(pid, "error", message="message has no 'cmd'")
+                return
+            fn = self._handlers.get(cmd.lower())
+            if fn is None:
+                self._unknown_command(cmd, pid)
+                return
             fn(msg, pid)
         finally:
             self._current_request.pid = self._current_request.req_id = None
+
+    def _unknown_command(self, cmd: str, pid: int | None) -> None:
+        """Answer a command nobody registered. Subclasses may say more."""
+        self.reply(pid, "error", message=f"unknown command '{cmd}'")
 
     def on_handler_error(self, msg: dict, exc: Exception) -> None:
         """Report a handler's exception to the caller; the server carries on."""
