@@ -59,7 +59,7 @@ class _Collector(ToolClient):
 
 
 def _server(**overrides):
-    name = f"tts-test-{next(_names)}"
+    name = f"tts-test{next(_names)}"
     cfg = {"name": name, "model": "sine", "play_audio": False, "verbose": False}
     cfg.update(overrides)
     server = TTSServer(TTSConfig(**cfg))
@@ -216,7 +216,7 @@ class _BrokenBackend(TTSBackend):
 
 
 def test_load_failure_is_reported():
-    name = f"tts-test-{next(_names)}"
+    name = f"tts-test{next(_names)}"
     s = TTSServer(
         TTSConfig(name=name, model="sine", play_audio=False, verbose=False),
         backend=_BrokenBackend(resolve_model("sine")),

@@ -65,6 +65,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from named_pipes.paths import ring_path  # noqa: F401  (re-exported)
+
 MAGIC = b"NPRING01"
 VERSION = 1
 HEADER_SIZE = 128
@@ -92,15 +94,6 @@ _MAX_SPINS = 2000
 
 class RingError(OSError):
     """The file is not a ring this version can read, or the ring is unusable."""
-
-
-def ring_path(tool: str, stream: str = "playback") -> str:
-    """Conventional path of a tool server's ring: ``/tmp/tool-NAME.STREAM.ring``.
-
-    The name sits beside the tool's FIFOs but is a regular file, so pipe
-    discovery (``cpipe --list``) and orphaned-FIFO cleanup ignore it.
-    """
-    return f"/tmp/tool-{tool}.{stream}.ring"
 
 
 @dataclass(frozen=True)
@@ -216,7 +209,9 @@ class SharedAudioRing:
         size = HEADER_SIZE + capacity * channels * 4
         tmp = f"{path}.{os.getpid()}.tmp"
         # Owner-only: the ring holds audio, and only this user's servers read it.
-        fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
+        # O_NOFOLLOW: the directory is shared, and the name is predictable.
+        flags = os.O_RDWR | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(tmp, flags, 0o600)
         try:
             os.ftruncate(fd, size)
             mm = mmap.mmap(fd, size, access=mmap.ACCESS_WRITE)

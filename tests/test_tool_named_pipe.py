@@ -28,8 +28,8 @@ def make_tool(**kwargs):
     with (
         patch.object(text_named_pipe, "ensure_pipe"),
         patch.object(text_named_pipe.os, "pipe", return_value=(-1, -1)),
-        patch.object(text_named_pipe.os, "open", return_value=3),
-        patch.object(text_named_pipe.os, "fdopen", return_value=MagicMock()),
+        patch.object(text_named_pipe, "open_pipe", return_value=-1),
+        patch("named_pipes.tools.server.acquire_server_lock"),
         patch(
             "named_pipes.tools.server.scan_pipes",
             return_value={"connected": [], "orphaned": []},
@@ -204,8 +204,8 @@ def make_ardy_like_tool():
     with (
         patch.object(text_named_pipe, "ensure_pipe"),
         patch.object(text_named_pipe.os, "pipe", return_value=(-1, -1)),
-        patch.object(text_named_pipe.os, "open", return_value=3),
-        patch.object(text_named_pipe.os, "fdopen", return_value=MagicMock()),
+        patch.object(text_named_pipe, "open_pipe", return_value=-1),
+        patch("named_pipes.tools.server.acquire_server_lock"),
         patch(
             "named_pipes.tools.server.scan_pipes",
             return_value={"connected": [], "orphaned": []},
@@ -280,8 +280,9 @@ def test_broadcasting_while_clients_come_and_go():
             i = 0
             while worker.is_alive() or i < 50:
                 pid = 900_000 + i
-                server.subscribe(pid)
                 paths.append(f"/tmp/tool-{name}-{pid}")
+                os.mkfifo(paths[-1])  # the client creates its own pipe
+                server.subscribe(pid)
                 if i >= 3:
                     server.unsubscribe(pid - 3)
                 i += 1
@@ -302,7 +303,7 @@ def test_scanning_survives_a_pipe_removed_meanwhile(tmp_path, monkeypatch):
     kept = str(tmp_path / "tool-kept")
     os.mkfifo(kept)
     gone = str(tmp_path / "tool-gone")  # listed, then removed by its owner
-    monkeypatch.setattr(utils, "list_fifos", lambda folder: [gone, kept])
+    monkeypatch.setattr(utils, "list_fifos", lambda folder, prefix: [gone, kept])
 
     result = utils.scan_pipes(str(tmp_path))
     assert result == {"connected": [], "orphaned": [kept]}
@@ -313,7 +314,7 @@ def test_scanning_survives_a_pipe_removed_meanwhile(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_a_client_that_stops_reading_does_not_block_the_server(monkeypatch, capsys):
+def test_a_client_that_stops_reading_does_not_block_the_server(monkeypatch, caplog):
     """Killed, hung or suspended: its pipe fills, and the server must go on."""
     import os
     import threading
@@ -326,6 +327,7 @@ def test_a_client_that_stops_reading_does_not_block_the_server(monkeypatch, caps
     dead = 900_500  # subscribed, then gone: nobody reads its pipe
     with ToolServer(name, description="stub", help_text="stub") as server:
         server.listen()
+        os.mkfifo(f"/tmp/tool-{name}-{dead}")  # left behind by the dead client
         server.subscribe(dead)
         try:
             with ToolClient(name) as live:
@@ -354,7 +356,7 @@ def test_a_client_that_stops_reading_does_not_block_the_server(monkeypatch, caps
                 assert ponged.wait(5)
         finally:
             os.remove(f"/tmp/tool-{name}-{dead}")
-    assert f"dropped subscriber {dead}" in capsys.readouterr().err
+    assert f"dropped subscriber {dead}" in caplog.text
 
 
 def test_a_slow_reader_still_gets_a_long_message_whole():
@@ -369,6 +371,7 @@ def test_a_slow_reader_still_gets_a_long_message_whole():
     message = json.dumps({"event": "big", "data": "y" * 300_000})
     received: list[bytes] = []
     with ToolServer(name, description="stub", help_text="stub") as server:
+        os.mkfifo(path)  # the client creates its own pipe
         server.subscribe(pid)
 
         def read_late():
@@ -393,6 +396,7 @@ def test_subscribing_twice_and_stray_unsubscribes_are_harmless():
     name = f"t{os.getpid()}twice"
     pid = 900_700
     with ToolServer(name, description="stub", help_text="stub") as server:
+        os.mkfifo(f"/tmp/tool-{name}-{pid}")  # the client creates its own pipe
         try:
             server.subscribe(pid)
             first = server._subscribers[pid][1]

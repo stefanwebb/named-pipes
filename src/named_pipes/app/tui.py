@@ -39,6 +39,7 @@ from textual.widgets import (
 
 from named_pipes.app.widgets import AutoTextArea
 from named_pipes.chat.server import Backend, ChatConfig
+from named_pipes.paths import log_path, tool_name_from_path, tool_pipe_path
 from named_pipes.registry import (
     Backend as RegBackend,
 )
@@ -49,7 +50,7 @@ from named_pipes.registry import (
 )
 from named_pipes.stt.pipeline.registry import names as stt_component_names
 from named_pipes.stt.server import STTConfig
-from named_pipes.system import _tool_name_from_path, get_system_info
+from named_pipes.system import get_system_info
 from named_pipes.tools.client import ToolClient
 from named_pipes.tts.server import TTSConfig
 from named_pipes.utils import _is_fifo_connected, scan_pipes
@@ -248,7 +249,7 @@ class LaunchModal(ModalScreen):
     @on(Button.Pressed, "#chat-launch")
     def on_chat_launch(self) -> None:
         name = self.query_one("#chat-name", Input).value.strip()
-        pipe_path = f"/tmp/tool-{name}"
+        pipe_path = tool_pipe_path(name)
         if os.path.exists(pipe_path) and _is_fifo_connected(pipe_path):
             self.app.notify(f"Tool '{name}' is already running", severity="error")
             return
@@ -271,21 +272,21 @@ class LaunchModal(ModalScreen):
             "backend_kwargs": backend_kwargs,
             "verbose": verbose,
         }
-        log_path = f"/tmp/tool-{name}.log"
-        with open(log_path, "w") as log:
+        log_file = log_path(name)
+        with open(log_file, "w") as log:
             subprocess.Popen(
                 [sys.executable, "-m", "named_pipes.chat.launch", json.dumps(config)],
                 start_new_session=True,
                 stdout=log,
                 stderr=log,
             )
-        self.app.notify(f"Launched chat server '{name}' — log: {log_path}")
+        self.app.notify(f"Launched chat server '{name}' — log: {log_file}")
         self.dismiss()
 
     @on(Button.Pressed, "#tts-launch")
     def on_tts_launch(self) -> None:
         name = self.query_one("#tts-name", Input).value.strip()
-        pipe_path = f"/tmp/tool-{name}"
+        pipe_path = tool_pipe_path(name)
         if os.path.exists(pipe_path) and _is_fifo_connected(pipe_path):
             self.app.notify(f"Tool '{name}' is already running", severity="error")
             return
@@ -311,21 +312,21 @@ class LaunchModal(ModalScreen):
             "isolate": self.query_one("#tts-isolate", Switch).value,
             "verbose": self.query_one("#tts-verbose", Switch).value,
         }
-        log_path = f"/tmp/tool-{name}.log"
-        with open(log_path, "w") as log:
+        log_file = log_path(name)
+        with open(log_file, "w") as log:
             subprocess.Popen(
                 [sys.executable, "-m", "named_pipes.tts.launch", json.dumps(config)],
                 start_new_session=True,
                 stdout=log,
                 stderr=log,
             )
-        self.app.notify(f"Launched TTS server '{name}' — log: {log_path}")
+        self.app.notify(f"Launched TTS server '{name}' — log: {log_file}")
         self.dismiss()
 
     @on(Button.Pressed, "#stt-launch")
     def on_stt_launch(self) -> None:
         name = self.query_one("#stt-name", Input).value.strip()
-        pipe_path = f"/tmp/tool-{name}"
+        pipe_path = tool_pipe_path(name)
         if os.path.exists(pipe_path) and _is_fifo_connected(pipe_path):
             self.app.notify(f"Tool '{name}' is already running", severity="error")
             return
@@ -361,15 +362,15 @@ class LaunchModal(ModalScreen):
             "align": self.query_one("#stt-align", Switch).value,
             "verbose": self.query_one("#stt-verbose", Switch).value,
         }
-        log_path = f"/tmp/tool-{name}.log"
-        with open(log_path, "w") as log:
+        log_file = log_path(name)
+        with open(log_file, "w") as log:
             subprocess.Popen(
                 [sys.executable, "-m", "named_pipes.stt.launch", json.dumps(config)],
                 start_new_session=True,
                 stdout=log,
                 stderr=log,
             )
-        self.app.notify(f"Launched STT server '{name}' — log: {log_path}")
+        self.app.notify(f"Launched STT server '{name}' — log: {log_file}")
         self.dismiss()
 
     def compose(self) -> ComposeResult:
@@ -790,17 +791,17 @@ class TuiApp(App):
                 break
 
     def _do_poll(self) -> None:
-        pipe_data = scan_pipes("/tmp", with_pids=False)
+        pipe_data = scan_pipes(with_pids=False)
 
         connected_names: set[str] = set()
         for entry in pipe_data.get("connected", []):
-            name = _tool_name_from_path(entry["path"])
+            name = tool_name_from_path(entry["path"])
             if name:
                 connected_names.add(name)
 
         orphaned_names: set[str] = set()
         for path in pipe_data.get("orphaned", []):
-            name = _tool_name_from_path(path)
+            name = tool_name_from_path(path)
             if name:
                 orphaned_names.add(name)
 
@@ -1029,19 +1030,19 @@ class TuiApp(App):
         self._stop_log_watch.set()
         self._stop_log_watch = threading.Event()
         stop = self._stop_log_watch
-        log_path = f"/tmp/tool-{name}.log"
+        log_file = log_path(name)
         log_widget = self.query_one("#tools-stdout", RichLog)
         log_widget.clear()
 
         def _watch() -> None:
             try:
                 for _ in range(20):
-                    if os.path.exists(log_path) or stop.is_set():
+                    if os.path.exists(log_file) or stop.is_set():
                         break
                     stop.wait(timeout=0.25)
                 if stop.is_set():
                     return
-                with open(log_path, "r") as f:
+                with open(log_file, "r") as f:
                     while not stop.is_set():
                         line = f.readline()
                         if line:

@@ -7,16 +7,22 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 
 """
 
-import fcntl
 import json
+import logging
 import os
 import select
-import sys
 import threading
+import time
 from abc import ABC, abstractmethod
+from collections import deque
 from enum import Enum
 
-from named_pipes.utils import ensure_pipe, remove_pipe, write_all
+from named_pipes.errors import ServerNotFoundError, ServerNotRespondingError
+from named_pipes.paths import client_pipe_path
+from named_pipes.pipes.subscribers import SubscriberTable
+from named_pipes.utils import ensure_pipe, open_pipe, remove_pipe, write_all
+
+log = logging.getLogger(__name__)
 
 
 class Role(Enum):
@@ -35,13 +41,22 @@ class TextNamedPipe(ABC):
     Pipe paths:
         <pipe_name>                           client -> server  (one, shared)
         <pipe_name>-<pid>                     server -> client  (one per subscriber)
+
+    Messages are JSON objects, one per line, UTF-8. Anything else on the pipe
+    is reported and discarded: one bad message, or one handler that raises,
+    must not take the listener thread down with it.
     """
 
-    #: Seconds a send waits for a subscriber whose pipe is full. A subscriber
+    #: Seconds a send waits for a reader whose pipe is full. A subscriber
     #: that has not made room by then is taken to be dead (killed, hung or
     #: suspended) and is dropped, so that it cannot stop the server. A live
-    #: client reads its pipe continuously and never comes near this.
+    #: client reads its pipe continuously and never comes near this. A client
+    #: whose server has not made room raises ``ServerNotRespondingError``.
     SEND_TIMEOUT_S = 2.0
+
+    #: Longest line accepted, in bytes. A sender that never writes a newline
+    #: would otherwise make the receiver buffer without end.
+    MAX_LINE_BYTES = 64 * 1024 * 1024
 
     def __init__(
         self,
@@ -49,140 +64,152 @@ class TextNamedPipe(ABC):
         role: Role = Role.SERVER,
         pid: int | None = None,
     ):
+        self._closed = True  # until construction succeeds; see __del__
         self._role = role
         self._pid = pid if pid is not None else os.getpid()
-        self._text_stop_r, self._text_stop_w = os.pipe()
-        self._text_listener_thread: threading.Thread | None = None
-        # Handlers run on the listener thread while a server's workers send
-        # and broadcast from their own: one lock keeps the subscriber table
-        # and each line written to a pipe whole.
-        self._send_lock = threading.RLock()
-        # Reassembly state for messages larger than one atomic pipe write.
-        self._text_partial: str = ""
-        self._text_pending: list[str] = []
-
-        self._closed = False
         self._pipe_name = pipe_name
+        self._text_listener_thread: threading.Thread | None = None
+        self._stop_requested = threading.Event()
+        # Reassembly state: bytes read that do not yet end in a newline, and
+        # complete lines not yet handed out.
+        self._recv_buf = bytearray()
+        self._text_lines: deque[bytes] = deque()
+        self._subscriber_table = SubscriberTable(
+            lambda: self.SEND_TIMEOUT_S, "subscriber"
+        )
+        #: pid -> (path, file descriptor) of each subscriber's pipe (servers).
+        self._subscribers = self._subscriber_table.entries
+        # One lock keeps the subscriber table and each line written to a pipe
+        # whole; hold it across sends that must reach clients back to back.
+        self._send_lock = self._subscriber_table.lock
+        self._owned_pipes: list[str] = []
+        self._send_fd: int | None = None
+
         if role is Role.SERVER:
             ensure_pipe(pipe_name)
-            self._msg_recv = os.fdopen(os.open(pipe_name, os.O_RDWR), "r", buffering=1)
-            self._owned_pipes = [pipe_name]
-            #: pid -> (path, file descriptor) of each subscriber's pipe.
-            self._subscribers: dict[int, tuple[str, int]] = {}
+            self._owned_pipes.append(pipe_name)
+            self._recv_fd = open_pipe(pipe_name, nonblocking=True)
         else:
-            downstream = f"{pipe_name}-{self._pid}"
+            downstream = client_pipe_path(pipe_name, self._pid)
             ensure_pipe(downstream)
-            self._owned_pipes = [downstream]
-            self._msg_recv = os.fdopen(os.open(downstream, os.O_RDWR), "r", buffering=1)
+            self._owned_pipes.append(downstream)
+            self._recv_fd = open_pipe(downstream, nonblocking=True)
             try:
-                self._msg_send = os.fdopen(
-                    os.open(pipe_name, os.O_RDWR), "w", buffering=1
-                )
+                self._send_fd = open_pipe(pipe_name, nonblocking=True)
             except FileNotFoundError:
-                self._msg_recv.close()
+                os.close(self._recv_fd)
                 remove_pipe(downstream)
-                print(
-                    f"Error: server pipe '{pipe_name}' not found. Is the server running?"
-                )
-                raise SystemExit(1)
+                raise ServerNotFoundError(pipe_name) from None
+        self._text_stop_r, self._text_stop_w = os.pipe()
+        self._closed = False
 
     # --- subscribe / unsubscribe (server only) ---
 
     def subscribe(self, pid: int, filepath: str | None = None):
-        """Add a downstream pipe for *pid*.  Opens ``<filepath>-<pid>``."""
+        """Start sending to client *pid*, on the pipe ``<filepath>-<pid>``.
+
+        The client creates that pipe before it asks to subscribe; a pipe that
+        is not there raises ``FileNotFoundError``.
+        """
         if self._role is not Role.SERVER:
             raise RuntimeError("subscribe is only available on servers")
-        path = f"{filepath or self._pipe_name}-{pid}"
-        ensure_pipe(path)
-        # Non-blocking: a subscriber that stops reading must not stop the server.
-        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-        with self._send_lock:
-            self._drop(pid)  # subscribing again replaces the old pipe
-            self._subscribers[pid] = (path, fd)
+        self._subscriber_table.add(
+            pid, client_pipe_path(filepath or self._pipe_name, pid)
+        )
 
     def unsubscribe(self, pid: int):
         """Close the downstream pipe for *pid* on the server side."""
         if self._role is not Role.SERVER:
             raise RuntimeError("unsubscribe is only available on servers")
-        with self._send_lock:
-            self._drop(pid)
+        self._subscriber_table.drop(pid)
 
-    def _drop(self, pid: int) -> None:
-        """Forget subscriber *pid*, if it is one, and close its pipe."""
-        subscriber = self._subscribers.pop(pid, None)
-        if subscriber is not None:
-            try:
-                os.close(subscriber[1])
-            except OSError:
-                pass
+    # --- receiving ---
 
-    def _deliver(self, pid: int, line: bytes) -> None:
-        """Write *line* to subscriber *pid*, or give the subscriber up."""
-        subscriber = self._subscribers.get(pid)
-        if subscriber is None:
-            return
-        if not write_all(subscriber[1], line, self.SEND_TIMEOUT_S):
-            self._drop(pid)
-            print(
-                f"[named-pipes] dropped subscriber {pid}: it has not read its "
-                f"pipe for {self.SEND_TIMEOUT_S:g} s",
-                file=sys.stderr,
-                flush=True,
-            )
+    def _read_available(self) -> None:
+        """Move every complete line the pipe holds now into ``_text_lines``.
 
-    # --- message pipe ---
-
-    def _take_lines(self, chunk: str) -> list[str]:
-        """Accumulate *chunk* and return the COMPLETE lines now available.
-
-        A non-blocking readline() returns a partial line when a large message
-        is still being written, so the tail is held back until the rest of it
-        arrives. Without this, a torn line reaches json.loads and the decode
-        error kills the listener thread.
+        Never blocks: the descriptor is non-blocking, so a sender that stops
+        half-way through a line leaves the rest in ``_recv_buf`` and the
+        listener free to be stopped.
         """
-        if not chunk:
-            return []
-        buf = self._text_partial + chunk
-        parts = buf.split("\n")
-        self._text_partial = parts.pop()  # "" when buf ended on a newline
-        return [p for p in parts if p.strip()]
+        while True:
+            try:
+                chunk = os.read(self._recv_fd, 65536)
+            except BlockingIOError:
+                break
+            except InterruptedError:
+                continue
+            if not chunk:
+                break
+            self._recv_buf += chunk
+            if len(chunk) < 65536:
+                break
+        if b"\n" in self._recv_buf:
+            *lines, rest = bytes(self._recv_buf).split(b"\n")
+            self._recv_buf = bytearray(rest)
+            self._text_lines.extend(line for line in lines if line.strip())
+        if len(self._recv_buf) > self.MAX_LINE_BYTES:
+            log.warning(
+                "discarding %d bytes with no newline (limit %d)",
+                len(self._recv_buf),
+                self.MAX_LINE_BYTES,
+            )
+            self._recv_buf.clear()
 
     @staticmethod
-    def _parse_line(line: str) -> dict | None:
-        """Parse one line, reporting rather than raising on malformed JSON.
-
-        A single bad message must not take the listener thread down with it.
-        """
+    def _parse_line(line: bytes | str) -> dict | None:
+        """Parse one line; report and return ``None`` unless it is a JSON object."""
         try:
-            return json.loads(line)
-        except json.JSONDecodeError as exc:
-            preview = line[:120] + ("..." if len(line) > 120 else "")
-            print(f"[named-pipes] discarding malformed message ({exc}): {preview}")
+            msg = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            log.warning("discarding malformed message (%s): %s", exc, _preview(line))
             return None
+        if not isinstance(msg, dict):
+            log.warning("discarding message that is not an object: %s", _preview(line))
+            return None
+        return msg
 
-    def recv_message(self) -> dict | None:
-        """Read one complete JSON message, or None if none was available."""
-        lines = self._take_lines(self._msg_recv.readline())
-        if not lines:
-            return None
-        first, *rest = lines
-        self._text_pending.extend(rest)
-        return self._parse_line(first)
+    def recv_message(self, timeout: float | None = None) -> dict | None:
+        """Wait for one line and return its message.
+
+        ``None`` if the line was not a JSON object, if :meth:`stop` was
+        called, or if *timeout* seconds passed with nothing complete to read.
+        Only for callers that do not use :meth:`listen`.
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not self._text_lines:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return None
+            readable, _, _ = select.select(
+                [self._recv_fd, self._text_stop_r], [], [], remaining
+            )
+            if self._text_stop_r in readable or not readable:
+                return None
+            self._read_available()
+        return self._parse_line(self._text_lines.popleft())
+
+    # --- sending ---
 
     def send_message(self, data: str, pid: int | None = None):
         """Send *data* to one subscriber (*pid* given) or all subscribers (*pid* = None).
 
         On the client side the *pid* parameter is ignored and the message is
-        written to the upstream pipe.
+        written to the upstream pipe; ``ServerNotRespondingError`` if the
+        server has stopped reading it.
         """
+        line = (data + "\n").encode()
+        if self._role is Role.SERVER:
+            self._subscriber_table.send(line, pid)
+            return
         with self._send_lock:
-            if self._role is Role.SERVER:
-                line = (data + "\n").encode()
-                for target in list(self._subscribers) if pid is None else [pid]:
-                    self._deliver(target, line)
-            else:
-                self._msg_send.write(data + "\n")
-                self._msg_send.flush()
+            if self._send_fd is None:
+                raise OSError("pipe is closed")
+            if not write_all(self._send_fd, line, self.SEND_TIMEOUT_S):
+                raise ServerNotRespondingError(
+                    f"server at '{self._pipe_name}' has not read its pipe for "
+                    f"{self.SEND_TIMEOUT_S:g} s"
+                )
 
     def broadcast_message(self, data: str):
         """Send *data* to all subscribers (server only convenience alias)."""
@@ -198,13 +225,27 @@ class TextNamedPipe(ABC):
         side) or ``None`` when receiving a server response on the client side.
         """
 
+    def on_handler_error(self, msg: dict, exc: Exception) -> None:
+        """Called when :meth:`msg_handler_fn` raises. The listener carries on."""
+        log.exception("handler failed for message %s", _preview(json.dumps(msg)))
+
+    def _dispatch(self, msg: dict) -> None:
+        try:
+            self.msg_handler_fn(msg, msg.get("pid"))
+        except Exception as exc:
+            try:
+                self.on_handler_error(msg, exc)
+            except Exception:
+                log.exception("error handler failed")
+
     # --- listen loop ---
 
     def stop(self):
         """Unblock the listen() loop."""
+        self._stop_requested.set()
         try:
             os.write(self._text_stop_w, b"\x00")
-        except OSError:
+        except (OSError, AttributeError):
             pass
 
     def listen(self) -> threading.Event:
@@ -216,16 +257,19 @@ class TextNamedPipe(ABC):
 
         def _msg_loop():
             try:
-                while True:
+                while not self._stop_requested.is_set():
                     readable, _, _ = select.select(
-                        [self._msg_recv, self._text_stop_r], [], []
+                        [self._recv_fd, self._text_stop_r], [], []
                     )
                     if self._text_stop_r in readable:
                         break
-                    msg = self.recv_message()
-                    if msg:
-                        self.msg_handler_fn(msg, msg.get("pid"))
-                    self._drain_buffered_messages()
+                    self._read_available()
+                    while self._text_lines and not self._stop_requested.is_set():
+                        msg = self._parse_line(self._text_lines.popleft())
+                        if msg is not None:
+                            self._dispatch(msg)
+            except Exception:
+                log.exception("listener for '%s' stopped", self._pipe_name)
             finally:
                 done.set()
 
@@ -233,60 +277,47 @@ class TextNamedPipe(ABC):
         self._text_listener_thread.start()
         return done
 
-    def _drain_buffered_messages(self):
-        # select() only sees the kernel-side pipe state; readline() may
-        # have pulled additional complete lines into Python's buffer.
-        # Flip the fd non-blocking and drain them here so they aren't
-        # stranded until another kernel-side write wakes select().
-        fd = self._msg_recv.fileno()
-        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
-        fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
-        try:
-            while self._text_pending:
-                msg = self._parse_line(self._text_pending.pop(0))
-                if msg:
-                    self.msg_handler_fn(msg, msg.get("pid"))
-            while True:
-                try:
-                    chunk = self._msg_recv.readline()
-                except BlockingIOError:
-                    return
-                if not chunk:
-                    return
-                for line in self._take_lines(chunk):
-                    msg = self._parse_line(line)
-                    if msg:
-                        self.msg_handler_fn(msg, msg.get("pid"))
-        finally:
-            fcntl.fcntl(fd, fcntl.F_SETFL, flags)
+    # --- cleanup ---
 
-    def _close(self):
+    def close(self):
+        """Stop listening, close every pipe and remove the ones we created."""
         if self._closed:
             return
         self._closed = True
         self.stop()
-        if self._text_listener_thread is not None:
-            self._text_listener_thread.join()
-            self._text_listener_thread = None
-        self._msg_recv.close()
-        if self._role is Role.SERVER:
-            for pid in list(self._subscribers):
-                self.unsubscribe(pid)
-        elif hasattr(self, "_msg_send"):
-            self._msg_send.close()
-        for fd in (self._text_stop_r, self._text_stop_w):
+        thread, self._text_listener_thread = self._text_listener_thread, None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join()
+        self._subscriber_table.clear()
+        for fd in (self._recv_fd, self._send_fd, self._text_stop_r, self._text_stop_w):
+            if fd is None:
+                continue
             try:
                 os.close(fd)
             except OSError:
                 pass
+        self._send_fd = None
         for path in self._owned_pipes:
             remove_pipe(path)
 
+    def _close(self):
+        """Deprecated spelling of :meth:`close`."""
+        self.close()
+
     def __del__(self):
-        self._close()
+        try:
+            if not getattr(self, "_closed", True):
+                self.close()
+        except Exception:
+            pass
 
     def __enter__(self):
         return self
 
     def __exit__(self, *_):
-        self._close()
+        self.close()
+
+
+def _preview(line: bytes | str, limit: int = 120) -> str:
+    text = line.decode("utf-8", "replace") if isinstance(line, bytes) else line
+    return text[:limit] + ("..." if len(text) > limit else "")

@@ -21,8 +21,7 @@ def make_client(name="chat"):
         patch.object(text_named_pipe, "ensure_pipe"),
         patch.object(text_named_pipe, "remove_pipe"),
         patch.object(text_named_pipe.os, "pipe", return_value=(-1, -1)),
-        patch.object(text_named_pipe.os, "open", return_value=3),
-        patch.object(text_named_pipe.os, "fdopen", return_value=MagicMock()),
+        patch.object(text_named_pipe, "open_pipe", return_value=-1),
     ):
         client = ToolClient(name)
     return client

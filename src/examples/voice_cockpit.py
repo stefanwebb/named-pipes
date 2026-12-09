@@ -529,7 +529,9 @@ class VoiceCockpit(App):
         self, source: str, name: str, detail: str = "", outgoing: bool = False
     ) -> None:
         line = Text()
-        line.append(datetime.now().strftime("%H:%M:%S.%f")[:-3] + "  ", style="dim")
+        line.append(
+            datetime.now().astimezone().strftime("%H:%M:%S.%f")[:-3] + "  ", style="dim"
+        )
         line.append(f"{source:<5}", style=SOURCE_STYLES.get(source, "white"))
         line.append(f"{name:<15}", style="bold dim" if outgoing else "bold")
         line.append(f" {detail}", style="dim" if outgoing else "")

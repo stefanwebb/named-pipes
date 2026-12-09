@@ -140,7 +140,7 @@ def sound_card(monkeypatch):
 
 
 def _server(**overrides):
-    name = f"tts-ring-test-{os.getpid()}-{next(_names)}"
+    name = f"tts-ring-test{os.getpid()}n{next(_names)}"
     cfg = {"name": name, "model": "sine", "verbose": False}
     cfg.update(overrides)
     server = TTSServer(TTSConfig(**cfg))

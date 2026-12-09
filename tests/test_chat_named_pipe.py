@@ -74,8 +74,8 @@ def make_chat_pipe(
     with (
         patch.object(text_named_pipe, "ensure_pipe"),
         patch.object(text_named_pipe.os, "pipe", return_value=(-1, -1)),
-        patch.object(text_named_pipe.os, "open", return_value=3),
-        patch.object(text_named_pipe.os, "fdopen", return_value=MagicMock()),
+        patch.object(text_named_pipe, "open_pipe", return_value=-1),
+        patch("named_pipes.tools.server.acquire_server_lock"),
         patch(
             "named_pipes.tools.server.scan_pipes",
             return_value={"connected": [], "orphaned": []},

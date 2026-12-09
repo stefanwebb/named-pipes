@@ -7,15 +7,20 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 
 """
 
+import logging
 import os
 import select
 import struct
-import sys
 import threading
 from abc import ABC, abstractmethod
 
+from named_pipes.errors import FrameTooLargeError, ServerNotFoundError
+from named_pipes.paths import client_pipe_path
+from named_pipes.pipes.subscribers import SubscriberTable
 from named_pipes.pipes.text import Role
-from named_pipes.utils import ensure_pipe, remove_pipe, write_all
+from named_pipes.utils import ensure_pipe, open_pipe, remove_pipe
+
+log = logging.getLogger(__name__)
 
 
 class DataNamedPipe(ABC):
@@ -42,96 +47,73 @@ class DataNamedPipe(ABC):
     #: it up as dead. See ``TextNamedPipe.SEND_TIMEOUT_S``.
     SEND_TIMEOUT_S = 2.0
 
+    #: Largest frame accepted, in bytes. The length prefix comes off the wire:
+    #: without a limit, eight stray bytes could ask for a 4 GiB buffer.
+    MAX_FRAME_BYTES = 256 * 1024 * 1024
+
     def __init__(
         self,
         pipe_name: str = "/tmp/pipe_data",
         role: Role = Role.SERVER,
         pid: int | None = None,
     ):
+        self._data_closed = True  # until construction succeeds
         self._data_role = role
         self._pid = pid if pid is not None else os.getpid()
-        self._data_stop_r, self._data_stop_w = os.pipe()
         self._data_listener_thread: threading.Thread | None = None
+        self._data_pipe_name = pipe_name
+        self._data_subscriber_table = SubscriberTable(
+            lambda: self.SEND_TIMEOUT_S, "data subscriber"
+        )
+        #: pid -> (path, file descriptor) of each subscriber's pipe (servers).
+        self._data_subscribers = self._data_subscriber_table.entries
         # Keeps the subscriber table and each frame whole when handlers and
         # worker threads send at the same time.
-        self._data_send_lock = threading.RLock()
+        self._data_send_lock = self._data_subscriber_table.lock
+        self._data_owned_pipes: list[str] = []
+        self._data_send = None
 
-        self._data_closed = False
-        self._data_pipe_name = pipe_name
         if role is Role.SERVER:
             ensure_pipe(pipe_name)
-            self._data_recv = os.fdopen(
-                os.open(pipe_name, os.O_RDWR), "rb", buffering=0
-            )
-            self._data_owned_pipes = [pipe_name]
-            #: pid -> (path, file descriptor) of each subscriber's pipe.
-            self._data_subscribers: dict[int, tuple[str, int]] = {}
+            self._data_owned_pipes.append(pipe_name)
+            self._data_recv = os.fdopen(open_pipe(pipe_name), "rb", buffering=0)
         else:
-            downstream = f"{pipe_name}-{self._pid}"
+            downstream = client_pipe_path(pipe_name, self._pid)
             ensure_pipe(downstream)
-            self._data_owned_pipes = [downstream]
-            self._data_recv = os.fdopen(
-                os.open(downstream, os.O_RDWR), "rb", buffering=0
-            )
+            self._data_owned_pipes.append(downstream)
+            self._data_recv = os.fdopen(open_pipe(downstream), "rb", buffering=0)
             try:
-                self._data_send = os.fdopen(
-                    os.open(pipe_name, os.O_RDWR), "wb", buffering=0
-                )
+                self._data_send = os.fdopen(open_pipe(pipe_name), "wb", buffering=0)
             except FileNotFoundError:
                 self._data_recv.close()
                 remove_pipe(downstream)
-                print(
-                    f"Error: server pipe '{pipe_name}' not found. Is the server running?"
-                )
-                raise SystemExit(1)
+                raise ServerNotFoundError(pipe_name) from None
+        self._data_stop_r, self._data_stop_w = os.pipe()
+        self._data_closed = False
 
     # --- subscribe / unsubscribe (server only) ---
 
     def subscribe(self, pid: int, filepath: str | None = None):
-        """Add a downstream pipe for *pid*.  Opens ``<filepath>-<pid>``."""
+        """Start sending to client *pid*, on the pipe ``<filepath>-<pid>``.
+
+        The client creates that pipe before it asks to subscribe; a pipe that
+        is not there raises ``FileNotFoundError``.
+        """
         if self._data_role is not Role.SERVER:
             raise RuntimeError("subscribe is only available on servers")
-        path = f"{filepath or self._data_pipe_name}-{pid}"
-        ensure_pipe(path)
-        # Non-blocking: a subscriber that stops reading must not stop the server.
-        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
-        with self._data_send_lock:
-            self._drop_data(pid)  # subscribing again replaces the old pipe
-            self._data_subscribers[pid] = (path, fd)
+        self._data_subscriber_table.add(
+            pid, client_pipe_path(filepath or self._data_pipe_name, pid)
+        )
 
     def unsubscribe(self, pid: int):
-        """Remove the downstream pipe for *pid* and clean up."""
+        """Close the downstream pipe for *pid* on the server side.
+
+        The pipe stays where it is: the client created it, still holds it
+        open, and may subscribe again.
+        """
         if self._data_role is not Role.SERVER:
             raise RuntimeError("unsubscribe is only available on servers")
-        with self._data_send_lock:
-            path = self._drop_data(pid)
-        if path is not None:
-            remove_pipe(path)
-
-    def _drop_data(self, pid: int) -> str | None:
-        """Forget subscriber *pid*, if it is one; return its pipe's path."""
-        subscriber = self._data_subscribers.pop(pid, None)
-        if subscriber is None:
-            return None
-        try:
-            os.close(subscriber[1])
-        except OSError:
-            pass
-        return subscriber[0]
-
-    def _deliver_data(self, pid: int, frame: bytes) -> None:
-        """Write *frame* to subscriber *pid*, or give the subscriber up."""
-        subscriber = self._data_subscribers.get(pid)
-        if subscriber is None:
-            return
-        if not write_all(subscriber[1], frame, self.SEND_TIMEOUT_S):
-            self._drop_data(pid)
-            print(
-                f"[named-pipes] dropped data subscriber {pid}: it has not read "
-                f"its pipe for {self.SEND_TIMEOUT_S:g} s",
-                file=sys.stderr,
-                flush=True,
-            )
+        self._data_subscriber_table.drop(pid)
 
     # --- data pipe ---
 
@@ -157,7 +139,7 @@ class DataNamedPipe(ABC):
         return bytes(buf)
 
     @staticmethod
-    def _write_all(f, frame: bytes) -> None:
+    def _write_blocking(f, frame: bytes) -> None:
         """Write the whole of *frame*, however many writes the pipe takes."""
         view = memoryview(frame)
         while view:
@@ -168,13 +150,21 @@ class DataNamedPipe(ABC):
 
         Server: reads ``[4-byte PID][4-byte length][payload]``; returns ``(pid, payload)``.
         Client: reads ``[4-byte length][payload]``; returns ``(None, payload)``.
+
+        Raises ``FrameTooLargeError`` for a length above ``MAX_FRAME_BYTES``.
+        The stream cannot be read past such a frame: nothing marks where the
+        next one starts.
         """
         if self._data_role is Role.SERVER:
             pid, length = struct.unpack(">II", self._read_exact(8))
-            return pid, self._read_exact(length)
         else:
+            pid = None
             (length,) = struct.unpack(">I", self._read_exact(4))
-            return None, self._read_exact(length)
+        if length > self.MAX_FRAME_BYTES:
+            raise FrameTooLargeError(
+                f"frame of {length} bytes exceeds the {self.MAX_FRAME_BYTES} byte limit"
+            )
+        return pid, self._read_exact(length)
 
     def send_data(self, data: bytes, pid: int | None = None):
         """Send *data* to one subscriber (*pid* given) or upstream (client).
@@ -187,14 +177,13 @@ class DataNamedPipe(ABC):
         for frames up to ``PIPE_BUF`` (512 bytes on macOS, 4096 on Linux).
         Larger frames from several clients to one server can still interleave.
         """
+        if self._data_role is Role.SERVER:
+            frame = struct.pack(">I", len(data)) + data
+            self._data_subscriber_table.send(frame, pid)
+            return
+        frame = struct.pack(">II", self._pid, len(data)) + data
         with self._data_send_lock:
-            if self._data_role is Role.SERVER:
-                frame = struct.pack(">I", len(data)) + data
-                for target in list(self._data_subscribers) if pid is None else [pid]:
-                    self._deliver_data(target, frame)
-            else:
-                frame = struct.pack(">II", self._pid, len(data)) + data
-                self._write_all(self._data_send, frame)
+            self._write_blocking(self._data_send, frame)
 
     def broadcast_data(self, data: bytes):
         """Send *data* to all subscribers (server only convenience alias)."""
@@ -213,11 +202,9 @@ class DataNamedPipe(ABC):
 
     def stop_data(self):
         """Unblock the listen_data() loop."""
-        if not hasattr(self, "_data_stop_w"):
-            return
         try:
             os.write(self._data_stop_w, b"\x00")
-        except OSError:
+        except (OSError, AttributeError):
             pass
 
     def listen_data(self) -> threading.Event:
@@ -239,7 +226,14 @@ class DataNamedPipe(ABC):
                         pid, data = self.recv_data()
                     except InterruptedError:
                         break  # stopped while a frame was arriving
-                    self.data_handler_fn(data, pid)
+                    except FrameTooLargeError as exc:
+                        # The stream is out of step and cannot be resynchronised.
+                        log.error("data listener stopped: %s", exc)
+                        break
+                    try:
+                        self.data_handler_fn(data, pid)
+                    except Exception:
+                        log.exception("data handler failed")
             finally:
                 done.set()
 
@@ -247,19 +241,18 @@ class DataNamedPipe(ABC):
         self._data_listener_thread.start()
         return done
 
-    def _close_data(self):
-        if not hasattr(self, "_data_closed") or self._data_closed:
+    def close_data(self):
+        """Stop listening, close every pipe and remove the ones we created."""
+        if getattr(self, "_data_closed", True):
             return
         self._data_closed = True
         self.stop_data()
-        if self._data_listener_thread is not None:
-            self._data_listener_thread.join()
-            self._data_listener_thread = None
+        thread, self._data_listener_thread = self._data_listener_thread, None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join()
         self._data_recv.close()
-        if self._data_role is Role.SERVER:
-            for pid in list(self._data_subscribers):
-                self.unsubscribe(pid)
-        elif hasattr(self, "_data_send"):
+        self._data_subscriber_table.clear()
+        if self._data_send is not None:
             self._data_send.close()
         for fd in (self._data_stop_r, self._data_stop_w):
             try:
@@ -269,8 +262,12 @@ class DataNamedPipe(ABC):
         for path in self._data_owned_pipes:
             remove_pipe(path)
 
+    def _close_data(self):
+        """Deprecated spelling of :meth:`close_data`."""
+        self.close_data()
+
     def __enter__(self):
         return self
 
     def __exit__(self, *_):
-        self._close_data()
+        self.close_data()
