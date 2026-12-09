@@ -123,15 +123,16 @@ public class ToolClientTests : IDisposable
     public void EventReceived_FiresForEveryEvent()
     {
         using var client = Connect();
-        var names = new List<string>();
+        // EventReceived fires after the event's own handler, so wait for it
+        // here and not for the handler.
+        using var seen = new ManualResetEventSlim(false);
         client.EventReceived += (_, e) =>
         {
-            lock (names)
-                names.Add(e.Event);
+            if (e.Event == "pong")
+                seen.Set();
         };
-        Ask(client, "ping", "pong");
-        lock (names)
-            Assert.Contains("pong", names);
+        client.SendCommand("ping");
+        Assert.True(seen.Wait(Timeout), "EventReceived did not fire for 'pong'");
     }
 
     [Fact]
