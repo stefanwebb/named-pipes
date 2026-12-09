@@ -505,6 +505,18 @@ def test_healthy_servers_are_not_reported_down(fast_health):
     _with_servers("h", scenario)
 
 
+async def _say(world, sentence: str) -> None:
+    """Have the scripted user speak, without stopping the app while they do.
+
+    ``say`` sleeps through the sentence on the thread that calls it. Called
+    straight from a scenario that is the app's own event loop, so the health
+    check does not run meanwhile; on a slow machine the sentence outlasts
+    ``fast_health``'s half second, and every server that was only waiting to
+    be pinged is reported down.
+    """
+    await asyncio.to_thread(world.stt.say, sentence)
+
+
 def _diagnose(app, world) -> str:
     """What the app and the servers looked like, for a failed assertion."""
     from textual.widgets import RichLog
@@ -551,7 +563,7 @@ def test_a_server_that_stops_answering_is_reported_and_reconnected(fast_health):
         assert "chat" not in app.clients
 
         # The user speaks anyway: the turn is kept, and nothing waits on a reply.
-        world.stt.say("Are you still there?")
+        await _say(world, "Are you still there?")
         assert await _until(pilot, lambda: len(app.history) == 1)
         assert app.assistant is None
 
@@ -564,7 +576,7 @@ def test_a_server_that_stops_answering_is_reported_and_reconnected(fast_health):
         assert app.phase() == "listening"
 
         # The conversation carries on, with the unanswered turn in the context.
-        world.stt.say("What can you do?")
+        await _say(world, "What can you do?")
         replied = lambda: any(t.role == "assistant" and t.text for t in app.turns)
         assert await _until(pilot, replied, 10), _diagnose(app, world)
         assert [m["role"] for m in app.history[:2]] == ["user", "user"]
