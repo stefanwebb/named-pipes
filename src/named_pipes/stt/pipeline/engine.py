@@ -29,6 +29,7 @@ including the pauses, so a mid-turn pause never splits the transcript.
 from __future__ import annotations
 
 import collections
+import logging
 import queue
 import threading
 import time
@@ -38,6 +39,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from pydantic import BaseModel, Field
 
+from named_pipes.logs import enable_console_logging
 from named_pipes.pipes.ring import StreamClock
 from named_pipes.stt.pipeline import registry
 from named_pipes.stt.pipeline.base import (
@@ -54,6 +56,8 @@ from named_pipes.stt.pipeline.base import (
     ms_to_samples,
     tokens_to_words,
 )
+
+log = logging.getLogger(__name__)
 
 
 class PipelineConfig(BaseModel):
@@ -216,6 +220,8 @@ class VoicePipeline:
         self.config = config or PipelineConfig()
         self.listener = listener or PipelineListener()
         self.verbose = verbose
+        if verbose:
+            enable_console_logging(verbose=True)
         # Pre-built components (tests, custom code) win over the registry.
         self._injected = dict(components or {})
         self.asr: StreamingASR | None = None
@@ -302,6 +308,11 @@ class VoicePipeline:
         self._loaded = True
         self._log(f"pipeline loaded in {time.perf_counter() - t0:.1f}s")
         self._reset_stream_state()
+
+    @property
+    def loaded(self) -> bool:
+        """True once :meth:`load` has built every component."""
+        return self._loaded
 
     def describe(self) -> dict:
         def d(comp):
@@ -402,7 +413,7 @@ class VoicePipeline:
 
     def _log(self, msg: str) -> None:
         if self.verbose:
-            print(f"[pipeline] {msg}", flush=True)
+            log.info("%s", msg)
 
     # ------------------------------------------------------------------
     # Audio in

@@ -9,3 +9,4 @@ obj/
 .worktrees/
 .venv/
 uv.lock
+build/

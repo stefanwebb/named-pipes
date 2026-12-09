@@ -1,0 +1,33 @@
+name: C# Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.x"
+
+      # The client is tested against a real Python ToolServer
+      # (tests/tool_stub_server.py), started with `python3`.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the Python package
+        run: python3 -m pip install -e .
+
+      - name: Build
+        run: dotnet build named-pipes.sln
+
+      - name: Run tests
+        run: dotnet test named-pipes.sln --no-build

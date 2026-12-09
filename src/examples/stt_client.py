@@ -20,7 +20,7 @@ import sys
 import threading
 
 from named_pipes.tools.client import ToolClient
-from named_pipes.utils import _is_fifo_connected
+from named_pipes.utils import server_is_running
 
 # States in which the mic is already open — set/list_devices and start are
 # skipped so a second client can attach to a session another process started.
@@ -52,8 +52,7 @@ class _LinePrinter:
 
 
 def main() -> None:
-    pipe_path = "/tmp/tool-stt"
-    if not _is_fifo_connected(pipe_path):
+    if not server_is_running("stt"):
         print(
             "STT server not running. Start it first with:\n  cpipe --serve stt",
             file=sys.stderr,

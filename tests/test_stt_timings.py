@@ -195,7 +195,7 @@ def test_server_sends_asr_words_tagged_with_their_source():
         )
         server._emit_words([WordTiming("hello", 0.12, 0.41)], "hello", 100.0)
     finally:
-        server._close()
+        server.close()
     (ev1, kw1), (ev2, kw2) = sent
     assert ev1 == ev2 == "speech"
     assert kw1["words_source"] == "asr" and kw2["words_source"] == "aligner"

@@ -19,30 +19,30 @@ chat_blocking
     Non-streaming inference.  The server sends a single
     ``{"event": "reply", "text": "<full text>"}`` event when generation
     is complete.
+
+Requests are answered one at a time, in the order they arrive: the model is
+loaded and run on a single worker thread. A request that carries ``req_id``
+has it echoed in every event that answers it. A request that fails is
+answered with an ``error`` event (and, for ``chat``, the ``done`` sentinel),
+so a client is never left waiting.
 """
 
-import json
+import logging
 import platform
-import sys
-import threading
+from collections.abc import Callable
 from enum import Enum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from named_pipes.tools.server import ToolServer, ToolState
-from named_pipes.utils import install_hint
+from named_pipes.chat.backends import Backend, ChatBackend, create_backend
+from named_pipes.tools.model_server import ModelServer, ModelWorker
 
+log = logging.getLogger(__name__)
 
-class Backend(Enum):
-    TRANSFORMERS = "transformers"
-    VLLM = "vllm"
-    VLLM_MLX = "vllm_mlx"
-    MLX_LM = "mlx_lm"
+__all__ = ["Backend", "ChatConfig", "ChatServer", "ChatState"]
 
 
 class ChatState(Enum):
-    RUNNING = ToolState.RUNNING.value
-    STOPPING = ToolState.STOPPING.value
     LOADING = "loading"
     IDLE = "idle"
     INFERRING = "inferring"
@@ -55,26 +55,21 @@ class ChatConfig(BaseModel):
     backend: Backend = Backend.MLX_LM if platform.system() == "Darwin" else Backend.VLLM
     description: str = "🤖 LLM chat server over a named pipe."
     help_text: str | None = None
-    backend_kwargs: dict = {"max_tokens": 4096}
+    backend_kwargs: dict = Field(default_factory=lambda: {"max_tokens": 4096})
     # Passed to the tokenizer's chat template, e.g. {"enable_thinking": False}
     # to stop a reasoning model from streaming its scratchpad.
-    template_kwargs: dict = {}
+    template_kwargs: dict = Field(default_factory=dict)
     verbose: bool = True
 
 
-class ChatServer(ToolServer):
+class ChatServer(ModelServer):
     """ToolServer subclass that serves LLM chat inference.
 
-    Supports two backends selectable via the ``backend`` parameter:
-
-    * ``Backend.VLLM`` (default) — uses vLLM; extra kwargs are forwarded to
-      ``SamplingParams`` (e.g. ``temperature=0.7``, ``max_tokens=512``).
-    * ``Backend.TRANSFORMERS`` — uses HuggingFace Transformers; extra kwargs
-      are forwarded to ``model.generate``
-      (e.g. ``max_new_tokens=256``, ``do_sample=True``).
-
-    Backend libraries are imported lazily inside ``__init__`` so that the
+    The backend is chosen with ``ChatConfig.backend`` (see
+    ``named_pipes.chat.backends``): vLLM, MLX-LM or Hugging Face
+    Transformers. Its framework is imported when the model loads, so the
     module can be loaded on platforms where only one backend is installed.
+    Pass *backend* to inject a ready-made (unloaded) one, e.g. in tests.
 
     ``chat`` command (streaming)::
 
@@ -90,280 +85,147 @@ class ChatServer(ToolServer):
     Replies with a single ``{"event": "reply", "text": "<full text>"}`` event.
     """
 
-    def __init__(self, config: ChatConfig | None = None):
+    kind = "chat"
+    loading_state = ChatState.LOADING
+    ready_state = ChatState.IDLE
+    error_state = ChatState.ERROR
+
+    def __init__(
+        self, config: ChatConfig | None = None, backend: ChatBackend | None = None
+    ):
         config = config if config is not None else ChatConfig()
         super().__init__(
             config.name,
             description=config.description,
             help_text=config.help_text,
+            verbose=config.verbose,
         )
-        self._verbose = config.verbose
-        self._model_ready = threading.Event()
-        self._load_error: str | None = None
-        self._template_kwargs = dict(config.template_kwargs)
-        self.set_state(ChatState.LOADING)
+        self.config = config
+        self.backend = backend or create_backend(
+            config.backend, config.model, config.backend_kwargs, config.template_kwargs
+        )
 
-        # Register handlers immediately so the listener can serve pings/state
-        # queries while the model loads in the background.
+        # Registered before the model is there, so a request made while it
+        # loads waits its turn behind the load instead of being refused.
         self.handler("chat")(self._handle_chat)
         self.handler("chat_blocking")(self._handle_chat_blocking)
 
-        def _load():
-            try:
-                match config.backend:
-                    case Backend.VLLM:
-                        self._init_vllm(config.model, **config.backend_kwargs)
-                    case Backend.TRANSFORMERS:
-                        self._init_transformers(config.model, **config.backend_kwargs)
-                    case Backend.MLX_LM:
-                        self._init_mlx_lm(config.model, **config.backend_kwargs)
-                    case _:
-                        raise ValueError(f"unknown backend: {config.backend!r}")
-                self.set_state(ChatState.IDLE)
-            except Exception as exc:
-                self._load_error = install_hint(exc, "chat") or str(exc)
-                print(
-                    f"[CHAT] model failed to load: {self._load_error}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                self.set_state(ChatState.ERROR)
-                # Nothing can reload the model, so a server left running here
-                # would only ever answer with this error. Stop the listener;
-                # `listen()`'s event is set and the caller can exit.
-                self.stop()
-            finally:
-                self._model_ready.set()
-
-        threading.Thread(target=_load, daemon=True).start()
+        self.set_state(ChatState.LOADING)
+        # One thread loads the model and runs every request: MLX keeps GPU
+        # state per thread, and no backend wants two generations at once.
+        self._worker = ModelWorker(
+            f"{config.name}-model",
+            self.backend.load,
+            self._load_succeeded,
+            self._load_failed,
+        )
+        self._worker.start()
 
     def _list_interfaces(self) -> list[str]:
-        return super()._list_interfaces() + ["chat"]
+        return [*super()._list_interfaces(), "chat"]
+
+    def _get_config(self) -> dict:
+        return {
+            "model": self.config.model,
+            "backend": self.config.backend.value,
+            "backend_kwargs": self.config.backend_kwargs,
+            "template_kwargs": self.config.template_kwargs,
+        }
+
+    def wait_idle(self, timeout: float | None = None) -> bool:
+        """Block until every request received so far has been answered."""
+        return self._worker.wait_idle(timeout)
 
     # -----------------------------------------------------------------------
     # Verbose logging
     # -----------------------------------------------------------------------
 
     def msg_handler_fn(self, msg: dict, pid: int | None):
-        if self._verbose and msg.get("cmd") != "ping":
-            print(f">> {json.dumps(msg)}", flush=True)
+        self._trace(">>", msg.get("cmd"), msg)
         super().msg_handler_fn(msg, pid)
 
     def send_event(self, event: str, pid: int | None = None, **kwargs):
-        if self._verbose and event != "pong":
-            print(f"<< {json.dumps({'event': event, **kwargs})}", flush=True)
+        self._trace("<<", event, {"event": event, **kwargs})
         super().send_event(event, pid, **kwargs)
-
-    @property
-    def load_error(self) -> str | None:
-        """Why the model failed to load, or ``None``. The server stops when it does."""
-        return self._load_error
 
     # -----------------------------------------------------------------------
     # Command handlers
     # -----------------------------------------------------------------------
+
     def _handle_chat(self, msg: dict, pid: int | None):
-        # Run inference on a separate thread so the listener loop is not
-        # blocked while tokens are being streamed back to the client.
-        # TODO: two overlapping chat requests from the same client could
-        # interleave their chunks on the downstream pipe — add per-client
-        # request sequencing in a future version.
-        messages = msg.get("messages", [])
-
-        def _run():
-            self._model_ready.wait()
-            if self._load_error:
-                self.send_event(
-                    "error", pid, message=f"model failed to load: {self._load_error}"
-                )
-                return
-            self._infer_stream(messages, pid)
-
-        threading.Thread(target=_run, daemon=True).start()
+        messages, tag = self._request_fields(msg, pid)
+        if messages is not None:
+            self._worker.submit(lambda: self._run_stream(messages, pid, tag))
 
     def _handle_chat_blocking(self, msg: dict, pid: int | None):
-        if not self._model_ready.is_set():
-            self.send_event("error", pid, message="model is still loading")
-            return
-        if self._load_error:
-            self.send_event(
-                "error", pid, message=f"model failed to load: {self._load_error}"
-            )
-            return
+        messages, tag = self._request_fields(msg, pid)
+        if messages is not None:
+            self._worker.submit(lambda: self._run_blocking(messages, pid, tag))
+
+    def _request_fields(self, msg: dict, pid: int | None):
+        """``(messages, reply fields)`` of a request; ``(None, _)`` if refused.
+
+        The reply fields carry the request's ``req_id``, if it has one, to
+        every event that answers it: those are sent from the worker thread,
+        long after the handler has returned.
+        """
+        tag = self.request_tag(msg)
         messages = msg.get("messages", [])
-
-        def _run():
-            self.set_state(ChatState.INFERRING)
-            try:
-                reply = self._infer(messages)
-            except Exception:
-                self.set_state(ChatState.ERROR)
-                raise
-            self.send_event("reply", pid, text=reply)
-            self.set_state(ChatState.IDLE)
-
-        threading.Thread(target=_run, daemon=True).start()
-
-    # -----------------------------------------------------------------------
-    # Streaming helpers
-    # -----------------------------------------------------------------------
-
-    def _send_chunk(self, text: str, pid: int | None):
-        """Send one streaming chunk to *pid*."""
-        self.send_event("token", pid, text=text, done=False)
-
-    def _send_stream_done(self, pid: int | None):
-        """Send the end-of-stream sentinel to *pid*."""
-        self.send_event("token", pid, text="", done=True)
-
-    # -----------------------------------------------------------------------
-    # Backend initialisation
-    # -----------------------------------------------------------------------
-
-    def _init_vllm(self, model: str, **sampling_kwargs):
-        from vllm import LLM, SamplingParams
-
-        self._llm = LLM(model=model)
-        self._sampling_params = SamplingParams(**sampling_kwargs)
-
-        def infer(messages):
-            extra = {}
-            if self._template_kwargs:
-                extra["chat_template_kwargs"] = self._template_kwargs
-            outputs = self._llm.chat(messages, self._sampling_params, **extra)
-            return outputs[0].outputs[0].text
-
-        self._infer = infer
-
-        # vLLM's synchronous LLM class does not expose token-level streaming;
-        # fall back to returning the full response as a single chunk.
-        def infer_stream(messages, pid):
-            self.set_state(ChatState.INFERRING)
-            try:
-                text = infer(messages)
-                self._send_chunk(text, pid)
-                self._send_stream_done(pid)
-            except Exception:
-                self.set_state(ChatState.ERROR)
-                raise
-            self.set_state(ChatState.IDLE)
-
-        self._infer_stream = infer_stream
-
-    def _init_mlx_lm(self, model: str, **generation_kwargs):
-        from mlx_lm import generate, load, stream_generate
-
-        self._model, self._tokenizer = load(model)
-
-        # Remap HuggingFace-style kwargs to mlx_lm conventions.
-        if "max_new_tokens" in generation_kwargs:
-            generation_kwargs.setdefault(
-                "max_tokens", generation_kwargs.pop("max_new_tokens")
+        if not isinstance(messages, list) or not all(
+            isinstance(m, dict) for m in messages
+        ):
+            self.reply(
+                pid, "error", message="'messages' must be a list of objects", **tag
             )
-        generation_kwargs.pop("do_sample", None)
-        self._generation_kwargs = generation_kwargs
-
-        def _prompt(messages):
-            return self._tokenizer.apply_chat_template(
-                messages,
-                tokenize=False,
-                add_generation_prompt=True,
-                **self._template_kwargs,
+            return None, tag
+        if self._load_error is not None:
+            self.reply(
+                pid, "error", message=f"model failed to load: {self._load_error}", **tag
             )
+            return None, tag
+        return messages, tag
 
-        def infer(messages):
-            return generate(
-                self._model,
-                self._tokenizer,
-                prompt=_prompt(messages),
-                **generation_kwargs,
+    # -----------------------------------------------------------------------
+    # Inference (worker thread)
+    # -----------------------------------------------------------------------
+
+    def _run_stream(self, messages: list[dict], pid: int | None, tag: dict) -> None:
+        def stream():
+            for chunk in self.backend.stream(messages):
+                self.reply(pid, "token", text=chunk, done=False, **tag)
+
+        self._run(stream, pid, tag)
+        # Always: a client reads until the sentinel, whatever happened before it.
+        self.reply(pid, "token", text="", done=True, **tag)
+
+    def _run_blocking(self, messages: list[dict], pid: int | None, tag: dict) -> None:
+        def generate():
+            self.reply(pid, "reply", text=self.backend.generate(messages), **tag)
+
+        self._run(generate, pid, tag)
+
+    def _run(self, inference: Callable[[], None], pid: int | None, tag: dict) -> None:
+        """Run one request, reporting the state around it and any failure to *pid*."""
+        if self._load_error is not None:
+            self.reply(
+                pid, "error", message=f"model failed to load: {self._load_error}", **tag
             )
-
-        self._infer = infer
-
-        def infer_stream(messages, pid):
-            self.set_state(ChatState.INFERRING)
-            try:
-                for response in stream_generate(
-                    self._model,
-                    self._tokenizer,
-                    prompt=_prompt(messages),
-                    **generation_kwargs,
-                ):
-                    if response.text:
-                        self._send_chunk(response.text, pid)
-                self._send_stream_done(pid)
-            except Exception:
-                self.set_state(ChatState.ERROR)
-                raise
+            return
+        self.set_state(ChatState.INFERRING)
+        try:
+            inference()
+        except Exception as exc:
+            log.exception("%s: inference failed", self._tool_name)
+            self.reply(pid, "error", message=f"{type(exc).__name__}: {exc}", **tag)
+        finally:
             self.set_state(ChatState.IDLE)
 
-        self._infer_stream = infer_stream
+    # -----------------------------------------------------------------------
+    # Cleanup
+    # -----------------------------------------------------------------------
 
-    def _init_transformers(self, model: str, **generation_kwargs):
-        import torch
-        from transformers import (
-            AutoModelForCausalLM,
-            AutoTokenizer,
-            TextIteratorStreamer,
-        )
-
-        if torch.backends.mps.is_available():
-            device = "mps"
-        elif torch.cuda.is_available():
-            device = "cuda"
-        else:
-            device = "cpu"
-
-        self._tokenizer = AutoTokenizer.from_pretrained(model)
-        self._model = AutoModelForCausalLM.from_pretrained(model).to(device)
-        self._device = device
-        self._generation_kwargs = generation_kwargs
-
-        def infer(messages):
-            encoded = self._tokenizer.apply_chat_template(
-                messages,
-                tokenize=True,
-                add_generation_prompt=True,
-                return_tensors="pt",
-                return_dict=True,
-                **self._template_kwargs,
-            ).to(device)
-            prompt_len = encoded["input_ids"].shape[-1]
-            output_ids = self._model.generate(**encoded, **generation_kwargs)
-            new_tokens = output_ids[0][prompt_len:]
-            return self._tokenizer.decode(new_tokens, skip_special_tokens=True)
-
-        self._infer = infer
-
-        def infer_stream(messages, pid):
-            self.set_state(ChatState.INFERRING)
-            try:
-                encoded = self._tokenizer.apply_chat_template(
-                    messages,
-                    tokenize=True,
-                    add_generation_prompt=True,
-                    return_tensors="pt",
-                    return_dict=True,
-                    **self._template_kwargs,
-                ).to(device)
-                streamer = TextIteratorStreamer(
-                    self._tokenizer,
-                    skip_prompt=True,
-                    skip_special_tokens=True,
-                )
-                gen_kwargs = {**encoded, **generation_kwargs, "streamer": streamer}
-                thread = threading.Thread(
-                    target=self._model.generate, kwargs=gen_kwargs, daemon=True
-                )
-                thread.start()
-                for chunk in streamer:
-                    if chunk:
-                        self._send_chunk(chunk, pid)
-                self._send_stream_done(pid)
-            except Exception:
-                self.set_state(ChatState.ERROR)
-                raise
-            self.set_state(ChatState.IDLE)
-
-        self._infer_stream = infer_stream
+    def close(self):
+        worker = getattr(self, "_worker", None)
+        if worker is not None:
+            worker.stop()
+        super().close()

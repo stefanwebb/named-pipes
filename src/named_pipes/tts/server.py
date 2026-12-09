@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import base64
 import itertools
-import sys
+import logging
 import threading
 import time
 from dataclasses import dataclass, field
@@ -43,7 +43,7 @@ import numpy as np
 from pydantic import BaseModel, field_validator, model_validator
 
 from named_pipes.pipes.ring import SharedAudioRing, ring_path
-from named_pipes.tools.server import ToolServer, ToolState
+from named_pipes.tools.model_server import ModelServer
 from named_pipes.tts.audio import NullPlayer, SpeakerPlayer
 from named_pipes.tts.backends import create_backend
 from named_pipes.tts.backends.base import AudioChunk, SynthesisRequest, TTSBackend
@@ -56,12 +56,11 @@ from named_pipes.tts.catalog import (
 from named_pipes.tts.chunker import TextChunker
 from named_pipes.tts.normalize import is_english, normalize_for_speech
 from named_pipes.tts.worker import Segment, SegmentStats, SynthesisWorker
-from named_pipes.utils import install_hint
+
+log = logging.getLogger(__name__)
 
 
 class TTSState(Enum):
-    RUNNING = ToolState.RUNNING.value
-    STOPPING = ToolState.STOPPING.value
     LOADING = "loading"
     IDLE = "idle"
     SYNTHESIZING = "synthesizing"
@@ -191,21 +190,27 @@ def _pcm_to_b64(pcm: np.ndarray) -> str:
 # ---------------------------------------------------------------------------
 
 
-class TTSServer(ToolServer):
+class TTSServer(ModelServer):
     """Named-pipe TTS server with pluggable backends.
 
     Pass *backend* to inject a ready-made (unloaded) backend, e.g. in tests;
     otherwise one is created from ``config.model``.
     """
 
+    kind = "tts"
+    loading_state = TTSState.LOADING
+    ready_state = TTSState.IDLE
+    error_state = TTSState.ERROR
+
     def __init__(
         self, config: TTSConfig | None = None, backend: TTSBackend | None = None
     ):
         config = config or TTSConfig()
-        super().__init__(config.name, description=config.description)
+        super().__init__(
+            config.name, description=config.description, verbose=config.verbose
+        )
         self.config = config
         self.profile = resolve_model(config.model)
-        self._verbose = config.verbose
         self._voice = config.voice
         self._lang = config.lang
         self._speed = config.speed
@@ -225,7 +230,6 @@ class TTSServer(ToolServer):
         self._idle_timer: threading.Timer | None = None
         self._is_speaking = False
         self._ring: SharedAudioRing | None = None
-        self._state_value = TTSState.LOADING
 
         for cmd, fn in {
             "text": self._handle_text,
@@ -291,12 +295,12 @@ class TTSServer(ToolServer):
     # -----------------------------------------------------------------------
 
     def _log(self, text: str, force: bool = False) -> None:
-        if self._verbose or force:
-            print(f"[TTS] {text}", file=sys.stderr if force else sys.stdout, flush=True)
+        """Log *text*: a warning if *force* (always shown), else informational."""
+        log.log(logging.WARNING if force else logging.INFO, "%s", text)
 
     def _set_tts_state(self, state: TTSState) -> None:
-        if state is not self._state_value or state is TTSState.LOADING:
-            self._state_value = state
+        """Change state, telling subscribers only when it is a change."""
+        if state is not self._state or state is TTSState.LOADING:
             self.set_state(state)
 
     def _list_interfaces(self) -> list[str]:
@@ -320,11 +324,6 @@ class TTSServer(ToolServer):
             "playback_ring": self._ring.path if self._ring is not None else None,
         }
 
-    def wait_until_ready(self, timeout: float | None = None) -> bool:
-        """Block until the model has loaded (or failed). True if loaded."""
-        self._worker.ready.wait(timeout)
-        return self._worker.ready.is_set() and self._worker.load_error is None
-
     @property
     def worker(self) -> SynthesisWorker:
         return self._worker
@@ -343,7 +342,7 @@ class TTSServer(ToolServer):
             self._player.start(rate)
         self._open_playback_ring(rate)
         self._log(f"Ready: {self.profile.alias} at {rate} Hz.")
-        self._set_tts_state(TTSState.IDLE)
+        self._load_succeeded()
 
     def _open_playback_ring(self, rate: int) -> None:
         """Publish what the speakers play, if there are speakers."""
@@ -363,12 +362,12 @@ class TTSServer(ToolServer):
         self._log(f"Publishing playback to {ring.path}.")
 
     def _on_error(self, where: str, exc: BaseException) -> None:
-        hint = install_hint(exc, "tts") if where == "load" else None
-        message = f"{where} failed: {hint or f'{type(exc).__name__}: {exc}'}"
-        self._log(message, force=True)
         if where == "load":
-            self._set_tts_state(TTSState.ERROR)
-        self.send_event("error", message=message)
+            self._load_failed(exc)
+            return
+        message = f"{where} failed: {type(exc).__name__}: {exc}"
+        self._log(message, force=True)
+        self.broadcast("error", message=message)
 
     def _on_segment_start(self, seg: Segment) -> None:
         self._set_tts_state(TTSState.SYNTHESIZING)
@@ -391,9 +390,9 @@ class TTSServer(ToolServer):
         if self._pcm_subscribers:
             data = _pcm_to_b64(chunk.pcm)
             for pid in list(self._pcm_subscribers):
-                self.send_event(
-                    "audio",
+                self.reply(
                     pid,
+                    "audio",
                     utterance_id=seg.utterance_id,
                     sample_rate=chunk.sample_rate,
                     format="s16le",
@@ -431,7 +430,7 @@ class TTSServer(ToolServer):
             "chunks": utt.chunks,
         }
         self._last_metrics = metrics
-        self.send_event("tts_metrics", **metrics)
+        self.broadcast("tts_metrics", **metrics)
         self._set_tts_state(TTSState.IDLE)
 
     # -----------------------------------------------------------------------
@@ -440,7 +439,7 @@ class TTSServer(ToolServer):
 
     def _on_speech_start(self, utterance_id: str | None) -> None:
         self._is_speaking = True
-        self.send_event("speech_start", utterance_id=utterance_id)
+        self.broadcast("speech_start", utterance_id=utterance_id)
 
     def _on_speech_end(
         self, utterance_id: str | None, interrupted: bool, **heard
@@ -448,7 +447,7 @@ class TTSServer(ToolServer):
         self._is_speaking = False
         if not interrupted:
             self._parts.pop(utterance_id, None)
-        self.send_event(
+        self.broadcast(
             "speech_end", utterance_id=utterance_id, interrupted=interrupted, **heard
         )
 
@@ -549,8 +548,9 @@ class TTSServer(ToolServer):
         self._idle_timer.start()
 
     def _cancel_idle_timer(self) -> None:
-        if self._idle_timer is not None:
-            self._idle_timer.cancel()
+        timer = getattr(self, "_idle_timer", None)  # absent if construction failed
+        if timer is not None:
+            timer.cancel()
             self._idle_timer = None
 
     def _on_idle(self) -> None:
@@ -568,9 +568,9 @@ class TTSServer(ToolServer):
     # -----------------------------------------------------------------------
 
     def _reject_if_failed(self, pid: int | None) -> bool:
-        err = self._worker.load_error
+        err = self.load_error
         if err is not None:
-            self.send_event("error", pid, message=f"model failed to load: {err}")
+            self.reply(pid, "error", message=f"model failed to load: {err}")
             return True
         return False
 
@@ -591,10 +591,22 @@ class TTSServer(ToolServer):
         text = str(msg.get("data", msg.get("text", "")))
         if not text.strip() or self._reject_if_failed(pid):
             return
+        # Checked before anything is queued: these come off the wire.
+        uid = msg.get("id")
+        if uid is not None and not isinstance(uid, (str, int)):
+            self.reply(pid, "error", message="id must be a string")
+            return
+        speed = msg.get("speed")
+        if speed is not None:
+            try:
+                speed = float(speed)
+            except (TypeError, ValueError):
+                self.reply(pid, "error", message="speed must be a number")
+                return
         with self._lock:
             if self._current_uid is not None:
                 self._flush()
-            uid = self._new_utterance(msg.get("id"))
+            uid = self._new_utterance(None if uid is None else str(uid))
             chunker = TextChunker(
                 first_min_words=self.config.first_chunk_min_words,
                 max_chars=self.config.max_chunk_chars,
@@ -605,11 +617,11 @@ class TTSServer(ToolServer):
                     chunk,
                     voice=msg.get("voice"),
                     lang=msg.get("lang"),
-                    speed=msg.get("speed"),
+                    speed=speed,
                 )
             self._worker.end_utterance(uid)
         if pid is not None:
-            self.send_event("speaking", pid, utterance_id=uid)
+            self.reply(pid, "speaking", utterance_id=uid)
 
     def _handle_cancel(self, msg: dict, pid: int | None) -> None:
         """Stop speaking now: drop buffered text, queued work and audio."""
@@ -628,7 +640,7 @@ class TTSServer(ToolServer):
             self._on_speech_end(uid, True, **heard)
         self._set_tts_state(TTSState.IDLE)
         if pid is not None:
-            self.send_event("cancelled", pid, utterance_id=uid, **heard)
+            self.reply(pid, "cancelled", utterance_id=uid, **heard)
 
     def _handle_set_voice(self, msg: dict, pid: int | None) -> None:
         if "voice" in msg:
@@ -639,24 +651,27 @@ class TTSServer(ToolServer):
             try:
                 self._speed = float(msg["speed"])
             except (TypeError, ValueError):
-                self.send_event("error", pid, message="speed must be a number")
+                self.reply(pid, "error", message="speed must be a number")
                 return
-        self.send_event(
-            "voice",
+        self.reply(
             pid,
+            "voice",
             voice=self._voice or self.profile.default_voice,
             lang=self._lang or self.profile.default_lang,
             speed=self._speed,
         )
 
-    def _reply_async(self, fut, pid, ok_event: str, build) -> None:
+    def _reply_async(self, fut, msg: dict, pid, ok_event: str, build) -> None:
+        """Answer *msg* with *ok_event* once *fut*, a call on the worker, is done."""
+        tag = self.request_tag(msg)
+
         def wait():
             try:
                 result = fut.result(timeout=600)
             except Exception as exc:
-                self.send_event("error", pid, message=f"{type(exc).__name__}: {exc}")
+                self.reply(pid, "error", message=f"{type(exc).__name__}: {exc}", **tag)
                 return
-            self.send_event(ok_event, pid, **build(result))
+            self.reply(pid, ok_event, **build(result), **tag)
 
         threading.Thread(target=wait, daemon=True).start()
 
@@ -664,6 +679,7 @@ class TTSServer(ToolServer):
         fut = self._worker.call(lambda b: [v.to_dict() for v in b.voices()])
         self._reply_async(
             fut,
+            msg,
             pid,
             "voices",
             lambda voices: {
@@ -676,11 +692,11 @@ class TTSServer(ToolServer):
         name = msg.get("name")
         ref = msg.get("wav") or msg.get("ref_audio")
         if not name or not ref:
-            self.send_event("error", pid, message="clone_voice needs 'name' and 'wav'")
+            self.reply(pid, "error", message="clone_voice needs 'name' and 'wav'")
             return
         ref_text = msg.get("text") or msg.get("ref_text")
         fut = self._worker.call(lambda b: b.clone_voice(name, ref, ref_text).to_dict())
-        self._reply_async(fut, pid, "voice_cloned", lambda v: {"voice": v})
+        self._reply_async(fut, msg, pid, "voice_cloned", lambda v: {"voice": v})
 
     def _handle_set_output(self, msg: dict, pid: int | None) -> None:
         if pid is None:
@@ -690,27 +706,27 @@ class TTSServer(ToolServer):
                 self._pcm_subscribers.add(pid)
             else:
                 self._pcm_subscribers.discard(pid)
-        self.send_event(
-            "output",
+        self.reply(
             pid,
+            "output",
             pcm=pid in self._pcm_subscribers,
             speakers=isinstance(self._player, SpeakerPlayer),
         )
 
     def _handle_is_speaking(self, _msg: dict, pid: int | None) -> None:
-        self.send_event("is_speaking", pid, speaking=self._is_speaking)
+        self.reply(pid, "is_speaking", speaking=self._is_speaking)
 
     def _handle_get_metrics(self, _msg: dict, pid: int | None) -> None:
-        self.send_event("metrics", pid, metrics=self._last_metrics)
+        self.reply(pid, "metrics", metrics=self._last_metrics)
 
     def _handle_get_playback_ring(self, _msg: dict, pid: int | None) -> None:
         ring = self._ring
         if ring is None:
-            self.send_event("playback_ring", pid, path=None)
+            self.reply(pid, "playback_ring", path=None)
             return
-        self.send_event(
-            "playback_ring",
+        self.reply(
             pid,
+            "playback_ring",
             path=ring.path,
             sample_rate=ring.sample_rate,
             channels=ring.channels,
@@ -719,9 +735,9 @@ class TTSServer(ToolServer):
         )
 
     def _handle_list_models(self, _msg: dict, pid: int | None) -> None:
-        self.send_event(
-            "models",
+        self.reply(
             pid,
+            "models",
             models=[p.to_dict() for p in list_models()],
             current=self.profile.alias,
         )
@@ -734,12 +750,19 @@ class TTSServer(ToolServer):
         self._pcm_subscribers.discard(pid)
         super().unsubscribe(pid)
 
-    def _close(self):
+    def close(self):
+        if getattr(self, "_closed", True):
+            return
         self._cancel_idle_timer()
-        self._worker.stop()
-        self._player.close()
-        if self._ring is not None:
-            self._player.tap = None
-            self._ring.close()
-            self._ring = None
-        super()._close()
+        worker = getattr(self, "_worker", None)  # absent if construction failed
+        if worker is not None:
+            worker.stop()
+        player = getattr(self, "_player", None)
+        if player is not None:
+            player.close()
+            ring = getattr(self, "_ring", None)
+            if ring is not None:
+                player.tap = None
+                ring.close()
+                self._ring = None
+        super().close()

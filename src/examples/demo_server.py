@@ -15,10 +15,13 @@ The C# client will connect, exercise standard and custom commands, then
 send stop to shut the server down.
 """
 
+import sys
+
 from named_pipes import ToolServer
+from named_pipes.tools import launch
 
 
-def main():
+def main() -> int:
     with ToolServer(
         "demo", description="Minimal demo server for C# ToolClient testing"
     ) as server:
@@ -28,13 +31,9 @@ def main():
             name = msg.get("name", "World")
             server.send_event("greeting", pid, message=f"Hello, {name}!")
 
-        done = server.listen()
-        print("Demo server listening on /tmp/tool-demo ...")
-        done.wait()
+        # Listens until `stop`, Ctrl-C or SIGTERM, then removes the pipes.
+        return launch.serve(server, "Demo")
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("\nShutting down.")
+    sys.exit(main())

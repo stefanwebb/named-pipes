@@ -30,10 +30,10 @@ Usage:
 """
 
 import importlib
+import logging
 import os
 import re
 import threading
-import traceback
 from enum import Enum
 from pathlib import Path
 
@@ -42,7 +42,9 @@ import torch
 from pydantic import BaseModel
 
 from named_pipes.ardy.client import decode_tensor, encode_tensor
-from named_pipes.tools.server import ToolServer, ToolState
+from named_pipes.tools.model_server import ModelServer
+
+log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "nvidia/ARDY-Core-RP-20FPS-Horizon40"
 
@@ -57,8 +59,6 @@ __all__ = [
 
 
 class ArdyState(Enum):
-    RUNNING = ToolState.RUNNING.value
-    STOPPING = ToolState.STOPPING.value
     LOADING = "loading"
     IDLE = "idle"
     EVALUATING = "evaluating"
@@ -222,13 +222,23 @@ def _as_lengths(value, batch_size: int, device) -> torch.Tensor:
 # ---------------------------------------------------------------------------
 
 
-class ArdyServer(ToolServer):
-    """Named-pipe server exposing the ``ardy`` interface."""
+class ArdyServer(ModelServer):
+    """Named-pipe server exposing the ``ardy`` interface.
+
+    The model loads in the background: the server answers ``ping`` and
+    ``get_state`` ("loading") from the start, and the ``ardy`` commands are
+    registered once the weights are in.
+    """
+
+    loading_state = ArdyState.LOADING
+    ready_state = ArdyState.IDLE
+    error_state = ArdyState.ERROR
 
     def __init__(self, config: ArdyConfig):
         super().__init__(
             config.name,
             description=f"ARDY motion diffusion inference ({config.model})",
+            verbose=True,
         )
         self.config = config
         self.device = select_device(config.device)
@@ -236,23 +246,18 @@ class ArdyServer(ToolServer):
         # One command at a time. MPS is not thread-safe, and even on CUDA
         # overlapping forward passes on one model buys nothing here.
         self._eval_lock = threading.RLock()
+        self._start_loading(self._load)
 
-        self.set_state(ArdyState.LOADING)
-        print(
-            f"[ardy] loading '{config.model}' on {self.device} (no text encoder)...",
-            flush=True,
+    def _load(self) -> None:
+        log.info(
+            "loading '%s' on %s (no text encoder)...", self.config.model, self.device
         )
         # load_model never attaches a text encoder: denoise() is handed
         # text_feat by the caller, so this process never loads the 16 GB LLM.
-        self.model, self.model_cfg = load_model(config.model, device=self.device)
+        self.model, self.model_cfg = load_model(self.config.model, device=self.device)
         self._info = self._build_info()
-        print(
-            f"[ardy] ready: {self._info['model_name']} @ {self._info['fps']} fps",
-            flush=True,
-        )
-
         self._register_ardy_handlers()
-        self.set_state(ArdyState.IDLE)
+        log.info("ready: %s @ %s fps", self._info["model_name"], self._info["fps"])
 
     # --- introspection -----------------------------------------------------
 
@@ -303,16 +308,16 @@ class ArdyServer(ToolServer):
                         finally:
                             self.set_state(ArdyState.IDLE)
                 except Exception as exc:
-                    traceback.print_exc()
-                    self.send_event(
-                        "error",
+                    log.exception("%s failed", cmd)
+                    self.reply(
                         pid,
+                        "error",
                         req_id=req_id,
                         cmd=cmd,
                         message=f"{type(exc).__name__}: {exc}",
                     )
                     return
-                self.send_event(event, pid, req_id=req_id, **fields)
+                self.reply(pid, event, req_id=req_id, **fields)
 
             return fn
 

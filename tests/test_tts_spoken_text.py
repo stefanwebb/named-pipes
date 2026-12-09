@@ -139,7 +139,7 @@ def tts(request):
             yield server, client, Events(client)
     finally:
         server.stop()
-        server._close()
+        server.close()
 
 
 def test_cancel_reports_the_text_that_was_heard(manual_card, tts):

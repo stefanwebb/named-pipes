@@ -4,10 +4,13 @@ Exists to exercise the client's transport, correlation and codec end to end
 over real FIFOs, without loading any model.
 """
 
+import sys
+
 import numpy as np
 
 from named_pipes import ToolServer
 from named_pipes.ardy import decode_tensor, encode_tensor
+from named_pipes.tools import launch
 
 INFO = {
     "model_name": "ARDY-Core-RP-20FPS-Horizon40",
@@ -23,7 +26,7 @@ INFO = {
 }
 
 
-def main():
+def main() -> int:
     with ToolServer("ardy", description="Stub ARDY inference server") as server:
 
         @server.handler("model_info")
@@ -91,10 +94,13 @@ def main():
                 message="deliberate failure",
             )
 
-        done = server.listen()
-        print("stub ardy server listening on /tmp/tool-ardy", flush=True)
-        done.wait()
+        @server.handler("hang")
+        def _(msg, pid):
+            pass  # never answered: lets a client exercise its timeout
+
+        # Listens until `stop`, Ctrl-C or SIGTERM, then removes the pipes.
+        return launch.serve(server, "Stub ARDY")
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

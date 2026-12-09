@@ -12,31 +12,15 @@ Usage:
     python -m named_pipes.stt.launch '<json>'
 """
 
-import json
 import sys
 
 from named_pipes.stt.server import STTConfig, STTServer
+from named_pipes.tools import launch
 
 
-def main():
-    if len(sys.argv) < 2:
-        print(
-            "usage: python -m named_pipes.stt.launch '<config json>'", file=sys.stderr
-        )
-        sys.exit(1)
-
-    config = STTConfig(**json.loads(sys.argv[1]))
-    with STTServer(config) as server:
-        done = server.listen()
-        print(
-            f"STT server '{config.name}' listening on /tmp/tool-{config.name}",
-            flush=True,
-        )
-        done.wait()
+def main() -> int:
+    return launch.main(STTServer, STTConfig, "STT", kind="stt")
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        pass
+    sys.exit(main())

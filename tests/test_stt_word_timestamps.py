@@ -69,7 +69,7 @@ def test_align_disabled_emits_no_words():
         pipe._on_end()
         assert all("words" not in e for e in events)
     finally:
-        pipe._close()
+        pipe.close()
 
 
 def test_align_enabled_emits_absolute_words_at_speech_end():
@@ -100,7 +100,7 @@ def test_align_enabled_emits_absolute_words_at_speech_end():
         assert final["words"][0] == {"word": "hello", "start": 1000.0, "end": 1000.5}
         assert final["words"][1] == {"word": "world", "start": 1001.0, "end": 1001.5}
     finally:
-        pipe._close()
+        pipe.close()
 
 
 def test_start_eagerly_warms_aligner(monkeypatch):
@@ -113,7 +113,7 @@ def test_start_eagerly_warms_aligner(monkeypatch):
         pipe._handle_start({}, None)
         assert _wait_for(lambda: fake.warmed)
     finally:
-        pipe._close()
+        pipe.close()
 
 
 def test_start_without_align_does_not_warm(monkeypatch):
@@ -123,7 +123,7 @@ def test_start_without_align_does_not_warm(monkeypatch):
         pipe._handle_start({}, None)  # must not raise without an aligner
         assert pipe._aligner is None
     finally:
-        pipe._close()
+        pipe.close()
 
 
 def test_word_boundary_triggers_incremental_alignment():
@@ -139,7 +139,7 @@ def test_word_boundary_triggers_incremental_alignment():
         pipe._on_token(" world")  # boundary: aligns completed "hello"
         assert _wait_for(lambda: "hello" in fake.calls)
     finally:
-        pipe._close()
+        pipe.close()
 
 
 def test_align_error_degrades_without_words(monkeypatch):
@@ -159,7 +159,7 @@ def test_align_error_degrades_without_words(monkeypatch):
         time.sleep(0.3)
         assert all("words" not in e for e in events)  # never crashes, no words
     finally:
-        pipe._close()
+        pipe.close()
 
 
 def test_align_config_builds_subprocess_aligner_from_registry():
@@ -179,7 +179,7 @@ def test_align_config_builds_subprocess_aligner_from_registry():
         assert pipe._aligner._spec == ("ctc-en", None, {"star": "edges"})
         assert pipe._aligner._proc is None  # spawned lazily
     finally:
-        pipe._close()
+        pipe.close()
 
 
 def test_unknown_aligner_name_fails_at_construction():

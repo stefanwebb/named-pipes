@@ -119,6 +119,7 @@ def test_a_subscriber_that_stops_reading_does_not_block_the_server(pair, monkeyp
     server, client = pair
     monkeypatch.setattr(Collector, "SEND_TIMEOUT_S", 0.3)
     dead = 900_800  # subscribed, then gone: nobody reads its pipe
+    os.mkfifo(f"{server._data_pipe_name}-{dead}")  # left behind by the dead client
     server.subscribe(dead)
     payloads = [os.urandom(100_000) for _ in range(5)]
 

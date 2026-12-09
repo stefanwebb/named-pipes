@@ -8,11 +8,11 @@ https://creativecommons.org/licenses/by-sa/4.0/deed.en
 """
 
 import importlib.metadata
-import os
 import platform
-import threading
 from dataclasses import dataclass, field
 
+from named_pipes.errors import NamedPipesError
+from named_pipes.paths import tool_name_from_path
 from named_pipes.utils import get_version, scan_pipes
 
 
@@ -153,62 +153,44 @@ class ToolInfo:
     description: str | None = None
 
 
-def _tool_name_from_path(path: str) -> str | None:
-    """Extract tool name from /tmp/tool-{name}, ignoring per-pid pipes."""
-    basename = os.path.basename(path)
-    if not basename.startswith("tool-"):
-        return None
-    suffix = basename[len("tool-") :]
-    # per-pid downstream pipes end with -<digits>
-    parts = suffix.rsplit("-", 1)
-    if len(parts) == 2 and parts[1].isdigit():
-        return None
-    return suffix
-
-
 def _fetch_description(name: str, timeout: float = 2.0) -> str | None:
+    """Ask the server named *name* for its description; ``None`` if it does not answer."""
     from named_pipes.tools.client import ToolClient
-
-    got = threading.Event()
-    result: list[str | None] = [None]
 
     try:
         client = ToolClient(name)
-
-        @client.on("description")
-        def _(msg):
-            result[0] = msg.get("description")
-            got.set()
-
+    except (NamedPipesError, OSError):
+        return None  # gone since the scan
+    try:
         client.listen()
-        client.subscribe()
-        client.send_command("get_description")
-        got.wait(timeout=timeout)
-        client.unsubscribe()
-        client._close()
-    except Exception:
-        pass
-
-    return result[0]
+        if not client.subscribe(timeout):
+            return None  # the pipe is there but nothing reads it
+        reply = client.request("get_description", timeout=timeout)
+        try:
+            client.unsubscribe()
+        except OSError:
+            pass
+        return reply.get("description") if reply else None
+    except (NamedPipesError, OSError):
+        return None
+    finally:
+        client.close()
 
 
 def get_tools_info() -> list[ToolInfo]:
-    pipe_data = scan_pipes("/tmp", with_pids=False)
+    pipe_data = scan_pipes(with_pids=False)
     tools: list[ToolInfo] = []
-
     for entry in pipe_data["connected"]:
-        name = _tool_name_from_path(entry["path"])
+        name = tool_name_from_path(entry["path"])
         if name is None:
             continue
         description = _fetch_description(name)
         tools.append(ToolInfo(name=name, running=True, description=description))
-
     for path in pipe_data["orphaned"]:
-        name = _tool_name_from_path(path)
+        name = tool_name_from_path(path)
         if name is None:
             continue
         tools.append(ToolInfo(name=name, running=False))
-
     return sorted(tools, key=lambda t: (not t.running, t.name))
 
 

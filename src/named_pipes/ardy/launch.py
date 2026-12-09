@@ -13,27 +13,15 @@ Usage:
     python -m named_pipes.ardy.launch '{"model": "nvidia/ARDY-Core-RP-20FPS-Horizon8", "device": "mps"}'
 """
 
-import json
 import sys
 
 from named_pipes.ardy.server import ArdyConfig, ArdyServer
+from named_pipes.tools import launch
 
 
-def main():
-    config = (
-        ArdyConfig(**json.loads(sys.argv[1])) if len(sys.argv) > 1 else ArdyConfig()
-    )
-    with ArdyServer(config) as server:
-        done = server.listen()
-        print(
-            f"ARDY server '{config.name}' listening on /tmp/tool-{config.name}",
-            flush=True,
-        )
-        done.wait()
+def main() -> int:
+    return launch.main(ArdyServer, ArdyConfig, "ARDY", config_optional=True)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("\nShutting down.")
+    sys.exit(main())

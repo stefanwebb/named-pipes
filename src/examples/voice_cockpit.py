@@ -61,6 +61,7 @@ from textual.css.query import NoMatches
 from textual.message import Message
 from textual.widgets import Footer, RichLog, Static
 
+from named_pipes.paths import tool_pipe_path
 from named_pipes.tools.client import ToolClient
 from named_pipes.utils import _is_fifo_connected
 
@@ -459,7 +460,7 @@ class VoiceCockpit(App):
         name = self.names[source]
         client = None
         try:
-            if not os.path.exists(f"/tmp/tool-{name}"):
+            if not os.path.exists(tool_pipe_path(name)):
                 raise FileNotFoundError("its pipe is not there")
             if self._pipes_closed:
                 return
@@ -473,7 +474,7 @@ class VoiceCockpit(App):
         except BaseException as exc:  # includes ToolClient's SystemExit
             if client is not None:
                 try:
-                    client._close()
+                    client.close()
                 except Exception:
                     pass
             self._sink(
@@ -481,7 +482,7 @@ class VoiceCockpit(App):
             )
             return
         if self._pipes_closed:  # the app quit while this was connecting
-            client._close()
+            client.close()
             return
         self.clients[source] = client
         self._sink("app", {"event": "connected", "source": source})
@@ -500,7 +501,7 @@ class VoiceCockpit(App):
                 if source == "stt" and self.started_mic:
                     client.send_command("pause")
                 client.unsubscribe()
-                client._close()
+                client.close()
             except Exception:
                 pass
 
@@ -529,7 +530,9 @@ class VoiceCockpit(App):
         self, source: str, name: str, detail: str = "", outgoing: bool = False
     ) -> None:
         line = Text()
-        line.append(datetime.now().strftime("%H:%M:%S.%f")[:-3] + "  ", style="dim")
+        line.append(
+            datetime.now().astimezone().strftime("%H:%M:%S.%f")[:-3] + "  ", style="dim"
+        )
         line.append(f"{source:<5}", style=SOURCE_STYLES.get(source, "white"))
         line.append(f"{name:<15}", style="bold dim" if outgoing else "bold")
         line.append(f" {detail}", style="dim" if outgoing else "")
@@ -622,7 +625,7 @@ class VoiceCockpit(App):
     def _reconnect(self, source: str) -> None:
         if source in self._reconnecting or self._pipes_closed:
             return
-        if not os.path.exists(f"/tmp/tool-{self.names[source]}"):
+        if not os.path.exists(tool_pipe_path(self.names[source])):
             return  # the server has not been started again yet
         self._reconnecting.add(source)
         thread = threading.Thread(
@@ -646,7 +649,7 @@ class VoiceCockpit(App):
                 # If the server is only slow, not dead, this stops it writing
                 # to a pipe that nobody reads any more.
                 client.unsubscribe()
-                client._close()
+                client.close()
             except Exception:
                 pass
         self._tape("app", "down", f"{source}: {why}")
@@ -1311,7 +1314,7 @@ def main(argv: list[str] | None = None) -> None:
         names = world.names
     else:
         missing = [
-            n for n in names.values() if not _is_fifo_connected_safe(f"/tmp/tool-{n}")
+            n for n in names.values() if not _is_fifo_connected_safe(tool_pipe_path(n))
         ]
         if missing:
             print("These servers are not running:", file=sys.stderr)

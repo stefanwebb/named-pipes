@@ -317,7 +317,6 @@ def test_bench_wer():
 
 
 def test_stt_config_maps_legacy_keys():
-    pytest.importorskip("sounddevice")
     from named_pipes.stt.server import STTConfig
 
     c = STTConfig(model_path="local/vox", temperature=0.3, vad_onset=3, vad_offset=40)

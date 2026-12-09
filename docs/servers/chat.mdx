@@ -75,7 +75,7 @@ with ChatServer(config) as server:
 </ResponseField>
 
 <ResponseField name="error" type="event">
-  For example `model is still loading` if you send a chat command during `loading`.
+  A request that fails: `messages` of the wrong shape, an error during generation (`chat` still sends its `done: true` sentinel afterwards), or a model that failed to load. A request made during `loading` isn't refused: it waits for the model. Every event that answers a request carries the request's `req_id`, if it sent one.
 </ResponseField>
 
 ## Config — `ChatConfig`

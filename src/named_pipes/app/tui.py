@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 import threading
-import types
+from collections.abc import Callable
 from typing import ClassVar
 
 from rich.segment import Segment
@@ -39,6 +39,8 @@ from textual.widgets import (
 
 from named_pipes.app.widgets import AutoTextArea
 from named_pipes.chat.server import Backend, ChatConfig
+from named_pipes.errors import InvalidToolNameError, ServerNotRespondingError
+from named_pipes.paths import log_path, tool_name_from_path, validate_tool_name
 from named_pipes.registry import (
     Backend as RegBackend,
 )
@@ -49,10 +51,10 @@ from named_pipes.registry import (
 )
 from named_pipes.stt.pipeline.registry import names as stt_component_names
 from named_pipes.stt.server import STTConfig
-from named_pipes.system import _tool_name_from_path, get_system_info
+from named_pipes.system import get_system_info
 from named_pipes.tools.client import ToolClient
 from named_pipes.tts.server import TTSConfig
-from named_pipes.utils import _is_fifo_connected, scan_pipes
+from named_pipes.utils import scan_pipes, server_is_running
 
 TOOL_POLL_INTERVAL = 1.0
 
@@ -79,81 +81,87 @@ class _Input(Input):
 class _ManagedClient:
     """Persistent ToolClient with cached description and one-shot ping/state polling."""
 
+    #: Seconds to wait for a newly found server to confirm the subscription.
+    #: The poll loop runs on one thread for every tool: a server that does
+    #: not answer must not stall the others.
+    CONNECT_TIMEOUT_S = 2.0
+
     def __init__(self, name: str):
         self.name = name
         self.description: str = ""
         self.interfaces: list[str] = []
-        self.on_event: callable | None = None
-        self.on_interface_def: callable | None = None
+        self.on_event: Callable[[dict], None] | None = None
+        self.on_interface_def: Callable[[str, dict], None] | None = None
         self._client = ToolClient(name)
         self._pong_event = threading.Event()
         self._state_val: str = "unknown"
         self._discovering = True
         self._pending_ifaces = 0
         self._suppress_pong = False
+        #: What this object does with an event before passing it on.
+        self._internal: dict[str, Callable[[dict], None]] = {
+            "pong": lambda msg: self._pong_event.set(),
+            "state": self._on_state,
+            "state_changed": self._on_state,
+            "description": self._on_description,
+            "interfaces": self._on_interfaces,
+            "interface": self._on_interface,
+        }
+        self._client.on_any(self._on_any)
 
-        @self._client.on("pong")
-        def _(msg):
-            self._pong_event.set()
+        try:
+            self._client.listen()
+            if not self._client.subscribe(self.CONNECT_TIMEOUT_S):
+                raise ServerNotRespondingError(f"'{name}' did not answer")
+            self._client.send_command("get_description")
+            self._client.send_command("get_state")
+            self._client.send_command("list_interfaces")
+        except BaseException:
+            self._client.close()
+            raise
 
-        @self._client.on("state")
-        def _(msg):
-            self._state_val = msg.get("state", "unknown")
+    def _on_state(self, msg: dict) -> None:
+        self._state_val = msg.get("state", self._state_val)
 
-        @self._client.on("state_changed")
-        def _(msg):
-            self._state_val = msg.get("state", self._state_val)
+    def _on_description(self, msg: dict) -> None:
+        self.description = msg.get("description") or ""
 
-        @self._client.on("description")
-        def _(msg):
-            self.description = msg.get("description") or ""
+    def _on_interfaces(self, msg: dict) -> None:
+        self.interfaces = msg.get("interfaces", [])
+        if not self._discovering:
+            return
+        self._pending_ifaces = len(self.interfaces)
+        if self._pending_ifaces == 0:
+            self._discovering = False
+        for iface_name in self.interfaces:
+            self._client.send_command("get_interface", name=iface_name)
 
-        @self._client.on("interfaces")
-        def _(msg):
-            self.interfaces = msg.get("interfaces", [])
-            if not self._discovering:
-                return
-            self._pending_ifaces = len(self.interfaces)
-            if self._pending_ifaces == 0:
-                self._discovering = False
-            for iface_name in self.interfaces:
-                self._client.send_command("get_interface", name=iface_name)
+    def _on_interface(self, msg: dict) -> None:
+        self._pending_ifaces = max(0, self._pending_ifaces - 1)
+        if self._pending_ifaces == 0:
+            self._discovering = False
+        defn = msg.get("interface")
+        iface_name = defn.get("name") if isinstance(defn, dict) else None
+        if iface_name and defn:
+            cb = self.on_interface_def
+            if cb is not None:
+                cb(iface_name, defn)
 
-        @self._client.on("interface")
-        def _(msg):
-            self._pending_ifaces = max(0, self._pending_ifaces - 1)
-            if self._pending_ifaces == 0:
-                self._discovering = False
-            defn = msg.get("interface")
-            iface_name = defn.get("name") if isinstance(defn, dict) else None
-            if iface_name and defn:
-                cb = self.on_interface_def
-                if cb is not None:
-                    cb(iface_name, defn)
-
-        # Patch msg_handler_fn to forward all non-internal events to on_event
-        _orig = self._client.__class__.msg_handler_fn
-        _mc = self
-
-        def _patched(client_self, msg, pid):
-            was_discovering = _mc._discovering
-            _orig(client_self, msg, pid)
-            cb = _mc.on_event
-            event = msg.get("event")
-            if cb is not None and event not in ("subscribed",):
-                if event == "interface" and was_discovering:
-                    return
-                if event == "pong" and _mc._suppress_pong:
-                    return
-                cb(msg)
-
-        self._client.msg_handler_fn = types.MethodType(_patched, self._client)
-
-        self._client.listen()
-        self._client.subscribe()
-        self._client.send_command("get_description")
-        self._client.send_command("get_state")
-        self._client.send_command("list_interfaces")
+    def _on_any(self, msg: dict) -> None:
+        """Update our own view from *msg*, then show it unless it was ours."""
+        event = msg.get("event")
+        was_discovering = self._discovering
+        internal = self._internal.get(event)
+        if internal is not None:
+            internal(msg)
+        cb = self.on_event
+        if cb is None:
+            return
+        if event == "interface" and was_discovering:
+            return  # the interface definitions we asked for ourselves
+        if event == "pong" and self._suppress_pong:
+            return  # the answer to our own health check
+        cb(msg)
 
     def poll(self) -> tuple[bool, str]:
         """Send ping; return (healthy, state). State is maintained via events."""
@@ -170,9 +178,9 @@ class _ManagedClient:
     def close(self) -> None:
         try:
             self._client.unsubscribe()
-            self._client._close()
         except Exception:
             pass
+        self._client.close()
 
 
 class _VerticalSeparator(Widget):
@@ -245,12 +253,41 @@ class LaunchModal(ModalScreen):
         if not any(v == current for _, v in options):
             model_select.value = _default_model(backend) or Select.BLANK
 
+    def _name_is_free(self, name: str) -> bool:
+        """Check *name* can be served; tell the user and return False if not."""
+        try:
+            validate_tool_name(name)
+        except InvalidToolNameError as exc:
+            self.app.notify(str(exc), severity="error")
+            return False
+        if server_is_running(name):
+            self.app.notify(f"Tool '{name}' is already running", severity="error")
+            return False
+        return True
+
+    def _launch(self, kind: str, label: str, config: dict) -> None:
+        """Start ``named_pipes.<kind>.launch`` detached, logging to a file."""
+        name = config["name"]
+        log_file = log_path(name)
+        with open(log_file, "w") as log:
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    f"named_pipes.{kind}.launch",
+                    json.dumps(config),
+                ],
+                start_new_session=True,
+                stdout=log,
+                stderr=log,
+            )
+        self.app.notify(f"Launched {label} server '{name}' — log: {log_file}")
+        self.dismiss()
+
     @on(Button.Pressed, "#chat-launch")
     def on_chat_launch(self) -> None:
         name = self.query_one("#chat-name", Input).value.strip()
-        pipe_path = f"/tmp/tool-{name}"
-        if os.path.exists(pipe_path) and _is_fifo_connected(pipe_path):
-            self.app.notify(f"Tool '{name}' is already running", severity="error")
+        if not self._name_is_free(name):
             return
         backend = self.query_one("#chat-backend", Select).value
         model = self.query_one("#chat-model", Select).value
@@ -271,23 +308,12 @@ class LaunchModal(ModalScreen):
             "backend_kwargs": backend_kwargs,
             "verbose": verbose,
         }
-        log_path = f"/tmp/tool-{name}.log"
-        with open(log_path, "w") as log:
-            subprocess.Popen(
-                [sys.executable, "-m", "named_pipes.chat.launch", json.dumps(config)],
-                start_new_session=True,
-                stdout=log,
-                stderr=log,
-            )
-        self.app.notify(f"Launched chat server '{name}' — log: {log_path}")
-        self.dismiss()
+        self._launch("chat", "chat", config)
 
     @on(Button.Pressed, "#tts-launch")
     def on_tts_launch(self) -> None:
         name = self.query_one("#tts-name", Input).value.strip()
-        pipe_path = f"/tmp/tool-{name}"
-        if os.path.exists(pipe_path) and _is_fifo_connected(pipe_path):
-            self.app.notify(f"Tool '{name}' is already running", severity="error")
+        if not self._name_is_free(name):
             return
         try:
             rate_text = self.query_one("#tts-sample-rate", Input).value.strip()
@@ -311,23 +337,12 @@ class LaunchModal(ModalScreen):
             "isolate": self.query_one("#tts-isolate", Switch).value,
             "verbose": self.query_one("#tts-verbose", Switch).value,
         }
-        log_path = f"/tmp/tool-{name}.log"
-        with open(log_path, "w") as log:
-            subprocess.Popen(
-                [sys.executable, "-m", "named_pipes.tts.launch", json.dumps(config)],
-                start_new_session=True,
-                stdout=log,
-                stderr=log,
-            )
-        self.app.notify(f"Launched TTS server '{name}' — log: {log_path}")
-        self.dismiss()
+        self._launch("tts", "TTS", config)
 
     @on(Button.Pressed, "#stt-launch")
     def on_stt_launch(self) -> None:
         name = self.query_one("#stt-name", Input).value.strip()
-        pipe_path = f"/tmp/tool-{name}"
-        if os.path.exists(pipe_path) and _is_fifo_connected(pipe_path):
-            self.app.notify(f"Tool '{name}' is already running", severity="error")
+        if not self._name_is_free(name):
             return
         device_text = self.query_one("#stt-device", Input).value.strip()
         try:
@@ -361,16 +376,7 @@ class LaunchModal(ModalScreen):
             "align": self.query_one("#stt-align", Switch).value,
             "verbose": self.query_one("#stt-verbose", Switch).value,
         }
-        log_path = f"/tmp/tool-{name}.log"
-        with open(log_path, "w") as log:
-            subprocess.Popen(
-                [sys.executable, "-m", "named_pipes.stt.launch", json.dumps(config)],
-                start_new_session=True,
-                stdout=log,
-                stderr=log,
-            )
-        self.app.notify(f"Launched STT server '{name}' — log: {log_path}")
-        self.dismiss()
+        self._launch("stt", "STT", config)
 
     def compose(self) -> ComposeResult:
         with Vertical(), TabbedContent(initial="launcher-chat"):
@@ -790,17 +796,17 @@ class TuiApp(App):
                 break
 
     def _do_poll(self) -> None:
-        pipe_data = scan_pipes("/tmp", with_pids=False)
+        pipe_data = scan_pipes(with_pids=False)
 
         connected_names: set[str] = set()
         for entry in pipe_data.get("connected", []):
-            name = _tool_name_from_path(entry["path"])
+            name = tool_name_from_path(entry["path"])
             if name:
                 connected_names.add(name)
 
         orphaned_names: set[str] = set()
         for path in pipe_data.get("orphaned", []):
-            name = _tool_name_from_path(path)
+            name = tool_name_from_path(path)
             if name:
                 orphaned_names.add(name)
 
@@ -992,7 +998,7 @@ class TuiApp(App):
         if name and name in self._managed_clients:
             self._set_active_tool(name)
 
-    def _make_event_callback(self) -> callable:
+    def _make_event_callback(self) -> Callable[[dict], None]:
         def cb(msg: dict) -> None:
             self.call_from_thread(self._on_tool_event, msg)
 
@@ -1029,19 +1035,19 @@ class TuiApp(App):
         self._stop_log_watch.set()
         self._stop_log_watch = threading.Event()
         stop = self._stop_log_watch
-        log_path = f"/tmp/tool-{name}.log"
+        log_file = log_path(name)
         log_widget = self.query_one("#tools-stdout", RichLog)
         log_widget.clear()
 
         def _watch() -> None:
             try:
                 for _ in range(20):
-                    if os.path.exists(log_path) or stop.is_set():
+                    if os.path.exists(log_file) or stop.is_set():
                         break
                     stop.wait(timeout=0.25)
                 if stop.is_set():
                     return
-                with open(log_path, "r") as f:
+                with open(log_file, "r") as f:
                     while not stop.is_set():
                         line = f.readline()
                         if line:

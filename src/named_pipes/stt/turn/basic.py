@@ -17,9 +17,13 @@ Model-free end-of-turn policies.
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 
 from named_pipes.stt.pipeline.base import VAD, ASRUpdate, StreamingASR, TurnDetector
+
+log = logging.getLogger(__name__)
 
 
 class SilenceTurn(TurnDetector):
@@ -51,10 +55,9 @@ class ASREOUTurn(TurnDetector):
     def bind(self, *, vad=None, asr=None) -> None:
         self._asr = asr
         if asr is not None and not getattr(asr, "emits_eou", False):
-            print(
-                f"[turn:asr-eou] warning: {type(asr).__name__} does not emit EOU; "
-                "falling back to silence-only endpointing",
-                flush=True,
+            log.warning(
+                "asr-eou: %s does not emit EOU; falling back to silence-only endpointing",
+                type(asr).__name__,
             )
 
     def reset(self) -> None:

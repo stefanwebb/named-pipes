@@ -53,7 +53,6 @@ Pydantic model holding server configuration.
 class Backend(Enum):
     TRANSFORMERS = "transformers"
     VLLM = "vllm"
-    VLLM_MLX = "vllm_mlx"
     MLX_LM = "mlx_lm"
 ```
 

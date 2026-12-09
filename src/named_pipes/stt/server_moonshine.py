@@ -14,6 +14,7 @@ an input device. Implements the `stt` interface
 (named_pipes.interfaces.stt.STT).
 """
 
+import logging
 import threading
 from enum import Enum
 
@@ -26,7 +27,10 @@ from moonshine_voice import (
 from moonshine_voice.download import ModelArch
 from pydantic import BaseModel
 
+from named_pipes.logs import enable_console_logging
 from named_pipes.tools.server import ToolServer, ToolState
+
+log = logging.getLogger(__name__)
 
 
 class STTState(Enum):
@@ -79,15 +83,14 @@ class STTServer(ToolServer):
         config = config if config is not None else STTConfig()
         super().__init__(config.name, description=config.description)
         self._verbose = config.verbose
+        if config.verbose:
+            enable_console_logging(verbose=True)
         self._device = config.device
         self._broadcast_lock = threading.Lock()
 
         self.set_state(STTState.LOADING)
         try:
-            if self._verbose:
-                print(
-                    f"[STT] Loading Moonshine model for language={config.language!r}…"
-                )
+            log.info("Loading Moonshine model for language=%r…", config.language)
             model_path, model_arch = get_model_for_language(
                 wanted_language=config.language,
                 wanted_model_arch=ModelArch.MEDIUM_STREAMING,
@@ -203,11 +206,11 @@ class STTServer(ToolServer):
     # Cleanup
     # -----------------------------------------------------------------------
 
-    def _close(self):
+    def close(self):
         # moonshine_voice's stop()/close() aren't idempotent, and __del__
         # calls _close() again after an explicit close — guard accordingly.
         if self._closed:
             return
         self._transcriber.stop()
         self._transcriber.close()
-        super()._close()
+        super().close()

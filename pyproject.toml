@@ -77,7 +77,7 @@ stt = [
 align = ["transformers>=5.5.0", "torch", "uroman", "num2words"]
 kokoro = ["misaki[en]"]
 ardy = ["numpy"]
-dev = ["pytest", "ruff", "numpy"]
+dev = ["pytest", "ruff", "mypy", "numpy"]
 # The three bundled servers (chat, TTS, STT) with their default backends.
 all = ["named-pipes[llm,tts,stt]"]
 
@@ -97,6 +97,13 @@ cpipe = "named_pipes.app.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+# Only the package: src/ also holds examples and scratch files, which would
+# otherwise be installed as top-level `examples` and `scratch` packages.
+include = ["named_pipes*"]
+
+# The servers' HELP.md (served by `get_help`) and the READMEs beside the code.
+[tool.setuptools.package-data]
+named_pipes = ["**/*.md"]
 
 [tool.ruff.lint]
 unfixable = ["F401"]
@@ -108,4 +115,25 @@ ignore = [
     "S110",
     # `int(round(x))` is kept so NumPy scalars always become Python ints.
     "RUF046",
+]
+
+# Type-checked in CI: the transport, the tool protocol and the code around
+# them. The model code leans on untyped third-party packages and is not.
+[tool.mypy]
+ignore_missing_imports = true
+follow_imports = "silent"
+files = [
+    "src/named_pipes/errors.py",
+    "src/named_pipes/logs.py",
+    "src/named_pipes/paths.py",
+    "src/named_pipes/registry.py",
+    "src/named_pipes/system.py",
+    "src/named_pipes/utils.py",
+    "src/named_pipes/app/cli.py",
+    "src/named_pipes/chat",
+    "src/named_pipes/interfaces",
+    "src/named_pipes/pipes/data.py",
+    "src/named_pipes/pipes/subscribers.py",
+    "src/named_pipes/pipes/text.py",
+    "src/named_pipes/tools",
 ]

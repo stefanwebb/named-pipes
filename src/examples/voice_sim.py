@@ -30,6 +30,7 @@ import time
 from collections.abc import Callable
 from typing import Self
 
+from named_pipes.paths import tool_pipe_path
 from named_pipes.tools.server import ToolServer
 
 #: (first half, second half or None, seconds of assistant speech before the
@@ -112,13 +113,13 @@ class _SimServer(ToolServer):
         """Sleep in simulated time. True if the server is closing."""
         return self._halt.wait(seconds / self._speed)
 
-    def _close(self):
+    def close(self):
         self._halt.set()
         with self._io_lock:  # let a send in flight finish, then refuse new ones
             self._closing = True
         # Not under the lock: closing joins the listener thread, which may be
         # inside a handler that is waiting to send.
-        super()._close()
+        super().close()
 
 
 class _State:
@@ -603,7 +604,7 @@ class SimWorld:
         if self._user.is_alive():
             self._user.join(timeout=5)
         for server in (self.stt, self.chat, self.tts):
-            server._close()
+            server.close()
 
     def __enter__(self) -> Self:
         return self.start()
@@ -670,7 +671,7 @@ class SimWorld:
 
 def main() -> None:
     with SimWorld() as world:
-        paths = ", ".join(f"/tmp/tool-{n}" for n in world.names.values())
+        paths = ", ".join(tool_pipe_path(n) for n in world.names.values())
         print(f"Scripted servers on {paths}. Ctrl+C to quit.")
         print(
             "The scripted user starts talking once a client sends `start` to the STT."

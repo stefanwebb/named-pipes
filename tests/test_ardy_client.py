@@ -266,13 +266,21 @@ class TestFailureModes:
         with pytest.raises(ArdyError, match="deliberate failure"):
             client._request("boom")
 
+    def test_unknown_command_is_reported_at_once(self, client):
+        # The server echoes req_id in its own errors too, so the client does
+        # not have to wait out its timeout to learn the command does not exist.
+        started = time.time()
+        with pytest.raises(ArdyError, match="unknown command"):
+            client._request("no_such_command", timeout=10.0)
+        assert time.time() - started < 5
+
     def test_unanswered_command_times_out(self, client):
         with pytest.raises(ArdyTimeout):
-            client._request("no_such_command", timeout=1.0)
+            client._request("hang", timeout=1.0)
 
     def test_client_still_usable_after_a_timeout(self, client):
         with pytest.raises(ArdyTimeout):
-            client._request("no_such_command", timeout=1.0)
+            client._request("hang", timeout=1.0)
         assert client.model_info(refresh=True).token_dim == 148
 
 

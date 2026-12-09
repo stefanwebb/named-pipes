@@ -22,8 +22,8 @@ icon: "toolbox"
   Uses `psutil` to find every process with the pipe open.
 </ResponseField>
 
-<ResponseField name="scan_pipes(folder='/tmp', *, with_pids=False) -> dict" type="function">
-  Classifies every FIFO in `folder`:
+<ResponseField name="scan_pipes(folder=None, *, with_pids=False, prefix='tool-') -> dict" type="function">
+  Classifies the tool pipes directly inside `folder` (default: the pipe directory, `/tmp` unless `NAMED_PIPES_DIR` is set). Only names that start with `prefix` are looked at, and subdirectories are not searched: the other FIFOs under a shared `/tmp` belong to other programs, and probing one sends its reader end-of-file.
 
   ```python
   {"connected": [{"path": str, "pids": [int, ...]}, ...], "orphaned": [str, ...]}
@@ -32,12 +32,16 @@ icon: "toolbox"
   Without `with_pids` it's a fast non-blocking probe, O(1) per pipe. With it, it does a full process scan (`/proc` on Linux, `lsof` on macOS) to fill in `pids`. A pipe that disappears or can't be opened while it's being checked is left out of both lists.
 </ResponseField>
 
-<ResponseField name="list_fifos(folder='/tmp') -> list[str]" type="function">
-  Every FIFO in `folder`.
+<ResponseField name="list_fifos(folder=None, prefix='tool-') -> list[str]" type="function">
+  The FIFOs directly inside `folder` whose name starts with `prefix`.
+</ResponseField>
+
+<ResponseField name="server_is_running(name) -> bool" type="function">
+  Whether a server named `name` holds its lock. Unlike a look at the pipe, this isn't fooled by clients that still hold a crashed server's pipe open.
 </ResponseField>
 
 <ResponseField name="ensure_pipe(path) / remove_pipe(path)" type="function">
-  Create a FIFO if it doesn't exist, or remove one if it does.
+  Create a FIFO (mode `0600`) if it doesn't exist, or remove one if it does. `ensure_pipe` raises `NotAPipeError` if the path is a regular file, a symlink or another user's.
 </ResponseField>
 
 <ResponseField name="write_all(fd, data, timeout) -> bool" type="function">
