@@ -86,7 +86,7 @@ none_after = 120
 # own checks even exist; naming yours closes that gap. A named check that never
 # reports ends in a timeout, so keep the names in step with the workflows.
 # "All Python tests passed" passes only when every test group in
-# .github/workflows/python-tests.yml (groups × OS × Python) and the wheel check
+# .github/workflows/python-tests.yml (every test group) and the wheel check
 # passed, so one name covers the whole matrix. Rename it there, rename it here.
 wait_for = [
     "Python Tests / All Python tests passed",
