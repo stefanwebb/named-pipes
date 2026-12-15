@@ -5,10 +5,6 @@ import pytest
 pytest.importorskip("mlx")
 
 
-def test_voxtral_subpackage_importable():
-    from named_pipes.stt.voxtral.stream import stream_transcribe  # noqa: F401
-
-
 def test_all_voxtral_modules_importable():
     import importlib
 

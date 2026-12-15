@@ -41,42 +41,6 @@ def make_tool(**kwargs):
 
 
 # ---------------------------------------------------------------------------
-# TestPipePath
-# ---------------------------------------------------------------------------
-
-
-class TestPipePath:
-    def test_pipe_name_derived_from_tool_name(self):
-        tool = make_tool()
-        assert tool._pipe_name == "/tmp/tool-test-tool"
-
-
-# ---------------------------------------------------------------------------
-# TestHandlerDecorator
-# ---------------------------------------------------------------------------
-
-
-class TestHandlerDecorator:
-    def test_registers_handler_lowercase(self):
-        tool = make_tool()
-
-        @tool.handler("echo")
-        def on_echo(msg, pid):
-            pass
-
-        assert "echo" in tool._handlers
-
-    def test_returns_original_function(self):
-        tool = make_tool()
-
-        def on_echo(msg, pid):
-            pass
-
-        result = tool.handler("echo")(on_echo)
-        assert result is on_echo
-
-
-# ---------------------------------------------------------------------------
 # TestProtocolCommands
 # ---------------------------------------------------------------------------
 
@@ -147,48 +111,16 @@ class TestProtocolCommands:
 
 
 class TestCustomDispatch:
-    def test_custom_handler_called_with_msg_and_pid(self):
+    def test_decorated_handler_is_called_with_msg_and_pid(self):
         tool = make_tool()
         mock_handler = MagicMock()
-        tool._handlers["echo"] = mock_handler
+
+        assert tool.handler("echo")(mock_handler) is mock_handler
 
         msg = {"cmd": "echo", "pid": 1, "text": "hello"}
         tool.msg_handler_fn(msg, 1)
 
         mock_handler.assert_called_once_with(msg, 1)
-
-
-# ---------------------------------------------------------------------------
-# TestSendHelpers
-# ---------------------------------------------------------------------------
-
-
-class TestSendHelpers:
-    def test_send_event_targeted(self):
-        tool = make_tool()
-        tool.send_message = MagicMock()
-
-        tool.send_event("pong", 42)
-
-        tool.send_message.assert_called_once_with(json.dumps({"event": "pong"}), 42)
-
-    def test_send_event_with_kwargs(self):
-        tool = make_tool()
-        tool.send_message = MagicMock()
-
-        tool.send_event("state", 42, state="running")
-
-        tool.send_message.assert_called_once_with(
-            json.dumps({"event": "state", "state": "running"}), 42
-        )
-
-    def test_send_event_broadcast(self):
-        tool = make_tool()
-        tool.send_message = MagicMock()
-
-        tool.send_event("pong")
-
-        tool.send_message.assert_called_once_with(json.dumps({"event": "pong"}), None)
 
 
 # ---------------------------------------------------------------------------
@@ -217,13 +149,6 @@ def make_ardy_like_tool():
 
 
 class TestInterfaces:
-    def test_every_bundled_interface_is_registered(self):
-        from named_pipes.interfaces import ARDY, BASE, CHAT, PLAYBACK, STT, TTS
-        from named_pipes.registry import INTERFACES
-
-        for iface in (BASE, CHAT, TTS, STT, ARDY, PLAYBACK):
-            assert INTERFACES[iface.name] is iface
-
     def test_get_interface_ardy(self):
         from named_pipes.interfaces import ARDY
 

@@ -90,6 +90,13 @@ def _registered_commands() -> dict[str, str]:
     return commands
 
 
+def test_every_bundled_interface_is_registered():
+    from named_pipes.interfaces import ARDY, BASE, CHAT, PLAYBACK, STT, TTS
+
+    for iface in (BASE, CHAT, TTS, STT, ARDY, PLAYBACK):
+        assert INTERFACES[iface.name] is iface
+
+
 def test_the_scan_finds_the_servers():
     """Guard against the checks below passing because they looked at nothing."""
     sent, commands = _sent_events(), _registered_commands()

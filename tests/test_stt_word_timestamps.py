@@ -5,8 +5,6 @@ import time
 import numpy as np
 import pytest
 
-pytest.importorskip("mlx")
-
 from named_pipes.stt import STTConfig, STTServer
 from named_pipes.stt.alignment import WordTiming
 

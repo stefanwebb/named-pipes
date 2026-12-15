@@ -6,12 +6,30 @@ on:
   pull_request:
     branches: [main]
 
+# A new push to a pull request cancels the run for the push before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
+    name: ${{ matrix.group }} (${{ matrix.os }}, py${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        # The groups are defined in tests/conftest.py, where every test file
+        # must belong to exactly one; `pytest --group NAME` runs one locally.
+        group:
+          - transport
+          - apps
+          - chat-ardy
+          - tts
+          - stt-server
+          - stt-models
+          - stt-aec
+          - stt-align
         # macOS is where the servers run (MLX); 3.11 is the oldest Python
         # the package claims to support.
         os: [ubuntu-latest, macos-latest]
@@ -28,7 +46,7 @@ jobs:
         run: uv pip install -e ".[dev]"
 
       - name: Run tests
-        run: uv run --no-project pytest tests/ -v
+        run: uv run --no-project pytest tests/ --group ${{ matrix.group }} -v -rs
 
   wheel:
     # What `pip install named-pipes` gets: the package and its HELP.md files,
@@ -47,3 +65,17 @@ jobs:
 
       - name: Check its contents
         run: uv run --no-project python tests/check_wheel.py dist/*.whl
+
+  # One check that passes only when every group and the wheel did, so a
+  # required check need not list each matrix job.
+  all-passed:
+    name: All Python tests passed
+    if: always()
+    needs: [test, wheel]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the jobs' results
+        run: |
+          echo "test: ${{ needs.test.result }}, wheel: ${{ needs.wheel.result }}"
+          test "${{ needs.test.result }}" = success
+          test "${{ needs.wheel.result }}" = success
