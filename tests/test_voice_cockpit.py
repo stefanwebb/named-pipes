@@ -499,8 +499,8 @@ def _with_servers(tag: str, scenario):
 def test_healthy_servers_are_not_reported_down(fast_health):
     async def scenario(app, pilot, world):
         await pilot.pause(1.5)  # three times the timeout, with nothing happening
-        assert app.down == set()
-        assert app.phase() == "listening"
+        assert app.down == set(), _diagnose(app, world)
+        assert app.phase() == "listening", _diagnose(app, world)
 
     _with_servers("h", scenario)
 
@@ -619,6 +619,46 @@ def test_a_reply_is_released_when_its_server_goes_down(fast_health):
         assert not app._llm_streaming
 
     _with_servers("d", scenario)
+
+
+def test_timers_after_the_widgets_are_gone():
+    """The health check and the no-audio timeout can fire while the app closes."""
+
+    async def scenario(app, pilot, world):
+        # A reply waiting for audio, and one the chat server is still writing.
+        turn = app._add_turn("assistant")
+        turn.exchange = cockpit.Exchange()
+        turn.gen, turn.llm_done = 7, True
+        app.assistant = turn
+        streaming = app._add_turn("assistant")
+        streaming.exchange = cockpit.Exchange()
+        streaming.gen = 8
+
+        await app.query("#banner").remove()
+        await app.query("#tape").remove()
+        await app.query("#conversation").remove()
+
+        # No awaits from here on, so the real timers cannot run in between.
+        app._check_health()  # every server healthy: pinged
+
+        app._give_up(7)
+        assert app.assistant is None
+        assert turn.status == "final"
+        assert turn.note == "no audio"
+
+        # The chat server stops answering while it writes a reply.
+        app.assistant, app._llm_streaming = streaming, True
+        app._last_seen["chat"] = time.monotonic() - 1000
+        app._check_health()
+        assert "chat" in app.down
+        assert app.states["chat"] == "down"
+        assert "chat" not in app.clients
+        assert not app._llm_streaming
+        assert app.assistant is None
+        assert streaming.status == "final"
+        assert streaming.note == "chat server went down"
+
+    _with_servers("g", scenario)
 
 
 def test_a_loading_server_is_given_time(fast_health, monkeypatch):
