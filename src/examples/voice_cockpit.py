@@ -44,6 +44,7 @@ or ``b``) when you wear headphones.
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import sys
 import threading
@@ -339,6 +340,23 @@ class Turn:
 # ---------------------------------------------------------------------------
 
 
+def _skip_if_closed(draw):
+    """A drawing step that does nothing once the app's widgets are gone.
+
+    Timers and late pipe events can still fire while the app closes: what they
+    change still happens, only the drawing is skipped.
+    """
+
+    @functools.wraps(draw)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return draw(self, *args, **kwargs)
+        except NoMatches:
+            return None
+
+    return wrapper
+
+
 class VoiceCockpit(App):
     CSS = """
     #banner { height: 3; padding: 1 2 0 2; }
@@ -526,6 +544,7 @@ class VoiceCockpit(App):
         text = str(value)
         return text if len(text) <= 48 else f"{text[:45]}…"
 
+    @_skip_if_closed
     def _tape(
         self, source: str, name: str, detail: str = "", outgoing: bool = False
     ) -> None:
@@ -1011,6 +1030,7 @@ class VoiceCockpit(App):
             self.turns.remove(turn)
             turn.widget.remove()
 
+    @_skip_if_closed
     def _render_turn(self, turn: Turn) -> None:
         body = Text()
         if turn.role == "user":
@@ -1077,6 +1097,7 @@ class VoiceCockpit(App):
         except NoMatches:
             pass  # the timer can fire once more after the widgets are removed
 
+    @_skip_if_closed
     def _render_all(self) -> None:
         self._render_banner()
         self._render_status()
