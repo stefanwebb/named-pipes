@@ -19,6 +19,10 @@ import threading
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from enum import Enum
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from transformers import BatchEncoding
 
 
 class Backend(Enum):
@@ -89,7 +93,9 @@ class MLXLMBackend(ChatBackend):
         import mlx_lm
 
         self._mlx_lm = mlx_lm
-        self._model, self._tokenizer = mlx_lm.load(self.model)
+        # load() returns a third item, the config, only with return_config=True.
+        loaded = mlx_lm.load(self.model)
+        self._model, self._tokenizer = loaded[0], loaded[1]
         options = self.options
         if "max_new_tokens" in options:
             options.setdefault("max_tokens", options.pop("max_new_tokens"))
@@ -145,27 +151,39 @@ class TransformersBackend(ChatBackend):
         else:
             self._device = "cpu"
         self._tokenizer = AutoTokenizer.from_pretrained(self.model)
-        self._model = AutoModelForCausalLM.from_pretrained(self.model).to(self._device)
+        # Any: transformers types PreTrainedModel.to through functools.wraps,
+        # which loses the bound self, so a correct call fails type checking.
+        model: Any = AutoModelForCausalLM.from_pretrained(self.model)
+        self._model = model.to(self._device)
         options = self.options
         if "max_tokens" in options:
             options.setdefault("max_new_tokens", options.pop("max_tokens"))
 
-    def _encode(self, messages: list[dict]):
-        return self._tokenizer.apply_chat_template(
-            messages,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_tensors="pt",
-            return_dict=True,
-            **self.template_kwargs,
-        ).to(self._device)
+    def _encode(self, messages: list[dict]) -> BatchEncoding:
+        # With tokenize=True and return_dict=True the template is a BatchEncoding.
+        encoded = cast(
+            "BatchEncoding",
+            self._tokenizer.apply_chat_template(
+                messages,
+                tokenize=True,
+                add_generation_prompt=True,
+                return_tensors="pt",
+                return_dict=True,
+                **self.template_kwargs,
+            ),
+        )
+        return encoded.to(self._device)
 
     def generate(self, messages: list[dict]) -> str:
         encoded = self._encode(messages)
         prompt_len = encoded["input_ids"].shape[-1]
         output_ids = self._model.generate(**encoded, **self.options)
-        return self._tokenizer.decode(
-            output_ids[0][prompt_len:], skip_special_tokens=True
+        # One sequence of ids decodes to one string.
+        return cast(
+            str,
+            self._tokenizer.decode(
+                output_ids[0][prompt_len:], skip_special_tokens=True
+            ),
         )
 
     def stream(self, messages: list[dict]) -> Iterator[str]:
