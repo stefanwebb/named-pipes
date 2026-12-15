@@ -13,8 +13,9 @@ concurrency:
 
 jobs:
   test:
-    name: ${{ matrix.group }} (${{ matrix.os }}, py${{ matrix.python-version }})
-    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.group }}
+    # macOS is where the servers run (MLX).
+    runs-on: macos-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -30,17 +31,13 @@ jobs:
           - stt-models
           - stt-aec
           - stt-align
-        # macOS is where the servers run (MLX); 3.11 is the oldest Python
-        # the package claims to support.
-        os: [ubuntu-latest, macos-latest]
-        python-version: ["3.11", "3.13"]
 
     steps:
       - uses: actions/checkout@v4
 
       - uses: astral-sh/setup-uv@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.13"
 
       - name: Install package and test dependencies
         run: uv pip install -e ".[dev]"

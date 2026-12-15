@@ -57,15 +57,4 @@ def extract_tar(archive: Path, dest_dir: Path) -> None:
     """Extract a tarball with the ``data`` filter (no absolute paths/links out)."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive) as tf:
-        try:
-            tf.extractall(dest_dir, filter="data")
-        except TypeError:  # Python < 3.12 without extraction filters
-            for m in tf.getmembers():
-                p = (dest_dir / m.name).resolve()
-                if (
-                    not str(p).startswith(str(dest_dir.resolve()))
-                    or m.issym()
-                    or m.islnk()
-                ):
-                    raise ValueError(f"unsafe path in archive: {m.name}") from None
-            tf.extractall(dest_dir)
+        tf.extractall(dest_dir, filter="data")

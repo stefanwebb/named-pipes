@@ -92,10 +92,7 @@ def convert_nemo(
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         with tarfile.open(nemo_file, "r:*") as tar:
-            try:
-                tar.extractall(tmp, filter="data")
-            except TypeError:  # Python < 3.11.4
-                tar.extractall(tmp)
+            tar.extractall(tmp, filter="data")
         cfg_path = next(tmp.glob("*model_config.yaml"))
         nemo_cfg = yaml.safe_load(cfg_path.read_text())
 
