@@ -276,17 +276,6 @@ def test_buffered_enhancer_same_length_contract():
     np.testing.assert_array_equal(out[100:], x[:-100])
 
 
-def test_spectral_denoiser_same_length_and_reduces_noise():
-    d = registry.build("denoiser", "spectral")
-    d.load()
-    rng = np.random.default_rng(0)
-    noise = 0.05 * rng.standard_normal(SR * 2).astype(np.float32)
-    outs = [d.process(noise[i : i + 1280]) for i in range(0, len(noise), 1280)]
-    assert sum(len(o) for o in outs) == len(noise)
-    out = np.concatenate(outs)
-    assert np.std(out[SR:]) < 0.5 * np.std(noise[SR:])
-
-
 def test_stream_resampler_rate():
     r = StreamResampler(16000, 48000)
     total = sum(len(r(np.zeros(n, np.float32))) for n in (100, 333, 1280, 7))

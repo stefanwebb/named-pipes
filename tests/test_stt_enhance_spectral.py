@@ -56,6 +56,14 @@ def test_chunking_does_not_change_output():
     np.testing.assert_allclose(a, b, atol=1e-5)
 
 
+def test_reduces_stationary_noise():
+    d = SpectralGateDenoiser()
+    d.load()
+    noise = white(SR * 2) * 0.05
+    out = stream(d, noise, sizes=1280)
+    assert np.std(out[SR:]) < 0.5 * np.std(noise[SR:])
+
+
 def test_registry_builds_spectral():
     d = registry.build("denoiser", "spectral")
     assert isinstance(d, SpectralGateDenoiser)

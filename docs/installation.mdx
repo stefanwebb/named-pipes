@@ -66,6 +66,7 @@ In a clone of the repository, `uv run` and `uv sync` install the `dev` and `all`
 ```bash
 uv run cpipe --serve stt --aec kalman
 uv run pytest tests/
+uv run pytest tests/ --group stt-aec       # one of the groups CI runs in parallel
 uv run --no-default-groups cpipe --list    # core dependencies only
 ```
 

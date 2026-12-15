@@ -77,7 +77,8 @@ stt = [
 align = ["transformers>=5.5.0", "torch", "uroman", "num2words"]
 kokoro = ["misaki[en]"]
 ardy = ["numpy"]
-dev = ["pytest", "ruff", "mypy", "numpy"]
+# soundfile: the align CLI tests write WAV files.
+dev = ["pytest", "ruff", "mypy", "numpy", "soundfile"]
 # The three bundled servers (chat, TTS, STT) with their default backends.
 all = ["named-pipes[llm,tts,stt]"]
 

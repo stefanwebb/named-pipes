@@ -11,8 +11,6 @@ import time
 
 import pytest
 
-pytest.importorskip("mlx")
-
 import named_pipes.stt.server as stt_mod
 from named_pipes.pipes.text import Role, TextNamedPipe
 from named_pipes.stt import STTConfig, STTServer

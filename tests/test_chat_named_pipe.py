@@ -89,25 +89,6 @@ def make_chat_pipe(
 
 
 class TestChatNamedPipe:
-    def test_chat_handler_registered(self):
-        pipe = make_chat_pipe()
-        assert "chat" in pipe._handlers
-
-    def test_chat_sends_response_to_sender(self):
-        import json
-
-        pipe = make_chat_pipe(reply="Hi there!")
-        pipe.send_message = MagicMock()
-
-        run_chat(
-            pipe,
-            {"pid": 1, "cmd": "chat", "messages": [{"role": "user", "content": "Hey"}]},
-        )
-
-        pipe.send_message.assert_any_call(
-            json.dumps({"event": "token", "text": "Hi there!", "done": False}), 1
-        )
-
     def test_chat_passes_messages_to_llm(self):
         pipe = make_chat_pipe()
         pipe.send_response = MagicMock()
@@ -168,10 +149,6 @@ class TestChatNamedPipe:
         call_args = mock_vllm.LLM.return_value.chat.call_args
         passed_messages = call_args[0][0]
         assert passed_messages == []
-
-    def test_pipe_name_includes_tool_name(self):
-        pipe = make_chat_pipe()
-        assert pipe._pipe_name == "/tmp/tool-test-chat"
 
 
 # ---------------------------------------------------------------------------

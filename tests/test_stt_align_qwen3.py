@@ -1,14 +1,13 @@
 """Qwen3-ForcedAligner (mlx-audio) tests.
 
-Model tests run only on a Mac with mlx-audio, the weights already in the
-Hugging Face cache, and macOS ``say`` for speech with exact word labels.
+The configuration tests need no model. Model tests run only on a Mac with
+mlx-audio, the weights already in the Hugging Face cache, and macOS ``say``
+for speech with exact word labels.
 """
 
 import numpy as np
 import pytest
 from _stt_align_helpers import cached, check_contract, start_errors, word_clip
-
-pytest.importorskip("mlx_audio")
 
 from named_pipes.stt.align.qwen3 import DEFAULT_OFFSETS, ForcedAligner, Qwen3Aligner
 from named_pipes.stt.pipeline import registry
@@ -42,8 +41,25 @@ def test_empty_text_needs_no_model():
     assert Qwen3Aligner(model="does-not/exist").align(np.zeros(1600), "  ") == []
 
 
+def test_a_model_that_fails_to_load_leaves_the_aligner_unavailable(monkeypatch):
+    pytest.importorskip("mlx_audio")
+    # The old import path, kept for compatibility, must still work.
+    from named_pipes.stt.aligner import ForcedAligner as LegacyForcedAligner
+
+    def boom(*a, **k):
+        raise RuntimeError("no such model")
+
+    monkeypatch.setattr("mlx_audio.stt.utils.load_model", boom)
+    aligner = LegacyForcedAligner(model_id="does-not-exist/nope")
+    assert aligner.available is False
+    with pytest.raises(RuntimeError):
+        aligner.load()
+    assert aligner.available is False
+
+
 @pytest.fixture(scope="module")
 def clip():
+    pytest.importorskip("mlx_audio")
     if not cached(REPO, "model.safetensors"):
         pytest.skip(f"{REPO} not in the Hugging Face cache (hf download {REPO})")
     return word_clip(WORDS, gaps=[0.12, 0.2, 0.08, 0.15, 0.1, 0.6, 0.15, 0.1])
