@@ -1,0 +1,262 @@
+# Software factory configuration.
+#
+# Anything you leave out falls back to the package defaults shown here.
+
+# How many jobs run at once. Every job between intake and merge holds a slot;
+# jobs waiting on a human, on an issue author or for their turn to merge don't.
+concurrency = 2
+
+# Build rounds (build -> review) per job before a human is asked.
+max_rounds = 3
+
+# The branch every job starts from and its PR targets.
+base_branch = "main"
+
+# When true, the factory brings this checkout's local base branch up to
+# origin's after a merge, on each queue refresh and before each intake run, by
+# fast-forward only. It never commits, resets, stashes or switches branch here:
+# if local commits or uncommitted files are in the way, it says so once and
+# leaves the checkout alone. False: it only fetches, before intake.
+sync_checkout = true
+
+# How `gh pr merge` merges: "merge", "squash" or "rebase".
+merge_method = "squash"
+
+# When true, an APPROVE from the approver sends the job to the merge step: one
+# job at a time, the branch gets the latest base, the PR's checks must pass
+# (see [ci]) and the PR is merged. When false, the PR is marked ready and
+# labelled for you; the Merge button then starts the same merge step.
+auto_merge = false
+
+# Files no job may modify or delete (fnmatch patterns; `*` also matches `/`).
+# The factory won't push a branch that touches one. Adding new files is fine
+# (a job may add an agent under factory/agents/); see forbidden_paths for
+# files a branch may not even add.
+protected_paths = [
+    "factory/config.toml",
+    "factory/agents/*",
+    "factory/mcp.json",
+]
+
+# Files no job may add, modify, delete or rename (fnmatch patterns; `*` also
+# matches `/`). The factory won't push a branch that touches one in any way. A new
+# .claude/settings.json on a branch could carry hooks and permission rules,
+# so unlike protected_paths, adding one fails too. The bare `.claude` entries
+# catch a `.claude` symlink, and matching ignores case (`.Claude/` counts), as
+# macOS's filesystem does. The workflows are here because they are the checks
+# a branch is judged by, and because GitHub runs a workflow as soon as a
+# branch that has it is pushed, new ones included: before anyone has looked.
+# `[]` turns this off.
+forbidden_paths = [".claude", ".claude/*", "*/.claude", "*/.claude/*", ".github/workflows/*"]
+
+# Files that always need a human (fnmatch patterns; `*` also matches `/`).
+# A job may add, change, delete or rename them, but if its branch touches one
+# the job goes to needs-human at the approve step, whatever the approver says
+# and even with auto_merge. `*/x` doesn't match a root-level `x`, hence the
+# pairs. `[]` turns this off.
+escalate_paths = [
+    ".github/*",
+    "uv.lock", "*/uv.lock",
+    "poetry.lock", "*/poetry.lock",
+    "package-lock.json", "*/package-lock.json",
+    "pnpm-lock.yaml", "*/pnpm-lock.yaml",
+    "yarn.lock", "*/yarn.lock",
+    "Cargo.lock", "*/Cargo.lock",
+    "go.sum", "*/go.sum",
+    "Dockerfile*", "*/Dockerfile*",
+    "migrations/*", "*/migrations/*",
+]
+
+# The repo's lint, type checks and tests run as the pull request's checks on
+# GitHub (Actions workflows, or any commit status), not on this machine. The
+# merge step waits for them on the commit it is about to merge.
+[ci]
+# true: a PR merges only after every check on its head commit has passed, and
+# a PR with no checks goes to a human. false: merge without looking at checks.
+required = true
+# Seconds between looks at the PR's checks.
+poll = 15
+# Seconds to wait for the checks to finish before a human is asked.
+timeout = 1800
+# Seconds to wait for a first check to appear before deciding the PR has none.
+none_after = 120
+# The checks that must have reported before a pass counts, by the name the PR
+# shows: "<workflow> / <job>" for an Actions job, e.g. "CI / checks". Another
+# app's check (a docs preview, a bot) can report and pass before a workflow's
+# own checks even exist; naming yours closes that gap. A named check that never
+# reports ends in a timeout, so keep the names in step with the workflows.
+# "All Python tests passed" passes only when every test group in
+# .github/workflows/python-tests.yml (groups × OS × Python) and the wheel check
+# passed, so one name covers the whole matrix. Rename it there, rename it here.
+wait_for = [
+    "Python Tests / All Python tests passed",
+    "Python Lint / ruff",
+    "Python Lint / mypy",
+    "C# Lint / csharpier",
+    "C# Tests / test",
+]
+# With no names in wait_for: seconds after the merge step pushes a new commit
+# before a pass counts, to give every check time to appear.
+settle = 30
+# When checks fail at the merge step, how many times to re-run the failed
+# GitHub Actions jobs on the same commit (`gh run rerun --failed`) before the
+# failure counts as real and goes to the merger. A flaky test or a runner that
+# lost its network then costs a re-run, not a merger run. 0 turns this off.
+reruns = 1
+
+[merge]
+# When an approved job's branch conflicts with the base, or its PR's checks
+# fail, the merger agent fixes the branch and the merge step tries again. This
+# is how many times per merge before a human is asked; 0 turns the merger off.
+fix_attempts = 2
+
+[labels]
+queue = "factory"
+needs_info = "factory:needs-info"
+needs_human = "factory:needs-human"
+approved = "factory:approved"
+
+# Model per fixed role: an alias (fable, opus, sonnet, haiku) or a full model id.
+[models]
+intake = "fable"
+spec-writer = "opus"
+builder = "opus"
+approver = "opus"
+merger = "opus"
+
+# Intake rates each job's risk; this picks the code reviewer's model for it.
+[routing]
+low = { code = "haiku" }
+medium = { code = "sonnet" }
+high = { code = "sonnet" }
+
+# Extra reviewers when intake flags a surface.
+[surface_reviewers]
+ui = { ux = "sonnet", ui = "haiku" }
+security = { security = "opus" }
+
+# Optional USD cap per agent run (passed as --max-budget-usd), by role.
+[budget]
+# builder = 10.0
+
+# Models a role falls back to, in order, when its own model is busy or
+# unavailable (passed to claude as --fallback-model). A role not listed has none.
+[fallback_models]
+intake = ["opus"]
+
+[permissions]
+# How headless agents get permission for actions:
+#   "auto"    - Claude Code's auto mode: a classifier approves or denies each
+#               action that isn't pre-approved below. No prompts, few stalls.
+#   "dontAsk" - strict allowlist: anything not pre-approved below is denied.
+# Either way, denials show on the run in the UI, the `deny` rules always win,
+# and each role keeps its tool set (only the builder and the merger have Edit
+# and Write tools).
+mode = "auto"
+# Pre-approved for everyone: read-only tools. For the builder and the merger
+# also: edits in the worktree, git add/commit/status/diff/log/show/restore/rm/
+# mv/merge, and these extra Bash patterns, e.g. "uv run *", "npm *", "pytest *".
+builder_bash = []
+# Extra rules pre-approved for every agent, for tools it already has, e.g.
+# "Bash(make *)". This doesn't give an agent new tools: for MCP tools see [mcp].
+extra_tools = []
+# Rules denied for every agent, on top of the built-in ones: agents never push
+# or call GitHub (the orchestrator does that).
+deny = []
+
+[sandbox]
+# Run every agent inside Anthropic's sandbox runtime (`srt`; install:
+# npm install -g @anthropic-ai/sandbox-runtime). It uses Seatbelt on macOS
+# and bubblewrap on Linux. Sandboxed, they can't read your home folder (except
+# the repo and the `read` paths below), the builder and the merger write only
+# the worktree and the git objects they commit, other agents write nothing,
+# and the network reaches only Anthropic's API and `allowed_domains`: no
+# GitHub, so nothing can push. The orchestrator itself stays outside.
+# Agents log in with a token from `claude setup-token` (save it with
+# `factory token`), and keep their Claude config in the job folder, never in
+# your ~/.claude. If srt or the token is missing, the factory refuses to run
+# agents rather than run them unsandboxed.
+enabled = true
+binary = "srt"
+token_file = "~/.software-factory/oauth-token"
+# Hosts agents may reach besides Anthropic's API, e.g. package registries.
+allowed_domains = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"]
+# Paths in your home folder they may read: toolchains. Missing ones are skipped.
+# The claude binary's own folder is added automatically.
+read = ["~/.local/bin", "~/.local/share/uv", "~/.cache/uv", "~/.cargo", "~/.rustup", "~/.nvm", "~/.pyenv",
+        "~/.npm", "~/.bun", "~/go"]
+# Paths every agent may also write: package caches.
+write = ["~/.cache/uv", "~/.npm", "~/.cargo/registry", "~/go/pkg"]
+# Environment variables passed through; every other one is dropped.
+env = []
+# Roles whose sandbox may use local ports: bind a dev server, and connect to
+# anything listening on this machine's loopback (a headless browser's debug
+# port, an editor's local bridge such as Blender's or Unity's). Needed to
+# check a UI change in a real page: e.g. ["builder", "reviewer-ux",
+# "reviewer-ui"]. It can't be narrowed to one port, so a listed role can reach
+# every local service, this factory's own server included; see
+# docs/security/sandbox.mdx before turning it on. Empty: no role.
+loopback = []
+# The headless browser the `loopback` roles get, to load pages from their dev
+# server: a Chromium-family binary (a path, or a name on PATH). Empty: the
+# chrome-headless-shell that Playwright installs (`npx playwright install
+# chromium`), if there is one; without a browser those roles just get the
+# ports. It runs inside the agent's sandbox as one process, so it reaches
+# only what the agent does: local pages, not the internet or your files.
+browser = ""
+# The Python 3.8+ that `browser run` (clicking and typing in a page) uses in
+# the sandbox (a path, or a name on PATH), e.g. "/opt/homebrew/bin/python3".
+# Empty: the factory's own. It can't be in your home folder, a folder above it
+# or one directly in it (~/.local): without such a Python the roles keep
+# screenshots and DOM dumps only. A set one that doesn't qualify is an error.
+python = ""
+# Unix socket paths every role may connect to (macOS; Linux can't filter by
+# path), e.g. a tool's control socket.
+unix_sockets = []
+
+[mcp]
+# MCP servers agents may use: a file in Claude Code's .mcp.json format
+# ({"mcpServers": {...}}), relative to the repo root. The factory reads it from
+# the main checkout, so a job's branch can't change it. Agents get only these
+# servers: the factory always passes --strict-mcp-config, so neither a
+# .mcp.json in the repo nor your own Claude config ever loads for them.
+config = ""
+
+# Which roles get which MCP tools: "mcp__<server>" for every tool of a server,
+# or "mcp__<server>__<tool>" for one. Listed tools are also pre-approved.
+# A remote server's host (its "url") is added to those roles' sandbox network.
+# A local (stdio) server runs inside the agent's sandbox: its binary must be
+# readable ([sandbox] read), and any key it needs must be in [sandbox] env,
+# which the agent can then see too.
+[mcp.tools]
+# builder = ["mcp__context7"]
+
+# Agents that start dev servers get a port: base + step * job number, plus 0
+# for the builder, 1 for reviewer-ux and 2 for reviewer-ui.
+[ports]
+base = 5100
+step = 10
+
+[claude]
+binary = "claude"
+# Extra arguments for every `claude -p` call. `--setting-sources` is refused:
+# the factory always passes `--setting-sources user`, so no agent loads
+# settings from the branch's .claude/.
+extra_args = []
+
+# Auto-refresh: the web UI's toggle that, while on, checks the queue every
+# `interval` seconds and whenever a job frees a slot (refresh, start new jobs
+# up to `concurrency`, resume needs-info jobs whose author replied). This sets
+# its default: 0 starts it off (and it checks every 60s once turned on);
+# otherwise it starts on, and the minimum is 30. Once the toggle is used, its
+# saved state (factory/auto-refresh.json) wins. `factory serve --watch
+# [SECONDS]` overrides both for one run. A check never retries a job that
+# stopped with an error: click Resume.
+# `issues_interval` (0: off, otherwise at least 5) adds quick checks between
+# full checks while Auto-refresh is on: one call that lists the queued issues
+# and starts jobs for new ones. PRs, feedback, needs-info and on-hold jobs wait
+# for the full check, whose minimum stays 30 to spare GitHub's rate limit. A
+# value at or above `interval` has no effect.
+[watch]
+interval = 0
+issues_interval = 0

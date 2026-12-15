@@ -10,3 +10,10 @@ obj/
 .venv/
 uv.lock
 build/
+
+# software factory runtime state
+/factory/jobs/
+/factory/replays/
+/factory/queue-order.json
+/factory/auto-refresh.json
+/.worktrees/
