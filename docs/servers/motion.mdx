@@ -1,0 +1,135 @@
+---
+title: "Motion interface"
+description: "One interface for every motion model: describe the skeleton, then synthesize frames from context poses, a prompt and pose constraints."
+icon: "person-walking"
+---
+
+ARDY, MotionBricks and Kimodo each speak their own message format, so a client written for one (a Unity character, say) can't drive another. The `motion` interface is the one they share. `motion_info` describes the skeleton and what the model accepts. `synthesize` returns the next frames from optional context poses, an optional prompt and optional pose constraints.
+
+This release has the interface, the serving code every motion server shares, a **stub server** that loads no model, and a blocking Python `MotionClient`. No real model is adapted yet.
+
+```bash
+pip install "named-pipes[motion]"                      # numpy
+python -m named_pipes.motion.launch                    # the stub, on /tmp/tool-motion
+cpipe motion motion_info
+```
+
+## Poses
+
+A pose is a root position `[3]` plus one unit XYZW quaternion per joint `[J,4]`, in `joint_names` order. Each quaternion is relative to the joint's parent; the root's is its world rotation. The world is right-handed with +Y up, in metres, and frames are at `fps`.
+
+Tensors go on the wire as float32 objects, the same encoding [Ardy](/servers/ardy#tensors-on-the-wire) uses:
+
+```json
+{"b64": "AAAAAAAA...", "shape": [20, 7, 4], "dtype": "float32"}
+```
+
+`named_pipes.tensors.encode_tensor` and `decode_tensor` do the conversion.
+
+## Commands
+
+| Command | Arguments | Reply event |
+|---|---|---|
+| `motion_info` | — | `motion_info` |
+| `synthesize` | all optional: `prompt`, `context_root_positions` `[C,3]`, `context_rotations` `[C,J,4]`, `constraints`, `num_frames` | `synthesized` |
+
+Like every command, both may carry a `req_id`, which is echoed on the reply and on an `error`.
+
+### `motion_info`
+
+| Field | Meaning |
+|---|---|
+| `model_name`, `skeleton` | What is loaded |
+| `fps` | Frame rate |
+| `joint_names`, `joint_parents` | The skeleton; the root's parent is `-1` |
+| `joint_offsets` `[J,3]`, `tpose_rotations` `[J,4]` | The rest pose |
+| `foot_contact_joints` | The joints `foot_contacts` reports on |
+| `text` | Whether `prompt` is accepted |
+| `min_context_poses`, `max_context_poses` | How many context poses are accepted |
+| `constraint_kinds` | Constraint kinds accepted; today only `pose` exists |
+| `free_timing` | Whether a pose constraint may leave out `frame` |
+| `min_frames`, `max_frames` | The range of `num_frames` |
+
+### `synthesize`
+
+A `pose` constraint is an object with `kind: "pose"`, `root_positions` `[K,3]`, `rotations` `[K,J,4]` and an optional `frame`. Pose k is placed at `frame + k`. Without `frame`, the model chooses when to reach the poses. At most one constraint may leave out `frame`, and then `num_frames` must be left out too.
+
+The reply, `synthesized`, carries `num_frames`, `root_positions` `[F,3]`, `rotations` `[F,J,4]`, `foot_contacts` `[F,len(foot_contact_joints)]` (0 to 1) and `elapsed_ms`.
+
+## Refusals
+
+A request the model can't honour is answered with `error` (`cmd`, `message`) and generates nothing; the server answers the next request normally. The checks run in this order, and only the first that applies is reported:
+
+1. a `prompt` to a model without text;
+2. only one of `context_root_positions` and `context_rotations`;
+3. a context tensor that isn't `[C,3]` / `[C,J,4]` with one C;
+4. fewer than `min_context_poses` or more than `max_context_poses` context poses;
+5. `constraints` that isn't a list of objects;
+6. a constraint `kind` the model doesn't accept;
+7. a pose constraint with a missing or misshapen `root_positions`/`rotations`, or no poses;
+8. a `frame` that isn't an int ≥ 0;
+9. a constraint without `frame` when `free_timing` is false;
+10. more than one constraint without `frame`;
+11. `num_frames` with a constraint without `frame`;
+12. `num_frames` that isn't an int in `min_frames..max_frames`;
+13. a `frame` the model can't place poses at (the message lists the frames it can, e.g. `10, 20-24`);
+14. two timed constraints that cover a common frame.
+
+A model that failed to load answers both commands with `error`: `model failed to load: …`.
+
+A field sent as `null` counts as absent.
+
+## The stub server
+
+`MotionStubServer` loads no model. It has a 7-joint skeleton (`pelvis`, `spine`, `head`, `left_hip`, `left_foot`, `right_hip`, `right_foot`) at 30 fps and makes 1 to 300 frames, 30 by default. It starts from the last context pose, or the T pose at the origin, and interpolates toward each constrained pose (linear for the root, slerp for the joints), reaching it exactly on its frame and holding the last one. An untimed constraint ends the motion on its first pose. The prompt has no effect, and both feet are always in contact.
+
+Its config, `MotionStubConfig`, sets what `motion_info` reports, so a client can be tested against every refusal:
+
+| Field | Default |
+|---|---|
+| `name` | `"motion"` |
+| `text` | `true` |
+| `min_context_poses`, `max_context_poses` | `0`, `16` |
+| `constraint_kinds` | `["pose"]` |
+| `free_timing` | `true` |
+| `pose_frames` | `null` (any frame); a list limits where timed constraints may start |
+
+```bash
+python -m named_pipes.motion.launch '{"text": false, "min_context_poses": 4, "max_context_poses": 4, "pose_frames": [18, 28, 38]}'
+```
+
+## Client usage
+
+```python
+import numpy as np
+from named_pipes.motion import MotionClient, MotionError, PoseConstraint
+
+with MotionClient() as client:                      # MotionClient(name="motion", timeout=60.0)
+    info = client.motion_info()
+
+    target = PoseConstraint(                        # one pose: K = 1
+        root_positions=np.array([[1.0, 0.0, 2.0]], dtype=np.float32),
+        rotations=info.tpose_rotations[np.newaxis],  # [1, J, 4]
+        frame=20,
+    )
+    try:
+        motion = client.synthesize(prompt="walk forward", constraints=[target], num_frames=30)
+    except MotionError as exc:
+        print("refused:", exc.message)
+    else:
+        print(motion.num_frames, motion.rotations.shape, motion.elapsed_ms)
+```
+
+`context` is a `(root_positions, rotations)` pair. A constraint may also be a plain dict, whose NumPy arrays are encoded for you. No answer within the timeout raises `TimeoutError`.
+
+## Serving a model
+
+A server adds the two commands with `add_motion_handlers(server, backend)`, where the backend has `motion_info()`, `load_error`, `pose_frames()` and `synthesize(request)`. Every refusal above is checked in the shared `parse_synthesize`, before the backend sees the request; the backend may still raise `MotionRefusal`. The server lists `motion` in its own `_list_interfaces()`. The handlers run on the listener thread.
+
+## How the models map onto it
+
+| Model | How it fits |
+|---|---|
+| ARDY | The `ardy` server is a stateless evaluator whose client runs the denoising loop. A `motion` backend would run that loop itself, behind `synthesize`. |
+| MotionBricks | 4 context poses (`min_context_poses = max_context_poses = 4`), 1 to 4 target poses as one pose constraint, 18 to 58 frames, no text (`text = false`). The frames its targets may sit at go in `pose_frames`. |
+| Kimodo | A text prompt plus pose constraints, up to 10 s of motion. |
