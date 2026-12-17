@@ -114,6 +114,19 @@ The default: [Dettato](https://pypi.org/project/dettato/), a multi-instrument tr
 - What it leaves out: no confidence (`conf` is `null`); no instrument hint, so `instruments` is ignored with a warning in `job_queued`; no progressive notes, so every note arrives in one `notes` batch once the model has finished; a `cancel` takes effect only when the model call returns.
 - Drums are transcribed only from audio recorded at 40 kHz or more.
 
+### `muscriptor`
+
+[MuScriptor](https://pypi.org/project/muscriptor/), by Kyutai and Mirelo: a multi-instrument transcription model on PyTorch that can be told which instruments to expect, and sends notes as it goes. Start it with `cpipe --serve amt --amt-backend muscriptor`.
+
+- **Licence**: the code is MIT, but the weights are **CC BY-NC 4.0**: non-commercial use only, and only on audio you have the rights to. This is why it is not the default and not in the `amt` or `all` extras.
+- **Install**: `pip install "named-pipes[muscriptor]"`, which brings PyTorch.
+- **Hugging Face login**: the weights are gated. Run `hf auth login` (or set `HF_TOKEN`), and accept the terms on the model page of the size you use, e.g. https://huggingface.co/MuScriptor/muscriptor-medium. The weights then download on the first start, and the server stays `loading` until they are in. Without the login the load fails with a message saying so.
+- **Sizes**: `model` is `small` (103M parameters), `medium` (307M, the default) or `large` (1.4B). Any other value is refused when the config is checked. `large` may not fit beside other model servers on a 16 GB Mac.
+- **Device**: `backend_kwargs.device` (e.g. `{"device": "cpu"}`), else MPS, then CUDA, then CPU. `list_components` reports the runtime as `torch/<device>` once loaded. If PyTorch can't run one of MuScriptor's operations on MPS, the load or the job fails with a message saying to set `{"device": "cpu"}`; it never falls back to the CPU by itself, which would hide a much slower run.
+- **Instrument hint**: `instruments` takes MuScriptor's own class names, such as `acoustic_piano`, `electric_bass` or `drums`; `list_components` lists all 35. With a hint, the model transcribes only those instruments, and the job has one track per name. Without one, the model decides, and `tracks` lists every class (most of them empty). Each class has a fixed track id and a General MIDI program; `drums` is `is_drum: true`, on channel 10.
+- **Progressive notes**: the model works through the audio about 5 s at a time, and each chunk's notes are sent as soon as it is done, with `progress` after them. A note still sounding at the end of a chunk holds back the notes from its onset on until it ends. A `cancel` takes effect within about one chunk.
+- **What it leaves out**: no velocities, so `velocity` is `null` and the MIDI file writes every note at 80; no confidence, so `conf` is `null`.
+
 ### `stub`
 
 For tests and for building clients without a model: `cpipe --serve amt --amt-backend stub`. It never opens the input: for any file it returns the same 4-second piece, a piano track (`Piano`, id 0) and a drum track (`Drums`, id 1) with eight notes in two batches (0–2 s and 2–4 s). It declares every capability and accepts the hints `piano`, `bass`, `guitar`, `drums` and `vocals` (and ignores them). Options, in `AMTConfig.backend_kwargs`:

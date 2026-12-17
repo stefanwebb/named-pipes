@@ -98,6 +98,13 @@ class AMTBackend(ABC):
         self.model = model or self.default_model
         self.options = options
 
+    @classmethod
+    def check_model(cls, model: str | None) -> None:
+        """Raise ``ValueError`` if *model* can't be this backend's model.
+
+        Called when the server's config is validated, before anything loads.
+        """
+
     @abstractmethod
     def load(self) -> None:
         """Load the model. Runs on the thread that will run every job."""
@@ -345,9 +352,266 @@ class DettatoBackend(AMTBackend):
         ctx.progress(end, end)
 
 
+# ---------------------------------------------------------------------------
+# MuScriptor: instrument hints, notes chunk by chunk, no velocities (PyTorch)
+# ---------------------------------------------------------------------------
+
+MUSCRIPTOR_SIZES = ("small", "medium", "large")
+#: Seconds of audio in each chunk MuScriptor transcribes. The package keeps
+#: it private (``muscriptor.transcription_model._SEGMENT_DURATION``).
+MUSCRIPTOR_CHUNK_S = 5.0
+#: The Hugging Face page of each size, where its terms are accepted.
+MUSCRIPTOR_MODEL_PAGE = "https://huggingface.co/MuScriptor/muscriptor-{size}"
+#: MuScriptor's instrument classes, in the order of the package's
+#: ``muscriptor.tokenizer.mt3.MT3_FULL_PLUS_GROUP_NAMES``: class name, track
+#: name, General MIDI program (the first of the class's group) and is_drum.
+#: A class's track id is its index here.
+MUSCRIPTOR_CLASSES: tuple[tuple[str, str, int, bool], ...] = (
+    ("acoustic_piano", "Acoustic Piano", 0, False),
+    ("electric_piano", "Electric Piano", 2, False),
+    ("chromatic_percussion", "Chromatic Percussion", 8, False),
+    ("organ", "Organ", 16, False),
+    ("acoustic_guitar", "Acoustic Guitar", 24, False),
+    ("clean_electric_guitar", "Clean Electric Guitar", 26, False),
+    ("distorted_electric_guitar", "Distorted Electric Guitar", 29, False),
+    ("acoustic_bass", "Acoustic Bass", 32, False),
+    ("electric_bass", "Electric Bass", 33, False),
+    ("violin", "Violin", 40, False),
+    ("viola", "Viola", 41, False),
+    ("cello", "Cello", 42, False),
+    ("contrabass", "Contrabass", 43, False),
+    ("orchestral_harp", "Orchestral Harp", 46, False),
+    ("timpani", "Timpani", 47, False),
+    ("string_ensemble", "String Ensemble", 48, False),
+    ("synth_strings", "Synth Strings", 50, False),
+    ("voice", "Voice", 52, False),
+    ("orchestra_hit", "Orchestra Hit", 55, False),
+    ("trumpet", "Trumpet", 56, False),
+    ("trombone", "Trombone", 57, False),
+    ("tuba", "Tuba", 58, False),
+    ("french_horn", "French Horn", 60, False),
+    ("brass_section", "Brass Section", 61, False),
+    ("soprano_and_alto_sax", "Soprano and Alto Sax", 64, False),
+    ("tenor_sax", "Tenor Sax", 66, False),
+    ("baritone_sax", "Baritone Sax", 67, False),
+    ("oboe", "Oboe", 68, False),
+    ("english_horn", "English Horn", 69, False),
+    ("bassoon", "Bassoon", 70, False),
+    ("clarinet", "Clarinet", 71, False),
+    ("flutes", "Flutes", 72, False),
+    ("synth_lead", "Synth Lead", 80, False),
+    ("synth_pad", "Synth Pad", 88, False),
+    ("drums", "Drums", 0, True),
+)
+_MUSCRIPTOR_IDS = {row[0]: i for i, row in enumerate(MUSCRIPTOR_CLASSES)}
+#: ``huggingface_hub`` errors that mean the weights need a login, by class name.
+_AUTH_ERRORS = ("GatedRepoError", "LocalTokenNotFoundError", "RepositoryNotFoundError")
+_MPS_ADVICE = (
+    "MuScriptor uses an operation PyTorch does not support on MPS; set "
+    'backend_kwargs {"device": "cpu"} to run it on the CPU instead (slower)'
+)
+
+
+def _muscriptor_tracks(hint: list[str] | None) -> list[Track]:
+    """One track per hinted class, in hint order; every class without a hint."""
+    names = dict.fromkeys(hint) if hint else _MUSCRIPTOR_IDS
+    tracks = []
+    for name in names:
+        if name not in _MUSCRIPTOR_IDS:
+            raise ValueError(f"{name!r} is not a MuScriptor instrument")
+        i = _MUSCRIPTOR_IDS[name]
+        _, track_name, program, is_drum = MUSCRIPTOR_CLASSES[i]
+        tracks.append(Track(i, track_name, program, is_drum))
+    return tracks
+
+
+def _muscriptor_note(event) -> Note:
+    """The note a MuScriptor ``NoteEndEvent`` closes (it holds its start event)."""
+    start = event.start_event
+    track = _MUSCRIPTOR_IDS.get(start.instrument)
+    if track is None:
+        raise ValueError(
+            f"MuScriptor sent a note for {start.instrument!r}, "
+            "which is not in MUSCRIPTOR_CLASSES"
+        )
+    onset = float(start.start_time)
+    return Note(
+        onset=onset,
+        offset=max(float(event.end_time), onset),
+        pitch=int(round(start.pitch)),
+        velocity=None,
+        track=track,
+        conf=None,
+    )
+
+
+def _is_auth_failure(exc: BaseException) -> bool:
+    """Whether *exc*, or an error that led to it, is the Hub refusing the weights."""
+    seen: set[int] = set()
+    e: BaseException | None = exc
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if any(cls.__name__ in _AUTH_ERRORS for cls in type(e).__mro__):
+            return True
+        response = getattr(e, "response", None)
+        if getattr(response, "status_code", None) in (401, 403):
+            return True
+        e = e.__cause__ or e.__context__
+    return False
+
+
+def _is_mps_unsupported(exc: BaseException) -> bool:
+    """Whether *exc* is PyTorch's error for an operation MPS lacks."""
+    return isinstance(exc, NotImplementedError) and "MPS" in str(exc)
+
+
+def _capped(t: float, duration_s: float | None) -> float:
+    return t if duration_s is None else min(t, duration_s)
+
+
+class MuScriptorBackend(AMTBackend):
+    """MuScriptor (https://pypi.org/project/muscriptor/), by Kyutai and Mirelo:
+    35 instrument classes with drums, no velocities. A job may name the
+    classes to expect, and its notes arrive chunk by chunk (about 5 s each).
+
+    Options (``AMTConfig.backend_kwargs``):
+
+    - ``device``: the PyTorch device (default MPS, then CUDA, then CPU).
+
+    ``AMTConfig.model`` is the size: ``small``, ``medium`` (default) or
+    ``large``. The weights download from the Hugging Face Hub on the first
+    load, which needs a login; their licence is non-commercial.
+    """
+
+    name = "muscriptor"
+    capabilities = Capabilities(
+        velocity=False,
+        multitrack=True,
+        drums=True,
+        confidence=False,
+        instrument_hint=True,
+        progressive=True,
+    )
+    license = "MIT (code), CC BY-NC 4.0 (weights)"
+    runtime = "torch"
+    description = (
+        "MuScriptor: multi-instrument transcription with instrument hints and "
+        "notes every 5 s (PyTorch). The weights need a Hugging Face login "
+        "(hf auth login, then accept the terms on the model page), and are for "
+        "non-commercial use only, on audio you have the rights to."
+    )
+    default_model = "medium"
+    instruments = tuple(row[0] for row in MUSCRIPTOR_CLASSES)
+
+    @classmethod
+    def check_model(cls, model: str | None) -> None:
+        if model is not None and model not in MUSCRIPTOR_SIZES:
+            raise ValueError(
+                f"the MuScriptor backend's model is a size, one of "
+                f"{', '.join(MUSCRIPTOR_SIZES)}; not {model!r}"
+            )
+
+    def __init__(self, model: str | None, options: dict):
+        super().__init__(model, options)
+        self._device: str | None = options.get("device")
+        self._model = None
+
+    def load(self) -> None:
+        import muscriptor
+
+        device = self._device or _default_device(None)
+        try:
+            self._model = muscriptor.TranscriptionModel.load_model(
+                self.model, device=device
+            )
+        except Exception as exc:
+            if _is_auth_failure(exc):
+                page = MUSCRIPTOR_MODEL_PAGE.format(size=self.model)
+                raise RuntimeError(
+                    "the MuScriptor weights need a Hugging Face login and "
+                    f"acceptance of their terms: run `hf auth login`, accept the "
+                    f"terms on {page}, then start the server again"
+                ) from exc
+            if device.startswith("mps") and _is_mps_unsupported(exc):
+                raise RuntimeError(_MPS_ADVICE) from exc
+            raise
+        self._device = device
+        self.runtime = f"torch/{device}"
+
+    def transcribe(
+        self, path: str, options: TranscribeOptions, ctx: JobContext
+    ) -> None:
+        assert self._model is not None, "the model is not loaded"
+        duration_s = _duration_s(path)
+        ctx.started(duration_s)
+        ctx.progress(0.0, duration_s)
+        if ctx.cancel_event.is_set():
+            return
+        hint = options.instruments
+        ctx.tracks(_muscriptor_tracks(hint))
+        events = self._model.transcribe(path, instruments=list(hint) if hint else None)
+        try:
+            self._send_notes(events, duration_s, ctx)
+        except NotImplementedError as exc:
+            if str(self._device).startswith("mps") and _is_mps_unsupported(exc):
+                raise RuntimeError(_MPS_ADVICE) from exc
+            raise
+        finally:
+            close = getattr(events, "close", None)
+            if close is not None:
+                close()
+
+    def _send_notes(self, events, duration_s: float | None, ctx: JobContext) -> None:
+        """Send MuScriptor's *events* as one batch per chunk, with progress.
+
+        MuScriptor yields a note's start and end as two events, then a
+        ``ProgressEvent`` once a chunk is done. A note can sound into later
+        chunks, so a chunk's batch ends at the first onset still sounding:
+        the notes after it wait for the next batch, and no note is sent twice.
+        """
+        sounding: dict[int, float] = {}  # start event index -> onset
+        ended: list[Note] = []  # not sent yet
+        t0 = 0.0
+        reached = 0.0
+        for event in events:
+            if ctx.cancel_event.is_set():
+                return
+            if hasattr(event, "completed"):  # ProgressEvent
+                if event.completed == 0:
+                    continue
+                reached = _capped(event.completed * MUSCRIPTOR_CHUNK_S, duration_s)
+                t1 = max(t0, min([reached, *sounding.values()]))
+                batch = sorted(
+                    (n for n in ended if n.onset <= t1), key=lambda n: n.onset
+                )
+                ended = [n for n in ended if n.onset > t1]
+                if batch or t1 > t0:
+                    ctx.notes(t0, t1, batch)
+                    t0 = t1
+                if ctx.cancel_event.is_set():
+                    return
+                ctx.progress(reached, duration_s)
+            elif hasattr(event, "start_event"):  # NoteEndEvent
+                sounding.pop(event.start_event.index, None)
+                ended.append(_muscriptor_note(event))
+            else:  # NoteStartEvent
+                sounding[event.index] = float(event.start_time)
+        # The last chunk's notes end after its ProgressEvent.
+        t1 = max([t0, reached, *(n.onset for n in ended)])
+        if ended or t1 > t0:
+            if ctx.cancel_event.is_set():
+                return
+            ctx.notes(t0, t1, sorted(ended, key=lambda n: n.onset))
+        if ctx.cancel_event.is_set():
+            return
+        end = duration_s if duration_s is not None else t1
+        ctx.progress(end, end)
+
+
 BACKENDS: dict[str, type[AMTBackend]] = {
     StubBackend.name: StubBackend,
     DettatoBackend.name: DettatoBackend,
+    MuScriptorBackend.name: MuScriptorBackend,
 }
 
 
