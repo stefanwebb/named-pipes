@@ -32,7 +32,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "test_tui.py",
         "test_voice_cockpit.py",
     ),
-    "chat-ardy": ("test_chat_*.py", "test_ardy_*.py"),
+    "chat-ardy": ("test_chat_*.py", "test_ardy_*.py", "test_motion_*.py"),
     "tts": ("test_tts_*.py",),
     # The STT server and the pipeline engine, with scripted components.
     "stt-server": (
