@@ -144,7 +144,7 @@ def _list_tts_models() -> None:
 # Serving: --serve
 # ---------------------------------------------------------------------------
 
-_SERVE_CHOICES = ("chat", "tts", "stt")
+_SERVE_CHOICES = ("chat", "tts", "stt", "amt")
 #: STT pipeline components that have a flag of their own with --serve stt.
 _STT_COMPONENT_FLAGS = ("asr", "vad", "turn", "denoiser", "isolator", "aec")
 
@@ -160,6 +160,7 @@ def _make_server(
     no_speakers: bool,
     stt_overrides: dict | None,
     chat_overrides: dict | None,
+    amt_backend: str | None,
 ):
     """Build the server of type *kind* from the command line's settings.
 
@@ -187,6 +188,13 @@ def _make_server(
         return STTServer(
             STTConfig(**{"verbose": verbose, "align": align, **(stt_overrides or {})})
         )
+    if kind == "amt":
+        from named_pipes.amt import AMTConfig, AMTServer
+
+        amt_kwargs: dict = {"verbose": verbose}
+        if amt_backend:
+            amt_kwargs["backend"] = amt_backend
+        return AMTServer(AMTConfig(**amt_kwargs))
     raise ValueError(f"unknown server type {kind!r}")
 
 
@@ -200,6 +208,7 @@ def _serve(
     no_speakers: bool = False,
     stt_overrides: dict | None = None,
     chat_overrides: dict | None = None,
+    amt_backend: str | None = None,
 ) -> None:
     """Launch a server and block until it stops; exit non-zero if it failed."""
     from named_pipes.tools import launch
@@ -215,6 +224,7 @@ def _serve(
             no_speakers=no_speakers,
             stt_overrides=stt_overrides,
             chat_overrides=chat_overrides,
+            amt_backend=amt_backend,
         ),
         kind.upper(),
     )
@@ -253,6 +263,7 @@ def _run_serve(args: argparse.Namespace) -> None:
             no_speakers=args.no_speakers,
             stt_overrides=overrides,
             chat_overrides=_json_object(args.chat_json, "--chat-json") or None,
+            amt_backend=args.amt_backend,
         )
     except ModuleNotFoundError as exc:
         # A server's packages are optional extras; say which one is missing.
@@ -455,6 +466,9 @@ Examples:
   cpipe --serve stt --aec kalman               STT that cancels the TTS server's echo
   cpipe --stt-components                       list STT pipeline components
   cpipe stt set_pipeline -j '{"vad":"ten"}'    swap a component on a running server
+  cpipe --serve amt                            start the audio-to-MIDI server (stub backend)
+  cpipe amt transcribe -j '{"path": "/abs/song.wav"}'
+                                               queue an audio file for transcription
   cpipe --list                                 list tool pipes (tool-*) under /tmp
   cpipe --list /var/tmp                        list tool pipes under /var/tmp
   cpipe --pid                                  list tool pipes with PIDs under /tmp
@@ -548,7 +562,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--serve",
         metavar="TYPE",
         choices=_SERVE_CHOICES,
-        help="start a server with default config: chat, tts, or stt",
+        help="start a server with default config: chat, tts, stt, or amt",
     )
     serve.add_argument(
         "--chat-json",
@@ -602,6 +616,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--stt-json",
         metavar="JSON",
         help="with --serve stt: extra STTConfig fields as a JSON object",
+    )
+    serve.add_argument(
+        "--amt-backend",
+        metavar="NAME",
+        help="with --serve amt: transcription backend (default stub)",
     )
 
     find = parser.add_argument_group("discovery and catalogues")

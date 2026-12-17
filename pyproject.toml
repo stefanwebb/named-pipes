@@ -77,8 +77,10 @@ align = ["transformers>=5.5.0", "torch", "uroman", "num2words"]
 kokoro = ["misaki[en]"]
 ardy = ["numpy"]
 motion = ["numpy"]
-# soundfile: the align CLI tests write WAV files.
-dev = ["pytest", "ruff", "mypy", "numpy", "soundfile"]
+# The audio-to-MIDI server (cpipe --serve amt): the MIDI writer every backend shares.
+amt = ["mido"]
+# soundfile: the align CLI tests write WAV files; mido: the AMT tests.
+dev = ["pytest", "ruff", "mypy", "numpy", "soundfile", "mido"]
 # The three bundled servers (chat, TTS, STT) with their default backends.
 all = ["named-pipes[llm,tts,stt]"]
 
@@ -132,6 +134,7 @@ files = [
     "src/named_pipes/tensors.py",
     "src/named_pipes/utils.py",
     "src/named_pipes/app/cli.py",
+    "src/named_pipes/amt",
     "src/named_pipes/chat",
     "src/named_pipes/interfaces",
     "src/named_pipes/motion",

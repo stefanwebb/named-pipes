@@ -26,6 +26,7 @@ Top-level package for low-latency inter-process communication (IPC) via named pi
 | [`chat`](chat/README.md) | LLM chat inference server |
 | [`tts`](tts/README.md) | Text-to-speech synthesis server |
 | [`stt`](stt/README.md) | Speech-to-text transcription server |
+| [`amt`](amt/README.md) | Audio-to-MIDI (music transcription) server with a job queue |
 | [`app`](app/README.md) | CLI (`cpipe`) and TUI dashboard |
 
 ## Key Files

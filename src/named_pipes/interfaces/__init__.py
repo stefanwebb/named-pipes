@@ -5,6 +5,7 @@ Creative Commons Attribution-ShareAlike 4.0 International License
 https://creativecommons.org/licenses/by-sa/4.0/deed.en
 """
 
+from named_pipes.interfaces.amt import AMT
 from named_pipes.interfaces.ardy import ARDY
 from named_pipes.interfaces.base import BASE
 from named_pipes.interfaces.chat import CHAT
@@ -21,6 +22,7 @@ from named_pipes.interfaces.stt import STT
 from named_pipes.interfaces.tts import TTS
 
 __all__ = [
+    "AMT",
     "ARDY",
     "BASE",
     "CHAT",

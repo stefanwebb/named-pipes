@@ -91,9 +91,18 @@ def _registered_commands() -> dict[str, str]:
 
 
 def test_every_bundled_interface_is_registered():
-    from named_pipes.interfaces import ARDY, BASE, CHAT, MOTION, PLAYBACK, STT, TTS
+    from named_pipes.interfaces import (
+        AMT,
+        ARDY,
+        BASE,
+        CHAT,
+        MOTION,
+        PLAYBACK,
+        STT,
+        TTS,
+    )
 
-    for iface in (BASE, CHAT, TTS, STT, ARDY, MOTION, PLAYBACK):
+    for iface in (BASE, CHAT, TTS, STT, ARDY, MOTION, PLAYBACK, AMT):
         assert INTERFACES[iface.name] is iface
 
 

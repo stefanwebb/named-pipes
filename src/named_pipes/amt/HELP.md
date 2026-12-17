@@ -1,0 +1,114 @@
+# amt — audio-to-MIDI transcription over a named pipe
+
+Turns audio files into MIDI files. A client sends the absolute path of an audio file; the server queues a job, answers at once, then sends the job's progress, tracks and notes to that client alone, writes a `.mid` file and says where. Jobs run one at a time, in the order they arrive, on the thread that loaded the model. `get_config` reports the backend.
+
+Pipe: `/tmp/tool-amt`
+
+## Built-in commands
+
+| Command | Request | Response event |
+|---|---|---|
+| `subscribe` | `{"pid": <int>, "cmd": "subscribe"}` | `{"event": "subscribed"}` |
+| `unsubscribe` | `{"pid": <int>, "cmd": "unsubscribe"}` | *(none)*; drops the client's queued jobs and cancels its running one |
+| `ping` | `{"pid": <int>, "cmd": "ping"}` | `{"event": "pong"}` |
+| `get_state` | `{"pid": <int>, "cmd": "get_state"}` | `{"event": "state", "state": "<value>"}` — `loading`, `idle`, `transcribing` or `error` |
+| `list_interfaces` | `{"pid": <int>, "cmd": "list_interfaces"}` | `{"event": "interfaces", "interfaces": ["base", "amt"]}` |
+| `get_interface` | `{"pid": <int>, "cmd": "get_interface", "name": "amt"}` | `{"event": "interface", "interface": {...}}` |
+| `get_description` | `{"pid": <int>, "cmd": "get_description"}` | `{"event": "description", "description": "<one-line description>"}` |
+| `get_help` | `{"pid": <int>, "cmd": "get_help"}` | `{"event": "help", "help": "<this text>"}` |
+| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "backend": ..., "model": ..., "backend_kwargs": ..., "out_dir": ...}` |
+| `stop` | `{"pid": <int>, "cmd": "stop"}` | `{"event": "state_changed", "state": "stopping"}` broadcast to all subscribers, then server exits |
+
+## AMT commands
+
+### `transcribe` — queue an audio file
+
+```json
+{"pid": 12345, "cmd": "transcribe", "path": "/abs/song.wav", "out_dir": "/abs/midi", "instruments": ["piano"]}
+```
+
+- `path` (required): the audio file's **absolute** path. The server's working directory is not the client's, so a relative path is refused, never resolved.
+- `out_dir` (optional): an absolute folder for the MIDI file.
+- `instruments` (optional): instruments expected in the piece, from the backend's list (`list_components`). A backend that takes no hint ignores them and says so in `warnings`. An empty list is the same as none.
+
+Answered at once:
+
+```json
+{"event": "job_queued", "job_id": "<hex>", "position": 0, "warnings": []}
+```
+
+`position` is the number of jobs ahead of this one, the running job included. A job sent while the model loads is queued behind the load.
+
+A request that cannot be served gets `{"event": "error", "message": "..."}` with no `job_id`, and no job is made: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `instruments` is not a list of strings or names an instrument the backend does not know; or the output file already exists or another queued or running job will write it.
+
+### `cancel` — cancel one of your jobs
+
+```json
+{"pid": 12345, "cmd": "cancel", "job_id": "<hex>"}
+```
+
+Answered with `{"event": "cancelled", "job_id": "<hex>"}`, the job's last event: a queued job never starts, and a running one stops, sends nothing more and leaves no file. A job that is not queued or running (unknown or finished), or that another client sent, gets `error`.
+
+### `list_jobs` — the queue
+
+```json
+{"event": "jobs", "jobs": [{"job_id": "<hex>", "pid": 12345, "path": "/abs/song.wav", "state": "running", "position": 0}]}
+```
+
+Every queued and running job, of every client, in queue order. `state` is `running` or `queued`.
+
+### `list_components` — the backends
+
+```json
+{"event": "components", "components": {"backend": {"stub": {"description": "...", "license": "Apache-2.0", "runtime": "python", "default_model": null, "capabilities": {"velocity": true, "multitrack": true, "drums": true, "confidence": true, "instrument_hint": true, "progressive": true}, "instruments": ["piano", "bass", "guitar", "drums", "vocals"]}}}}
+```
+
+`instruments` is `null` for a backend that takes no instrument hint.
+
+## Job events
+
+Sent only to the client that sent the job, each with its `job_id` and the request's `req_id` if it had one, in this order:
+
+| Event | Fields | When |
+|---|---|---|
+| `job_started` | `job_id`, `backend`, `duration_s` (`null` if unknown) | The job begins |
+| `progress` | `job_id`, `done_s`, `total_s` (`null` if unknown) | At the start (`done_s: 0`), as the backend goes, and at the end (`done_s` = `total_s`) |
+| `tracks` | `job_id`, `tracks: [{id, name, program, is_drum}]` | Once, before any notes |
+| `notes` | `job_id`, `t0`, `t1`, `columns`, `rows` | One or more, in time order; `progress` may come in between |
+| `transcribed` | `job_id`, `midi`, `n_notes`, `seconds`, `rtf` | The MIDI file is written |
+
+A job that fails after it was queued (the backend raised or sent something unusable, the file appeared meanwhile, an I/O error) ends with `{"event": "error", "job_id": "<hex>", "message": "..."}` instead of `transcribed`, and leaves no file. The next job runs as usual.
+
+### `notes`
+
+```json
+{"event": "notes", "job_id": "<hex>", "t0": 0.0, "t1": 2.0, "columns": ["onset", "offset", "pitch", "velocity", "track", "conf"], "rows": [[0.0, 0.5, 60, 90, 0, 0.9]]}
+```
+
+- `columns` is always `["onset", "offset", "pitch", "velocity", "track", "conf"]`; each row lists one note's values in that order. Times are in seconds, `pitch` is a MIDI note number and `track` is an id from `tracks`.
+- `velocity` is `null` when the backend gives no velocities, and `conf` is `null` when it gives no confidence.
+- Every row's onset is within `[t0, t1]`, **both ends included**.
+- A batch of more than 1000 notes is split into events of at most 1000 rows, sorted by onset. The first event keeps the batch's `t0`, each later one starts at its first onset, and each ends where the next one starts (the last at the batch's `t1`).
+
+### `transcribed`
+
+- `midi`: the MIDI file's absolute path.
+- `n_notes`: how many notes it holds.
+- `seconds`: wall time from the start of the job to the file being written.
+- `rtf`: `seconds / duration_s`, or `null` if the duration is unknown.
+
+## Where the MIDI file goes
+
+The folder is the request's `out_dir`, else the server's `AMTConfig.out_dir`, else `<pipe dir>/tool-<name>.out/<job_id>/` (`/tmp/tool-amt.out/<job_id>/` by default). The file is the input's name with `.mid` (`/a/song.mp3` → `song.mid`). The folder is made when the job writes its file. An existing file is never overwritten.
+
+The file is type 1, with one MIDI track per transcribed track, each named and with its program. Times use 480 ticks per beat at 120 bpm (MIDI's default tempo, so no tempo message). Drums are on MIDI channel 10; the other tracks take channels 1, 2, 3, … in order, skipping 10. A note without a velocity is written at 80.
+
+## Backends
+
+### `stub`
+
+The default, and the only backend so far. It never opens the input: for any file it returns the same 4-second piece, a piano track (`Piano`, id 0) and a drum track (`Drums`, id 1) with eight notes in two batches (0–2 s and 2–4 s). It declares every capability and accepts the hints `piano`, `bass`, `guitar`, `drums` and `vocals` (and ignores them). Options, in `AMTConfig.backend_kwargs`:
+
+- `step_delay_s` (default 0): seconds to wait between steps, to watch a job run or cancel it.
+- `fail_load`: a message; the load then fails with it.
+- `capabilities`: overrides, e.g. `{"velocity": false}` or `{"instrument_hint": false}`.
