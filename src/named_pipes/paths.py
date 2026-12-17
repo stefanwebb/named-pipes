@@ -14,6 +14,7 @@ Layout, in :func:`pipe_dir` (``/tmp`` unless ``NAMED_PIPES_DIR`` is set)::
     tool-NAME.lock            held by the running server (one server per name)
     tool-NAME.STREAM.ring     shared-memory audio ring (a regular file)
     tool-NAME.log             output of a server the dashboard launched
+    tool-NAME.out/JOB/        folder of an AMT server's MIDI files (a directory)
 
 Set ``NAMED_PIPES_DIR`` to a directory only you can write to (for example
 ``$XDG_RUNTIME_DIR/named-pipes``) on a machine you share with other users.
@@ -88,6 +89,15 @@ def ring_path(tool: str, stream: str = "playback") -> str:
     discovery (``cpipe --list``) and orphaned-FIFO cleanup ignore it.
     """
     return f"{tool_pipe_path(tool)}.{stream}.ring"
+
+
+def amt_output_dir(tool: str, job_id: str) -> str:
+    """Default folder for the MIDI file of AMT job *job_id*: ``tool-NAME.out/JOB``.
+
+    A folder, not a FIFO, so pipe discovery (``cpipe --list``) and
+    orphaned-FIFO cleanup ignore it.
+    """
+    return os.path.join(pipe_dir(), f"{TOOL_PREFIX}{tool}.out", job_id)
 
 
 def tool_name_from_path(path: str) -> str | None:

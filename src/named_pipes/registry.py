@@ -15,13 +15,23 @@ with, and the backend(s) each is compatible with.
 from dataclasses import dataclass
 from enum import Enum
 
-from named_pipes.interfaces import ARDY, BASE, CHAT, PLAYBACK, STT, TTS, Interface
+from named_pipes.interfaces import (
+    AMT,
+    ARDY,
+    BASE,
+    CHAT,
+    PLAYBACK,
+    STT,
+    TTS,
+    Interface,
+)
 
 
 class ServerType(str, Enum):
     CHAT = "chat"
     TTS = "tts"
     STT = "stt"
+    AMT = "amt"
 
 
 class Backend(str, Enum):
@@ -37,6 +47,8 @@ class Backend(str, Enum):
     SINE = "sine"
     # STT backends
     VOXTRAL = "voxtral"
+    # AMT backends
+    STUB = "stub"
 
 
 @dataclass
@@ -91,6 +103,11 @@ BACKENDS: dict[Backend, BackendEntry] = {
         name="voxtral",
         servers=[ServerType.STT],
         platforms=["Darwin"],
+    ),
+    Backend.STUB: BackendEntry(
+        name="stub",
+        servers=[ServerType.AMT],
+        platforms=["Darwin", "Linux"],
     ),
 }
 
@@ -163,7 +180,7 @@ REGISTRY.extend(_tts_entries())
 
 
 INTERFACES: dict[str, Interface] = {
-    iface.name: iface for iface in [BASE, CHAT, TTS, STT, ARDY, PLAYBACK]
+    iface.name: iface for iface in [BASE, CHAT, TTS, STT, ARDY, PLAYBACK, AMT]
 }
 
 
