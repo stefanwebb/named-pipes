@@ -15,7 +15,16 @@ with, and the backend(s) each is compatible with.
 from dataclasses import dataclass
 from enum import Enum
 
-from named_pipes.interfaces import ARDY, BASE, CHAT, PLAYBACK, STT, TTS, Interface
+from named_pipes.interfaces import (
+    ARDY,
+    BASE,
+    CHAT,
+    MOTION,
+    PLAYBACK,
+    STT,
+    TTS,
+    Interface,
+)
 
 
 class ServerType(str, Enum):
@@ -163,7 +172,7 @@ REGISTRY.extend(_tts_entries())
 
 
 INTERFACES: dict[str, Interface] = {
-    iface.name: iface for iface in [BASE, CHAT, TTS, STT, ARDY, PLAYBACK]
+    iface.name: iface for iface in [BASE, CHAT, TTS, STT, ARDY, MOTION, PLAYBACK]
 }
 
 
