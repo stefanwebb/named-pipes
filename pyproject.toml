@@ -77,8 +77,9 @@ align = ["transformers>=5.5.0", "torch", "uroman", "num2words"]
 kokoro = ["misaki[en]"]
 ardy = ["numpy"]
 motion = ["numpy"]
-# The audio-to-MIDI server (cpipe --serve amt): the MIDI writer every backend shares.
-amt = ["mido"]
+# The audio-to-MIDI server (cpipe --serve amt): the MIDI writer every backend
+# shares, and Dettato, the default backend (brings PyTorch).
+amt = ["mido", "dettato"]
 # soundfile: the align CLI tests write WAV files; mido: the AMT tests.
 dev = ["pytest", "ruff", "mypy", "numpy", "soundfile", "mido"]
 # The three bundled servers (chat, TTS, STT) with their default backends.

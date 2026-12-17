@@ -6,7 +6,7 @@ icon: "music"
 
 `AMTServer` transcribes music: a client sends the absolute path of an audio file, and the server queues a job, answers at once, then streams the job's progress, tracks and notes to that client alone, writes a `.mid` file and says where. Jobs run one at a time, in the order they arrive, on the thread that loaded the model.
 
-The only backend so far is `stub`, which returns the same short piece for any file. With it you can build and test a client before a real model is installed.
+The default backend is `dettato`: [Dettato](https://pypi.org/project/dettato/), a multi-instrument model on PyTorch that gives one track per instrument plus drums, with velocities. `pip install "named-pipes[amt]"` installs it, with PyTorch. The `stub` backend (`--amt-backend stub`) returns the same short piece for any file, so you can build and test a client without a model.
 
 <CodeGroup>
 ```bash cpipe
@@ -22,6 +22,8 @@ with AMTServer(AMTConfig(out_dir="/abs/midi")) as server:
     server.listen().wait()
 ```
 </CodeGroup>
+
+`cpipe amt transcribe` waits until the job ends, however long that takes, and prints the `transcribed` payload as one JSON line: `{"job_id": ..., "midi": ..., "n_notes": ..., "seconds": ..., "rtf": ...}`, where `midi` is the path of the MIDI file. A job that fails or is cancelled prints its `error` or `cancelled` instead. `-t` limits only the wait for `job_queued`; `-v` shows the job's other events on stderr, without the note rows. The server drops the jobs of a client that leaves, so Ctrl-C drops the job, `--no-wait` drops it as soon as it is sent, and with `--no-subscribe` its events can't reach `cpipe` at all.
 
 ## Commands
 
@@ -117,7 +119,7 @@ The file is a type-1 MIDI file with one track per transcribed track, each named 
 <ParamField body="name" type="str" default="amt">
   Tool name. The pipe is `/tmp/tool-NAME`.
 </ParamField>
-<ParamField body="backend" type="str" default="stub">
+<ParamField body="backend" type="str" default="dettato">
   Transcription backend. `cpipe --serve amt --amt-backend NAME` sets it.
 </ParamField>
 <ParamField body="model" type="str | None" default="None">
@@ -143,7 +145,19 @@ The file is a type-1 MIDI file with one track per transcribed track, each named 
 
 | Backend | Licence | Notes |
 |---|---|---|
-| `stub` | Apache-2.0 | Default. Never opens the input: returns a fixed 4 s piece, a piano and a drum track with eight notes in two batches. Declares every capability and accepts the hints `piano`, `bass`, `guitar`, `drums`, `vocals` |
+| `dettato` | Apache-2.0 | Default. Multi-instrument transcription on PyTorch: named tracks with their programs, a drum track, and velocities. No confidence, no instrument hint, not progressive |
+| `stub` | Apache-2.0 | For tests and client development. Never opens the input: returns a fixed 4 s piece, a piano and a drum track with eight notes in two batches. Declares every capability and accepts the hints `piano`, `bass`, `guitar`, `drums`, `vocals` |
+
+### `dettato`
+
+Install it with `pip install "named-pipes[amt]"`, which brings PyTorch. On the first start its weights (about 112 MB) download from the Hugging Face Hub, and the server stays `loading` until they are in. To load them from disk instead, set the `DETTATO_WEIGHTS` environment variable to a folder holding them. `model` must be `kobimusic/dettato` (or unset).
+
+- **Device**: `backend_kwargs.device` (for example `{"device": "cpu"}`), else MPS, then CUDA, then CPU. Once the model is loaded, `list_components` reports the runtime as `torch/<device>`.
+- **What it gives**: one track per instrument, with its name and General MIDI program, plus a `Drums` track (`is_drum: true`), and a velocity for every note. A recording with no notes gives one empty `Piano` track.
+- **What it leaves out**: no confidence, so `conf` is `null`. No instrument hint, so `instruments` is ignored with a warning in `job_queued`. No progressive notes: every note arrives in one `notes` batch once the model has finished, and a `cancel` takes effect only when the model call returns.
+- **Drums** are transcribed only from audio recorded at 40 kHz or more.
+
+### `stub`
 
 The stub's options, in `backend_kwargs`: `step_delay_s` (seconds between steps, to watch a job run or cancel it), `fail_load` (the load fails with this message) and `capabilities` (overrides such as `{"velocity": false}`).
 

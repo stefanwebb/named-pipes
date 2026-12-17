@@ -37,7 +37,7 @@ Each job has a lock that is held while its events are sent and while it is cance
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `name` | `str` | `"amt"` | Tool name; the pipe is `/tmp/tool-{name}` |
-| `backend` | `str` | `"stub"` | Transcription backend (see `backends.BACKENDS`) |
+| `backend` | `str` | `"dettato"` | Transcription backend (see `backends.BACKENDS`) |
 | `model` | `str \| None` | `None` | Model id; `None` for the backend's default |
 | `backend_kwargs` | `dict` | `{}` | Options for the backend |
 | `out_dir` | `str \| None` | `None` | Absolute folder for MIDI files; `None` for `tool-{name}.out/<job_id>/` beside the pipe |
@@ -53,7 +53,9 @@ An unknown `backend` or a relative `out_dir` fails validation.
 
 A backend subclasses `AMTBackend`: constructed with `(model, options)`, it declares its `Capabilities` (`velocity`, `multitrack`, `drums`, `confidence`, `instrument_hint`, `progressive`), `license`, `runtime`, `description`, `default_model` and `instruments`, and implements `load()` and `transcribe(path, options, ctx)`. It sends results only through the `JobContext`: `started`, `progress`, `tracks` and `notes`, checking `ctx.cancel_event` between steps. The server checks what it sends, nulls the fields it lacks, slices big batches and writes the MIDI file with the shared `midi.write_midi`.
 
-`StubBackend` (`stub`) returns a fixed 4 s piece (piano and drums, eight notes) for any file without reading it. Options: `step_delay_s`, `fail_load` and `capabilities`.
+`DettatoBackend` (`dettato`, the default; Apache-2.0) runs [Dettato](https://pypi.org/project/dettato/) on PyTorch, installed with `pip install "named-pipes[amt]"`. `load()` imports `dettato` and `torch` (a missing one gives the install hint) and calls `Dettato.from_pretrained(device)` once. The weights (about 112 MB) download from the Hugging Face Hub on the first start while the server is `LOADING`; `DETTATO_WEIGHTS` loads them from disk. The device is `backend_kwargs["device"]`, else MPS, then CUDA, then CPU (`pick_device`), and the loaded backend's `runtime` becomes `torch/<device>`, which `list_components` reports. It gives one named track per instrument with its program, a drum track and velocities; it gives no confidence, takes no instrument hint (`instruments` is ignored with a warning) and is not progressive: all notes come in one batch after the model call, and a cancel takes effect only when that call returns. Drums need audio recorded at 40 kHz or more. No tracks (silence) gives one empty `Piano` track.
+
+`StubBackend` (`stub`) returns a fixed 4 s piece (piano and drums, eight notes) for any file without reading it, for tests and client development (`cpipe --serve amt --amt-backend stub`). Options: `step_delay_s`, `fail_load` and `capabilities`.
 
 ## Launching
 
@@ -73,6 +75,8 @@ pip install "named-pipes[amt]"
 cpipe --serve amt
 cpipe amt transcribe -j '{"path": "/abs/song.wav"}'
 ```
+
+`cpipe amt transcribe` waits until the job ends and prints the `transcribed` payload (`job_id`, `midi`, `n_notes`, `seconds`, `rtf`) as one JSON line, or the job's `error` or `cancelled`. `-t` limits only the wait for `job_queued`; `-v` shows the job's other events on stderr, without the note rows. The server drops the jobs of a client that leaves, so Ctrl-C or `--no-wait` drops the job, and with `--no-subscribe` its events can't reach `cpipe`.
 
 ### Via `launch.py`
 
