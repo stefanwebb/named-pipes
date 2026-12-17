@@ -49,6 +49,7 @@ class Backend(str, Enum):
     VOXTRAL = "voxtral"
     # AMT backends
     STUB = "stub"
+    DETTATO = "dettato"
 
 
 @dataclass
@@ -109,6 +110,11 @@ BACKENDS: dict[Backend, BackendEntry] = {
         servers=[ServerType.AMT],
         platforms=["Darwin", "Linux"],
     ),
+    Backend.DETTATO: BackendEntry(
+        name="dettato",
+        servers=[ServerType.AMT],
+        platforms=["Darwin", "Linux"],
+    ),
 }
 
 
@@ -156,6 +162,13 @@ REGISTRY: list[ModelEntry] = [
         backends=[Backend.VOXTRAL],
         default=True,
         description="Voxtral Mini 4B Realtime (6-bit) — default STT model",
+    ),
+    ModelEntry(
+        hub_id="kobimusic/dettato",
+        servers=[ServerType.AMT],
+        backends=[Backend.DETTATO],
+        default=True,
+        description="Dettato: multi-instrument audio-to-MIDI with drums — default AMT model [Apache-2.0]",
     ),
 ]
 

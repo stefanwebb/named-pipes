@@ -86,6 +86,7 @@ def amt(tmp_path, monkeypatch):
     def make(backend: AMTBackend | None = None, **backend_kwargs) -> AMTServer:
         config = AMTConfig(
             name=f"t{os.getpid()}amt{next(_names)}",
+            backend="stub",
             backend_kwargs=backend_kwargs,
             verbose=False,
         )
@@ -251,7 +252,7 @@ def test_a_job_sent_while_the_model_loads_waits_for_it(tmp_path, monkeypatch, so
         def load(self):
             assert gate.wait(5)
 
-    config = AMTConfig(name=f"t{os.getpid()}amtload", verbose=False)
+    config = AMTConfig(name=f"t{os.getpid()}amtload", backend="stub", verbose=False)
     with AMTServer(config, backend=SlowLoad()) as server:
         server.listen()
         with ToolClient(server.name) as client:
@@ -360,6 +361,7 @@ def test_a_failed_load_stops_the_server_and_refuses_jobs(tmp_path, monkeypatch, 
     monkeypatch.setenv("NAMED_PIPES_DIR", str(tmp_path))
     config = AMTConfig(
         name=f"t{os.getpid()}amtfail",
+        backend="stub",
         backend_kwargs={"fail_load": "weights missing"},
         verbose=False,
     )
@@ -380,7 +382,7 @@ def test_a_failed_load_stops_the_server_and_refuses_jobs(tmp_path, monkeypatch, 
 
 def test_a_missing_mido_fails_the_load_with_the_install_hint(tmp_path, monkeypatch):
     monkeypatch.setenv("NAMED_PIPES_DIR", str(tmp_path))
-    config = AMTConfig(name=f"t{os.getpid()}amtmido", verbose=False)
+    config = AMTConfig(name=f"t{os.getpid()}amtmido", backend="stub", verbose=False)
     with patch.dict(sys.modules, {"mido": None}), AMTServer(config) as server:
         assert server.listen().wait(5)
         assert 'pip install "named-pipes[amt]"' in server.load_error
@@ -544,6 +546,16 @@ def test_list_components_describes_the_stub(amt):
     assert stub["instruments"] == ["piano", "bass", "guitar", "drums", "vocals"]
 
 
+def test_list_components_reports_the_loaded_backends_runtime(amt):
+    server = amt()
+    server.backend.runtime = "python/test"
+    with ToolClient(server.name) as client:
+        reply = client.request("list_components")
+    backends = reply["components"]["backend"]
+    assert backends["stub"]["runtime"] == "python/test"
+    assert backends["dettato"]["runtime"] == "torch"
+
+
 def test_get_config_and_interfaces(amt):
     server = amt(step_delay_s=0.0)
     with ToolClient(server.name) as client:
@@ -567,7 +579,7 @@ def test_cpipe_builds_the_amt_server(tmp_path, monkeypatch):
         no_speakers=False,
         stt_overrides=None,
         chat_overrides=None,
-        amt_backend=None,
+        amt_backend="stub",
     )
     try:
         assert isinstance(server, AMTServer)
