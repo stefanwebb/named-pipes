@@ -105,9 +105,18 @@ The file is type 1, with one MIDI track per transcribed track, each named and wi
 
 ## Backends
 
+### `dettato`
+
+The default: [Dettato](https://pypi.org/project/dettato/), a multi-instrument transcription model (Apache-2.0, about 28M parameters, PyTorch). Install it with `pip install "named-pipes[amt]"`, which brings PyTorch. Its weights (about 112 MB) download from the Hugging Face Hub on the first start, and the server stays `loading` until they are in; set the `DETTATO_WEIGHTS` environment variable to a folder to load them from disk instead. `model` must be `kobimusic/dettato` (or unset).
+
+- Device: `backend_kwargs.device` (e.g. `{"device": "cpu"}`), else MPS, then CUDA, then CPU. `list_components` reports the runtime as `torch/<device>` once the model is loaded (`torch` before).
+- What it gives: one track per instrument, each with its name and General MIDI program, plus a `Drums` track (`is_drum: true`), and a velocity for every note. A recording with no notes gives one empty `Piano` track.
+- What it leaves out: no confidence (`conf` is `null`); no instrument hint, so `instruments` is ignored with a warning in `job_queued`; no progressive notes, so every note arrives in one `notes` batch once the model has finished; a `cancel` takes effect only when the model call returns.
+- Drums are transcribed only from audio recorded at 40 kHz or more.
+
 ### `stub`
 
-The default, and the only backend so far. It never opens the input: for any file it returns the same 4-second piece, a piano track (`Piano`, id 0) and a drum track (`Drums`, id 1) with eight notes in two batches (0–2 s and 2–4 s). It declares every capability and accepts the hints `piano`, `bass`, `guitar`, `drums` and `vocals` (and ignores them). Options, in `AMTConfig.backend_kwargs`:
+For tests and for building clients without a model: `cpipe --serve amt --amt-backend stub`. It never opens the input: for any file it returns the same 4-second piece, a piano track (`Piano`, id 0) and a drum track (`Drums`, id 1) with eight notes in two batches (0–2 s and 2–4 s). It declares every capability and accepts the hints `piano`, `bass`, `guitar`, `drums` and `vocals` (and ignores them). Options, in `AMTConfig.backend_kwargs`:
 
 - `step_delay_s` (default 0): seconds to wait between steps, to watch a job run or cancel it.
 - `fail_load`: a message; the load then fails with it.

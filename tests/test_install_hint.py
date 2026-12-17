@@ -36,6 +36,8 @@ def _missing(name: str) -> ModuleNotFoundError:
         ("stt", "silero_vad", "stt"),
         ("stt", "uroman", "align"),
         ("amt", "mido", "amt"),
+        ("amt", "dettato", "amt"),
+        ("amt", "torch", "amt"),
     ],
 )
 def test_names_the_extra_that_installs_the_module(kind, module, extra):

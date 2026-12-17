@@ -466,7 +466,8 @@ Examples:
   cpipe --serve stt --aec kalman               STT that cancels the TTS server's echo
   cpipe --stt-components                       list STT pipeline components
   cpipe stt set_pipeline -j '{"vad":"ten"}'    swap a component on a running server
-  cpipe --serve amt                            start the audio-to-MIDI server (stub backend)
+  cpipe --serve amt                            start the audio-to-MIDI server (Dettato backend)
+  cpipe --serve amt --amt-backend stub         ... with the stub backend (no model)
   cpipe amt transcribe -j '{"path": "/abs/song.wav"}'
                                                queue an audio file for transcription
   cpipe --list                                 list tool pipes (tool-*) under /tmp
@@ -620,7 +621,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--amt-backend",
         metavar="NAME",
-        help="with --serve amt: transcription backend (default stub)",
+        help="with --serve amt: transcription backend (default dettato)",
     )
 
     find = parser.add_argument_group("discovery and catalogues")

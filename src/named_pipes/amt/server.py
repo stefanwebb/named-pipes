@@ -73,7 +73,7 @@ class AMTState(Enum):
 
 class AMTConfig(BaseModel):
     name: str = "amt"
-    backend: str = "stub"
+    backend: str = "dettato"
     model: str | None = None
     backend_kwargs: dict = Field(default_factory=dict)
     #: Where MIDI files go when a request names no ``out_dir``. Unset: a
@@ -321,11 +321,14 @@ class AMTServer(ModelServer):
         self.reply(pid, "jobs", jobs=jobs)
 
     def _handle_list_components(self, msg: dict, pid: int | None):
+        # The loaded backend's runtime can name its device, e.g. "torch/mps".
         backends = {
             name: {
                 "description": cls.description,
                 "license": cls.license,
-                "runtime": cls.runtime,
+                "runtime": (
+                    self.backend.runtime if name == self.backend.name else cls.runtime
+                ),
                 "default_model": cls.default_model,
                 "capabilities": asdict(cls.capabilities),
                 "instruments": (
