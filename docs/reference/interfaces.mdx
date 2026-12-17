@@ -57,6 +57,7 @@ All four are Pydantic models in `named_pipes.interfaces`.
 | `stt` | `named_pipes.interfaces.STT` | [`STTServer`](/servers/stt) |
 | `amt` | `named_pipes.interfaces.AMT` | [`AMTServer`](/servers/amt) |
 | `playback` | `named_pipes.interfaces.PLAYBACK` | [`TTSServer`](/servers/tts#playback-ring): where its [shared-memory playback ring](/concepts/shared-memory) is |
+| `motion` | `named_pipes.interfaces.MOTION` | [`MotionStubServer`](/servers/motion), and any server that calls `add_motion_handlers` |
 
 `named_pipes.registry.INTERFACES` maps names to these objects, and `get_interface` looks names up there.
 

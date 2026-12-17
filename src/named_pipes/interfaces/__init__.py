@@ -16,6 +16,7 @@ from named_pipes.interfaces.interface import (
     EventSpec,
     Interface,
 )
+from named_pipes.interfaces.motion import MOTION
 from named_pipes.interfaces.playback import PLAYBACK
 from named_pipes.interfaces.stt import STT
 from named_pipes.interfaces.tts import TTS
@@ -25,6 +26,7 @@ __all__ = [
     "ARDY",
     "BASE",
     "CHAT",
+    "MOTION",
     "NO_REPLY",
     "PLAYBACK",
     "STT",
