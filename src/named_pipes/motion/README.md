@@ -49,7 +49,7 @@ with MotionClient() as client:
     info = client.motion_info()
     motion = client.synthesize(num_frames=30)
     motion.root_positions  # [30, 3]
-    motion.rotations       # [30, J, 4]
+    motion.rotations  # [30, J, 4]
 ```
 
 See `docs/servers/motion.mdx` for the pose convention and every refusal.
