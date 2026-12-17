@@ -74,6 +74,8 @@ cpipe --serve amt
 cpipe amt transcribe -j '{"path": "/abs/song.wav"}'
 ```
 
+`cpipe amt transcribe` waits until the job ends and prints the `transcribed` payload (`job_id`, `midi`, `n_notes`, `seconds`, `rtf`) as one JSON line, or the job's `error` or `cancelled`. `-t` limits only the wait for `job_queued`; `-v` shows the job's other events on stderr, without the note rows. The server drops the jobs of a client that leaves, so Ctrl-C or `--no-wait` drops the job, and with `--no-subscribe` its events can't reach `cpipe`.
+
 ### Via `launch.py`
 
 `named_pipes.amt.launch` reads a JSON-serialised `AMTConfig` from `argv[1]`.
