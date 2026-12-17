@@ -201,7 +201,154 @@ class StubBackend(AMTBackend):
             step()
 
 
-BACKENDS: dict[str, type[AMTBackend]] = {StubBackend.name: StubBackend}
+# ---------------------------------------------------------------------------
+# Dettato: multi-instrument transcription with drums and velocities (PyTorch)
+# ---------------------------------------------------------------------------
+
+DETTATO_MODEL = "kobimusic/dettato"
+
+
+def pick_device(
+    requested: str | None, mps_available: bool, cuda_available: bool
+) -> str:
+    """The device to run on: *requested* if given, else MPS, then CUDA, then CPU."""
+    if requested:
+        return requested
+    if mps_available:
+        return "mps"
+    if cuda_available:
+        return "cuda"
+    return "cpu"
+
+
+def _default_device(requested: str | None) -> str:
+    import torch
+
+    return pick_device(
+        requested, torch.backends.mps.is_available(), torch.cuda.is_available()
+    )
+
+
+def _from_result(tracks) -> tuple[list[Track], list[Note]]:
+    """Dettato's tracks as :class:`Track` s, and all their notes sorted by onset.
+
+    *tracks* are objects with ``name``, ``program``, ``is_drum`` and ``notes``
+    (rows of onset, end, pitch, velocity). No tracks gives one empty piano
+    track: the server needs at least one.
+    """
+    out_tracks: list[Track] = []
+    notes: list[Note] = []
+    for i, track in enumerate(tracks):
+        out_tracks.append(
+            Track(
+                id=i,
+                name=str(track.name),
+                program=int(track.program),
+                is_drum=bool(track.is_drum),
+            )
+        )
+        for onset, end, pitch, velocity in track.notes:
+            onset = float(onset)
+            notes.append(
+                Note(
+                    onset=onset,
+                    offset=max(float(end), onset),
+                    pitch=int(round(pitch)),
+                    velocity=min(127, max(1, int(round(velocity)))),
+                    track=i,
+                    conf=None,
+                )
+            )
+    if not out_tracks:
+        out_tracks.append(Track(0, "Piano", 0, False))
+    # A stable sort: notes with the same onset keep their track order.
+    notes.sort(key=lambda n: n.onset)
+    return out_tracks, notes
+
+
+def _duration_s(path: str) -> float | None:
+    """The length of the audio file at *path*; ``None`` if soundfile can't read it."""
+    try:
+        import soundfile
+
+        return float(soundfile.info(path).duration)
+    except Exception:
+        return None
+
+
+class DettatoBackend(AMTBackend):
+    """Dettato (https://pypi.org/project/dettato/): one track per instrument,
+    plus drums, with velocities.
+
+    Options (``AMTConfig.backend_kwargs``):
+
+    - ``device``: the PyTorch device (default MPS, then CUDA, then CPU).
+
+    The weights download from the Hugging Face Hub on the first load;
+    ``DETTATO_WEIGHTS`` loads them from disk instead. Dettato reports no
+    progress while it runs, so a job sends its notes once the model call
+    returns, and a cancel takes effect only then.
+    """
+
+    name = "dettato"
+    capabilities = Capabilities(
+        velocity=True,
+        multitrack=True,
+        drums=True,
+        confidence=False,
+        instrument_hint=False,
+        progressive=False,
+    )
+    license = "Apache-2.0"
+    runtime = "torch"
+    description = (
+        "Dettato: multi-instrument transcription with drums and velocities (PyTorch)"
+    )
+    default_model = DETTATO_MODEL
+    instruments = ()
+
+    def __init__(self, model: str | None, options: dict):
+        super().__init__(model, options)
+        self._device: str | None = options.get("device")
+        self._model = None
+
+    def load(self) -> None:
+        if self.model != DETTATO_MODEL:
+            raise ValueError(
+                f"the Dettato backend loads only {DETTATO_MODEL!r}, not "
+                f"{self.model!r}; set the DETTATO_WEIGHTS environment variable "
+                "to load its weights from disk"
+            )
+        import dettato
+
+        device = _default_device(self._device)
+        self._model = dettato.Dettato.from_pretrained(device)
+        self.runtime = f"torch/{device}"
+
+    def transcribe(
+        self, path: str, options: TranscribeOptions, ctx: JobContext
+    ) -> None:
+        assert self._model is not None, "the model is not loaded"
+        duration_s = _duration_s(path)
+        ctx.started(duration_s)
+        ctx.progress(0.0, duration_s)
+        if ctx.cancel_event.is_set():
+            return
+        result = self._model.transcribe(path)
+        if ctx.cancel_event.is_set():
+            return
+        tracks, notes = _from_result(result.tracks)
+        t1 = max(duration_s or 0.0, notes[-1].onset) if notes else duration_s or 0.0
+        ctx.tracks(tracks)
+        ctx.notes(0.0, t1, notes)
+        end = duration_s if duration_s is not None else t1
+        ctx.progress(end, end)
+
+
+BACKENDS: dict[str, type[AMTBackend]] = {
+    StubBackend.name: StubBackend,
+    DettatoBackend.name: DettatoBackend,
+}
 
 
 def create_backend(name: str, model: str | None, options: dict) -> AMTBackend:
