@@ -123,6 +123,12 @@ class TextNamedPipe(ABC):
             raise RuntimeError("unsubscribe is only available on servers")
         self._subscriber_table.drop(pid)
 
+    def has_subscriber(self, pid: int) -> bool:
+        """True if *pid* is subscribed and its pipe is still there."""
+        with self._subscriber_table.lock:
+            subscriber = self._subscribers.get(pid)
+            return subscriber is not None and os.path.exists(subscriber[0])
+
     # --- receiving ---
 
     def _read_available(self) -> None:

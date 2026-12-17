@@ -35,6 +35,7 @@ def _missing(name: str) -> ModuleNotFoundError:
         ("stt", "onnxruntime", "stt"),
         ("stt", "silero_vad", "stt"),
         ("stt", "uroman", "align"),
+        ("amt", "mido", "amt"),
     ],
 )
 def test_names_the_extra_that_installs_the_module(kind, module, extra):
