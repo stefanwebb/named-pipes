@@ -20,6 +20,7 @@ from named_pipes.interfaces import (
     ARDY,
     BASE,
     CHAT,
+    MOTION,
     PLAYBACK,
     STT,
     TTS,
@@ -180,7 +181,7 @@ REGISTRY.extend(_tts_entries())
 
 
 INTERFACES: dict[str, Interface] = {
-    iface.name: iface for iface in [BASE, CHAT, TTS, STT, ARDY, PLAYBACK, AMT]
+    iface.name: iface for iface in [BASE, CHAT, TTS, STT, ARDY, MOTION, PLAYBACK, AMT]
 }
 
 
