@@ -80,6 +80,7 @@ def amt(pipes):
     def make(backend: AMTBackend | None = None, **backend_kwargs) -> AMTServer:
         config = AMTConfig(
             name=f"t{os.getpid()}cjob{next(_names)}",
+            backend="stub",
             backend_kwargs=backend_kwargs,
             verbose=False,
         )
