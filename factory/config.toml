@@ -26,7 +26,7 @@ merge_method = "squash"
 # job at a time, the branch gets the latest base, the PR's checks must pass
 # (see [ci]) and the PR is merged. When false, the PR is marked ready and
 # labelled for you; the Merge button then starts the same merge step.
-auto_merge = false
+auto_merge = true
 
 # Files no job may modify or delete (fnmatch patterns; `*` also matches `/`).
 # The factory won't push a branch that touches one. Adding new files is fine
