@@ -188,3 +188,16 @@ Autoregressive motion diffusion (`named_pipes.ardy`). The server is a stateless 
 | `denoise` | `denoised` | One sampler step |
 
 Errors come back as an `error` event carrying the same `req_id`.
+
+---
+
+### `MOTION`
+
+One motion interface for every motion model (`named_pipes.motion`). A pose is a root position `[3]` plus one unit XYZW quaternion per joint `[J,4]`, relative to the parent, in a right-handed +Y-up world in metres. Tensors travel as `{"b64": ..., "shape": [...], "dtype": "float32"}` (`named_pipes.tensors`). `req_id` is the envelope field `base` describes. See [`motion/README.md`](../motion/README.md).
+
+| Command | Reply event | Description |
+|---|---|---|
+| `motion_info` | `motion_info` | Skeleton, fps and what the model accepts (text, context poses, constraint kinds, free timing, frame range) |
+| `synthesize` | `synthesized` | Next frames from optional context poses, prompt and `pose` constraints |
+
+A request the model cannot honour is answered with `error` (`cmd`, `message`) and generates nothing.
