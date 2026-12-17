@@ -35,6 +35,11 @@ class CommandSpec(BaseModel):
     #: ``NO_REPLY`` for one that is not answered, ``None`` when not declared.
     #: A failed command is answered with ``error`` instead.
     reply: str | None = None
+    #: The events that end the job this command starts; empty for a command
+    #: that starts none. The ``reply`` then carries the job's ``job_id``, and
+    #: the job's last event to the caller is one of these, with that
+    #: ``job_id``. A client that wants the job's result waits for it.
+    ends_with: list[str] = Field(default_factory=list)
 
 
 class EventSpec(BaseModel):
