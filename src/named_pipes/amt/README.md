@@ -1,0 +1,92 @@
+# named_pipes.amt
+
+Automatic music transcription server over named pipes. Clients queue audio files by absolute path; the server transcribes them one at a time, streams each job's tracks and notes to the client that sent it, and writes a MIDI file.
+
+Pipe: `/tmp/tool-amt`
+
+## Classes
+
+### `AMTServer`
+
+`ModelServer` subclass. Implements the `AMT` interface on top of the base `ToolServer` commands.
+
+**Supported commands**
+
+| Command | Description |
+|---|---|
+| `transcribe` | Queue an audio file — answered at once with `job_queued`, then `job_started`, `progress`, `tracks`, `notes`, `transcribed` |
+| `cancel` | Cancel one of the caller's queued or running jobs — `cancelled` is the job's last event |
+| `list_jobs` | Every queued and running job, in queue order |
+| `list_components` | The backends, with their licence, runtime and capabilities |
+
+One `ModelWorker` thread loads the model (after checking that `mido` is installed) and runs every job, in the order they arrive. A job sent while the model loads waits for it.
+
+```
+LOADING → IDLE ⇄ TRANSCRIBING
+        → ERROR
+```
+
+If the model cannot be loaded, the server prints the reason, goes to `ERROR` and stops; `load_error` holds the reason, and `cpipe --serve amt` exits with status 1.
+
+Each job has a lock that is held while its events are sent and while it is cancelled, so nothing follows `cancelled`. A client that unsubscribes, or whose pipe is gone, has its queued jobs dropped and its running job cancelled without any event.
+
+---
+
+### `AMTConfig`
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | `"amt"` | Tool name; the pipe is `/tmp/tool-{name}` |
+| `backend` | `str` | `"stub"` | Transcription backend (see `backends.BACKENDS`) |
+| `model` | `str \| None` | `None` | Model id; `None` for the backend's default |
+| `backend_kwargs` | `dict` | `{}` | Options for the backend |
+| `out_dir` | `str \| None` | `None` | Absolute folder for MIDI files; `None` for `tool-{name}.out/<job_id>/` beside the pipe |
+| `description` | `str` | `"🎼 Audio-to-MIDI transcription server over a named pipe."` | Returned by `get_description` |
+| `help_text` | `str \| None` | `None` | Overrides `HELP.md` for `get_help` |
+| `verbose` | `bool` | `True` | Log commands and events to stdout |
+
+An unknown `backend` or a relative `out_dir` fails validation.
+
+---
+
+### Backends (`backends.py`)
+
+A backend subclasses `AMTBackend`: constructed with `(model, options)`, it declares its `Capabilities` (`velocity`, `multitrack`, `drums`, `confidence`, `instrument_hint`, `progressive`), `license`, `runtime`, `description`, `default_model` and `instruments`, and implements `load()` and `transcribe(path, options, ctx)`. It sends results only through the `JobContext`: `started`, `progress`, `tracks` and `notes`, checking `ctx.cancel_event` between steps. The server checks what it sends, nulls the fields it lacks, slices big batches and writes the MIDI file with the shared `midi.write_midi`.
+
+`StubBackend` (`stub`) returns a fixed 4 s piece (piano and drums, eight notes) for any file without reading it. Options: `step_delay_s`, `fail_load` and `capabilities`.
+
+## Launching
+
+### From Python
+
+```python
+from named_pipes.amt import AMTConfig, AMTServer
+
+with AMTServer(AMTConfig(out_dir="/abs/midi")) as server:
+    server.listen().wait()  # blocks until `stop`
+```
+
+### From the CLI
+
+```bash
+pip install "named-pipes[amt]"
+cpipe --serve amt
+cpipe amt transcribe -j '{"path": "/abs/song.wav"}'
+```
+
+### Via `launch.py`
+
+`named_pipes.amt.launch` reads a JSON-serialised `AMTConfig` from `argv[1]`.
+
+## Wire Example
+
+```
+→ {"pid": 1234, "cmd": "transcribe", "path": "/abs/song.wav", "req_id": 1}
+← {"event": "job_queued", "job_id": "9f…", "position": 0, "warnings": [], "req_id": 1}
+← {"event": "job_started", "job_id": "9f…", "backend": "stub", "duration_s": 4.0, "req_id": 1}
+← {"event": "progress", "job_id": "9f…", "done_s": 0.0, "total_s": 4.0, "req_id": 1}
+← {"event": "tracks", "job_id": "9f…", "tracks": [{"id": 0, "name": "Piano", "program": 0, "is_drum": false}, …], "req_id": 1}
+← {"event": "notes", "job_id": "9f…", "t0": 0.0, "t1": 2.0, "columns": ["onset", "offset", "pitch", "velocity", "track", "conf"], "rows": [[0.0, 0.1, 36, 100, 1, 0.9], …], "req_id": 1}
+← …
+← {"event": "transcribed", "job_id": "9f…", "midi": "/tmp/tool-amt.out/9f…/song.mid", "n_notes": 8, "seconds": 0.01, "rtf": 0.0025, "req_id": 1}
+```

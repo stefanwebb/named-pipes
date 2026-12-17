@@ -1,0 +1,156 @@
+---
+title: "Audio-to-MIDI server"
+description: "Queue audio files and get MIDI files back, with notes streamed as they are found."
+icon: "music"
+---
+
+`AMTServer` transcribes music: a client sends the absolute path of an audio file, and the server queues a job, answers at once, then streams the job's progress, tracks and notes to that client alone, writes a `.mid` file and says where. Jobs run one at a time, in the order they arrive, on the thread that loaded the model.
+
+The only backend so far is `stub`, which returns the same short piece for any file. With it you can build and test a client before a real model is installed.
+
+<CodeGroup>
+```bash cpipe
+pip install "named-pipes[amt]"
+cpipe --serve amt
+cpipe amt transcribe -j '{"path": "/abs/song.wav"}'
+```
+
+```python Python
+from named_pipes.amt import AMTConfig, AMTServer
+
+with AMTServer(AMTConfig(out_dir="/abs/midi")) as server:
+    server.listen().wait()
+```
+</CodeGroup>
+
+## Commands
+
+### `transcribe` — queue an audio file
+
+<ParamField body="path" type="str" required>
+  The audio file's **absolute** path. The server's working directory is not the client's, so a relative path is refused, never resolved.
+</ParamField>
+<ParamField body="out_dir" type="str">
+  An absolute folder for the MIDI file. See [where the file goes](#where-the-midi-file-goes).
+</ParamField>
+<ParamField body="instruments" type="list[str]">
+  Instruments expected in the piece, from the backend's list in `list_components`. A backend that takes no hint ignores them and says so in `warnings`. An empty list is the same as none.
+</ParamField>
+
+```json Request
+{"pid": 1234, "cmd": "transcribe", "path": "/abs/song.wav", "req_id": 1}
+```
+
+```json Response
+{"event": "job_queued", "job_id": "9f2c…", "position": 0, "warnings": [], "req_id": 1}
+```
+
+`position` counts the jobs ahead of this one, the running job included. A job sent while the model loads waits for it.
+
+A request that cannot be served is answered with `error` and no `job_id`, and makes no job: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `instruments` is not a list of strings or names one the backend does not know; or the output file already exists, or another queued or running job will write it.
+
+### `cancel` — cancel one of your jobs
+
+<ParamField body="job_id" type="str" required>
+  A job you sent that is queued or running.
+</ParamField>
+
+Answered with `cancelled`, which is the job's last event: a queued job never starts, and a running job stops, sends nothing more and leaves no file. A job that is unknown, finished, or another client's gets `error`.
+
+### `list_jobs` — the queue
+
+Answered with `jobs`: every client's queued and running jobs, in queue order.
+
+### `list_components` — the backends
+
+Answered with `components`: `{"backend": {name: spec}}`, where each spec has `description`, `license`, `runtime`, `default_model`, `capabilities` (six booleans: `velocity`, `multitrack`, `drums`, `confidence`, `instrument_hint`, `progressive`) and `instruments` (`null` for a backend that takes no hint).
+
+## Job events
+
+A job's events go only to the client that sent it. Each carries the `job_id`, and the request's `req_id` if it had one. They come in this order, with `progress` free to arrive between `notes`:
+
+```json Events
+{"event": "job_started", "job_id": "9f2c…", "backend": "stub", "duration_s": 4.0}
+{"event": "progress", "job_id": "9f2c…", "done_s": 0.0, "total_s": 4.0}
+{"event": "tracks", "job_id": "9f2c…", "tracks": [{"id": 0, "name": "Piano", "program": 0, "is_drum": false}, {"id": 1, "name": "Drums", "program": 0, "is_drum": true}]}
+{"event": "notes", "job_id": "9f2c…", "t0": 0.0, "t1": 2.0, "columns": ["onset", "offset", "pitch", "velocity", "track", "conf"], "rows": [[0.0, 0.1, 36, 100, 1, 0.9], [0.0, 0.5, 60, 90, 0, 0.9]]}
+{"event": "progress", "job_id": "9f2c…", "done_s": 2.0, "total_s": 4.0}
+{"event": "notes", "job_id": "9f2c…", "t0": 2.0, "t1": 4.0, "columns": [...], "rows": [...]}
+{"event": "progress", "job_id": "9f2c…", "done_s": 4.0, "total_s": 4.0}
+{"event": "transcribed", "job_id": "9f2c…", "midi": "/tmp/tool-amt.out/9f2c…/song.mid", "n_notes": 8, "seconds": 0.01, "rtf": 0.0025}
+```
+
+<ResponseField name="job_started" type="event">
+  The job has begun. `duration_s` is the audio's length, or `null` if the backend does not know it.
+</ResponseField>
+
+<ResponseField name="progress" type="event">
+  `done_s` of `total_s` seconds transcribed. The server always sends one at the start (`done_s: 0`) and one at the end (`done_s` = `total_s`).
+</ResponseField>
+
+<ResponseField name="tracks" type="event">
+  The tracks of the piece, once, before any notes: `[{id, name, program, is_drum}]`.
+</ResponseField>
+
+<ResponseField name="notes" type="event">
+  Notes with an onset in `[t0, t1]`, **both ends included**. `columns` is always `["onset", "offset", "pitch", "velocity", "track", "conf"]`, and each row lists one note's values in that order: seconds, seconds, MIDI note number, velocity, a track id, confidence. `velocity` is `null` from a backend that gives no velocities, and `conf` from one that gives no confidence.
+
+  A batch of more than 1000 notes is split into events of at most 1000 rows, sorted by onset. The first keeps the batch's `t0`, each later one starts at its first onset, and each ends where the next one starts (the last at the batch's `t1`).
+</ResponseField>
+
+<ResponseField name="transcribed" type="event">
+  The MIDI file is written. `midi` is its absolute path, `n_notes` how many notes it holds, `seconds` the wall time from the start of the job, and `rtf` is `seconds / duration_s` (`null` without a duration).
+</ResponseField>
+
+<ResponseField name="error" type="event">
+  Without `job_id`: a request that was refused. With `job_id`: a job that failed after it was queued (the backend raised or sent something unusable, or the file could not be written). It is that job's last event and it leaves no file; the next job runs as usual.
+</ResponseField>
+
+## Where the MIDI file goes
+
+The folder is the request's `out_dir`, else the server's `out_dir`, else `tool-NAME.out/JOB_ID/` beside the server's pipe (`/tmp/tool-amt.out/9f2c…/`). The file is named after the input, with `.mid`: `/a/song.mp3` becomes `song.mid`. The folder is made when the job writes its file, and an existing file is never overwritten.
+
+The file is a type-1 MIDI file with one track per transcribed track, each named and with its program. Times use 480 ticks per beat at 120 bpm, MIDI's default tempo. Drums are on channel 10; the other tracks take channels 1, 2, 3, … in order, skipping 10. A note without a velocity is written at 80.
+
+## Config — `AMTConfig`
+
+<ParamField body="name" type="str" default="amt">
+  Tool name. The pipe is `/tmp/tool-NAME`.
+</ParamField>
+<ParamField body="backend" type="str" default="stub">
+  Transcription backend. `cpipe --serve amt --amt-backend NAME` sets it.
+</ParamField>
+<ParamField body="model" type="str | None" default="None">
+  Model id; `None` for the backend's default.
+</ParamField>
+<ParamField body="backend_kwargs" type="dict" default="{}">
+  Options for the backend.
+</ParamField>
+<ParamField body="out_dir" type="str | None" default="None">
+  Absolute folder for MIDI files when a request names none.
+</ParamField>
+<ParamField body="description" type="str">
+  One-line description returned by `get_description`.
+</ParamField>
+<ParamField body="help_text" type="str | None">
+  Overrides the bundled `HELP.md`.
+</ParamField>
+<ParamField body="verbose" type="bool" default="true">
+  Log commands and events to stdout.
+</ParamField>
+
+## Backends
+
+| Backend | Licence | Notes |
+|---|---|---|
+| `stub` | Apache-2.0 | Default. Never opens the input: returns a fixed 4 s piece, a piano and a drum track with eight notes in two batches. Declares every capability and accepts the hints `piano`, `bass`, `guitar`, `drums`, `vocals` |
+
+The stub's options, in `backend_kwargs`: `step_delay_s` (seconds between steps, to watch a job run or cancel it), `fail_load` (the load fails with this message) and `capabilities` (overrides such as `{"velocity": false}`).
+
+## States
+
+`loading` → `idle` ⇄ `transcribing`, with `error` on failure. See [Server state](/concepts/state).
+
+If the model cannot be loaded, or `mido` is not installed, the server prints the reason, broadcasts `state_changed` → `error` and stops. `cpipe --serve amt` then exits with status 1, and `AMTServer.load_error` holds the reason.
+
+A client that unsubscribes, or whose pipe disappears, has its queued jobs dropped and its running job cancelled, without any event.
