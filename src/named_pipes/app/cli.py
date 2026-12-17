@@ -14,6 +14,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 
 from named_pipes.errors import NamedPipesError, ServerNotFoundError
 from named_pipes.interfaces import NO_REPLY
@@ -296,6 +297,33 @@ def _reply_event(cmd: str) -> str | None:
     return declared.pop() if len(declared) == 1 else None
 
 
+def _job_end_events(cmd: str) -> frozenset[str]:
+    """The events that end the job *cmd* starts, from the registered interfaces.
+
+    Empty for a command that starts no job, is not in any registered
+    interface, or that two interfaces disagree about.
+    """
+    from named_pipes.registry import INTERFACES
+
+    declared = {
+        frozenset(spec.ends_with)
+        for interface in INTERFACES.values()
+        for spec in interface.commands
+        if spec.name == cmd.lower() and spec.ends_with
+    }
+    return declared.pop() if len(declared) == 1 else frozenset()
+
+
+def _short(msg: dict) -> str:
+    """*msg* in one short line for ``-v``: its name and payload, no note rows."""
+    payload = {k: v for k, v in msg.items() if k not in ("event", "req_id")}
+    if msg.get("event") == "notes":
+        payload.pop("columns", None)
+        if isinstance(payload.get("rows"), list):
+            payload["rows"] = len(payload["rows"])
+    return f"<- {msg.get('event')} {json.dumps(payload)}"
+
+
 class _CpipeClient(ToolClient):
     """Single-shot client: connects, sends one command, prints the response.
 
@@ -304,16 +332,73 @@ class _CpipeClient(ToolClient):
     answer. *reply* names the event that is; other events are then ignored.
     Without it, any event but ``state_changed`` counts as the answer, and a
     state change is kept in :attr:`last_state` in case nothing else comes.
+
+    A command with *job_ends* starts a job: its reply carries a ``job_id``,
+    and the answer printed is the job's last event, one of *job_ends*. The
+    job's other events go to *log*, in short form.
     """
 
-    def __init__(self, pipe_path: str, reply: str | None = None):
+    def __init__(
+        self,
+        pipe_path: str,
+        reply: str | None = None,
+        job_ends: frozenset[str] = frozenset(),
+        log: Callable[[str], None] | None = None,
+    ):
         super().__init__(os.path.basename(pipe_path), pipe_path=pipe_path)
         self.reply = reply
+        self.job_ends = job_ends
+        self._log = log or (lambda msg: None)
         self.last_state: dict | None = None
         self.response_received = threading.Event()
+        #: The job's id, once the reply has brought it.
+        self.job_id: str | None = None
+        #: Set when the job is queued, or the command answered without one.
+        self.queued = threading.Event()
         #: When the last streamed chunk arrived (monotonic); None before the first.
         self.last_chunk: float | None = None
         self.on_any(self._on_event)
+
+    def _on_job_event(self, msg: dict) -> None:
+        event = msg.get("event")
+        if self.job_id is None:
+            if event == "error" and "job_id" not in msg:  # refused
+                self._print_answer(msg)
+            elif event == self.reply:
+                job_id = msg.get("job_id")
+                if not isinstance(job_id, str):
+                    self._print_answer(msg)  # no job to wait for
+                    return
+                self.job_id = job_id
+                self._log(_short(msg))
+                for warning in msg.get("warnings") or []:
+                    print(f"cpipe: warning: {warning}", file=sys.stderr)
+                self.queued.set()
+            return
+        if msg.get("job_id") != self.job_id:
+            return  # another job's event, or a broadcast
+        if event in self.job_ends:
+            self._print_answer(msg)
+        else:
+            self._log(_short(msg))
+
+    def _print_answer(self, msg: dict) -> None:
+        """Print a one-shot answer and stop waiting."""
+        if "event" in msg:
+            # The payload is every field but the event's name and the
+            # request id cpipe never sent.
+            payload = {k: v for k, v in msg.items() if k not in ("event", "req_id")}
+            if len(payload) == 0:
+                print(msg["event"])
+            elif len(payload) == 1:
+                print(next(iter(payload.values())))
+            else:
+                print(json.dumps(payload))
+        else:
+            print(json.dumps(msg))  # unknown format — dump raw JSON
+
+        self.queued.set()
+        self.response_received.set()
 
     def _is_answer(self, msg: dict) -> bool:
         event = msg.get("event")
@@ -327,6 +412,9 @@ class _CpipeClient(ToolClient):
         return True
 
     def _on_event(self, msg: dict) -> None:
+        if self.job_ends:
+            self._on_job_event(msg)
+            return
         if not self._is_answer(msg):
             return
 
@@ -344,20 +432,19 @@ class _CpipeClient(ToolClient):
             return
 
         # --- one-shot event responses ---
-        if "event" in msg:
-            # The payload is every field but the event's name and the
-            # request id cpipe never sent.
-            payload = {k: v for k, v in msg.items() if k not in ("event", "req_id")}
-            if len(payload) == 0:
-                print(msg["event"])
-            elif len(payload) == 1:
-                print(next(iter(payload.values())))
-            else:
-                print(json.dumps(payload))
-        else:
-            print(json.dumps(msg))  # unknown format — dump raw JSON
+        self._print_answer(msg)
 
-        self.response_received.set()
+    def wait_for_job(self, timeout: float) -> bool:
+        """Wait up to *timeout* for the job to be queued, then for its end.
+
+        False if neither the job nor an answer came in time. Once queued,
+        the job may take as long as it takes.
+        """
+        if not self.queued.wait(timeout):
+            return False
+        while not self.response_received.wait(0.5):  # short: Ctrl-C stays prompt
+            pass
+        return True
 
     def wait_for_response(self, timeout: float) -> bool:
         """Wait for the answer; a stream may take as long as it keeps coming.
@@ -394,13 +481,14 @@ def _run_command(args: argparse.Namespace) -> int:
     pipe = _resolve_pipe(args.pipe)
     fields = _request_fields(args)
     reply = _reply_event(args.cmd)
+    job_ends = _job_end_events(args.cmd)
 
     def log(msg: str) -> None:
         if args.verbose:
             print(f"[cpipe] {msg}", file=sys.stderr)
 
     try:
-        client = _CpipeClient(pipe, reply)
+        client = _CpipeClient(pipe, reply, job_ends, log)
     except ServerNotFoundError:
         print(f"cpipe: pipe not found: {pipe}", file=sys.stderr)
         print(
@@ -429,6 +517,12 @@ def _run_command(args: argparse.Namespace) -> int:
         # A command its interface declares unanswered has nothing to wait for.
         if args.no_wait or reply == NO_REPLY:
             return 0
+        if job_ends:
+            # -t bounds the wait for the job to be queued, not the job.
+            if client.wait_for_job(args.timeout):
+                return 0
+            print("\ncpipe: timed out waiting for response", file=sys.stderr)
+            return 1
         if client.wait_for_response(args.timeout):
             return 0
         if client.last_state is not None and client.last_chunk is None:
@@ -469,7 +563,7 @@ Examples:
   cpipe --serve amt                            start the audio-to-MIDI server (Dettato backend)
   cpipe --serve amt --amt-backend stub         ... with the stub backend (no model)
   cpipe amt transcribe -j '{"path": "/abs/song.wav"}'
-                                               queue an audio file for transcription
+                                               transcribe a file; waits, prints the MIDI path
   cpipe --list                                 list tool pipes (tool-*) under /tmp
   cpipe --list /var/tmp                        list tool pipes under /var/tmp
   cpipe --pid                                  list tool pipes with PIDs under /tmp

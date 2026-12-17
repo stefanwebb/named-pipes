@@ -20,6 +20,7 @@ AMT = Interface(
         CommandSpec(
             name="transcribe",
             reply="job_queued",
+            ends_with=["transcribed", "error", "cancelled"],
             description=(
                 "Queue an audio file for transcription. Answered at once; the job's "
                 "events follow, ending with transcribed, error or cancelled."

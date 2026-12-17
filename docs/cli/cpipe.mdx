@@ -63,15 +63,16 @@ A server also broadcasts to every subscriber: `state_changed` when it gets busy,
 |---|---|
 | In a bundled interface (`chat`, `tts`, `stt`, `ardy`, `playback`, and the built-ins) | The event its interface declares as the [reply](/reference/interfaces#commandspec); everything else is ignored. `cpipe chat chat_blocking` prints the `reply`, not the `inferring` state before it |
 | Declared as not answered (`tts text`, `tts flush`) | Nothing; it returns at once |
+| Starts a job (`amt transcribe`; the command [declares](/reference/interfaces#commandspec) `ends_with`) | The job's last event (`transcribed`, `error` or `cancelled`), with no time limit once the job is queued; that event alone is printed. Events of other jobs and broadcasts are ignored, and `-v` shows the job's other events on stderr. Ctrl-C, `--no-wait` or `--no-subscribe` drop the job, or keep its events from arriving |
 | Any other command (your own server) | The first event that is not `state_changed`. If only state changes arrive before the timeout, the last one is printed |
 
-An `error` event always ends the wait and is printed.
+An `error` event always ends the wait and is printed; once a job is queued, only that job's `error` does.
 
 ## Options
 
 <ParamField query="-d, --data" type="DATA">Data payload. Alternative to positional `DATA`.</ParamField>
 <ParamField query="-j, --json" type="JSON">Extra JSON object fields to merge into the request.</ParamField>
-<ParamField query="-t, --timeout" type="SECS" default="5.0">Seconds to wait for a response.</ParamField>
+<ParamField query="-t, --timeout" type="SECS" default="5.0">Seconds to wait for a response. For a command that starts a job (`amt transcribe`), it limits only the wait for the job to be queued.</ParamField>
 <ParamField query="-n, --no-wait" type="flag">Fire-and-forget: send without waiting.</ParamField>
 <ParamField query="--no-subscribe" type="flag">Skip the subscribe/unsubscribe handshake.</ParamField>
 <ParamField query="--tool" type="flag">Force the tool protocol.</ParamField>
