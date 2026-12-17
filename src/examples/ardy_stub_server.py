@@ -1,9 +1,11 @@
 """Stub ARDY server: implements the `ardy` interface with trivial arithmetic.
 
 Exists to exercise the client's transport, correlation and codec end to end
-over real FIFOs, without loading any model.
+over real FIFOs, without loading any model. An optional argument names the
+tool to serve as (default `ardy`).
 """
 
+import argparse
 import sys
 
 import numpy as np
@@ -26,8 +28,14 @@ INFO = {
 }
 
 
-def main() -> int:
-    with ToolServer("ardy", description="Stub ARDY inference server") as server:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "name", nargs="?", default="ardy", help="tool name to serve as (default: ardy)"
+    )
+    args = parser.parse_args(argv)
+
+    with ToolServer(args.name, description="Stub ARDY inference server") as server:
 
         @server.handler("model_info")
         def _(msg, pid):

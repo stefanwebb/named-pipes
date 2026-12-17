@@ -16,7 +16,7 @@ For most purposes the servers are started with `cpipe --serve <type>`. The `mini
 | `voice_cockpit.py` | `cpipe --serve stt` + `chat` + `tts`, or none with `--simulate` | Full-screen voice agent that shows the pipeline at work: word timings, end-of-turn decisions, a latency waterfall, barge-in and the pipe traffic |
 | `voice_sim.py` | *(none)* | Scripted stand-ins for the STT, chat and TTS servers (no microphone or models), used by `voice_cockpit.py --simulate` |
 | `demo_server.py` | *(none)* | Minimal custom `ToolServer` with a `greet` command, for trying `cpipe` or a client against |
-| `ardy_stub_server.py` | *(none)* | Stub `ardy` server using trivial arithmetic — exercises `ArdyClient` over real FIFOs without a model |
+| `ardy_stub_server.py` | *(none)* | Stub `ardy` server using trivial arithmetic — exercises `ArdyClient` over real FIFOs without a model; takes an optional tool name (default `ardy`) |
 
 ## Running
 
