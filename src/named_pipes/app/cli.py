@@ -146,7 +146,7 @@ def _list_tts_models() -> None:
 # Serving: --serve
 # ---------------------------------------------------------------------------
 
-_SERVE_CHOICES = ("chat", "tts", "stt", "amt")
+_SERVE_CHOICES = ("chat", "tts", "stt", "amt", "stt-batch")
 #: STT pipeline components that have a flag of their own with --serve stt.
 _STT_COMPONENT_FLAGS = ("asr", "vad", "turn", "denoiser", "isolator", "aec")
 
@@ -163,6 +163,7 @@ def _make_server(
     stt_overrides: dict | None,
     chat_overrides: dict | None,
     amt_backend: str | None,
+    stt_batch_backend: str | None = None,
 ):
     """Build the server of type *kind* from the command line's settings.
 
@@ -197,6 +198,13 @@ def _make_server(
         if amt_backend:
             amt_kwargs["backend"] = amt_backend
         return AMTServer(AMTConfig(**amt_kwargs))
+    if kind == "stt-batch":
+        from named_pipes.stt_batch import STTBatchConfig, STTBatchServer
+
+        stt_batch_kwargs: dict = {"verbose": verbose}
+        if stt_batch_backend:
+            stt_batch_kwargs["backend"] = stt_batch_backend
+        return STTBatchServer(STTBatchConfig(**stt_batch_kwargs))
     raise ValueError(f"unknown server type {kind!r}")
 
 
@@ -211,6 +219,7 @@ def _serve(
     stt_overrides: dict | None = None,
     chat_overrides: dict | None = None,
     amt_backend: str | None = None,
+    stt_batch_backend: str | None = None,
 ) -> None:
     """Launch a server and block until it stops; exit non-zero if it failed."""
     from named_pipes.tools import launch
@@ -227,6 +236,7 @@ def _serve(
             stt_overrides=stt_overrides,
             chat_overrides=chat_overrides,
             amt_backend=amt_backend,
+            stt_batch_backend=stt_batch_backend,
         ),
         kind.upper(),
     )
@@ -266,6 +276,7 @@ def _run_serve(args: argparse.Namespace) -> None:
             stt_overrides=overrides,
             chat_overrides=_json_object(args.chat_json, "--chat-json") or None,
             amt_backend=args.amt_backend,
+            stt_batch_backend=args.stt_batch_backend,
         )
     except ModuleNotFoundError as exc:
         # A server's packages are optional extras; say which one is missing.
@@ -587,6 +598,10 @@ Examples:
                                                (files.midi); the job outlives Ctrl-C
   cpipe amt list_jobs                          list queued, running and finished jobs
   cpipe amt get_job -j '{"job_id": "ID"}'      one job: its state, files and result
+  cpipe --serve stt-batch                      start the file transcription server (stub backend)
+  cpipe stt-batch transcribe -j '{"path": "/abs/talk.mp4", "outputs": ["premiere", "srt"]}'
+                                               transcribe a file; waits, prints job_done
+                                               (files.json, files.premiere, files.srt)
   cpipe --list                                 list tool pipes (tool-*) under /tmp
   cpipe --list /var/tmp                        list tool pipes under /var/tmp
   cpipe --pid                                  list tool pipes with PIDs under /tmp
@@ -680,7 +695,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--serve",
         metavar="TYPE",
         choices=_SERVE_CHOICES,
-        help="start a server with default config: chat, tts, stt, or amt",
+        help="start a server with default config: chat, tts, stt, amt, or stt-batch",
     )
     serve.add_argument(
         "--chat-json",
@@ -739,6 +754,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--amt-backend",
         metavar="NAME",
         help="with --serve amt: transcription backend (default dettato)",
+    )
+    serve.add_argument(
+        "--stt-batch-backend",
+        metavar="NAME",
+        help="with --serve stt-batch: transcription backend (default stub)",
     )
 
     find = parser.add_argument_group("discovery and catalogues")

@@ -1,0 +1,117 @@
+# stt-batch — speech-to-text for audio and video files over a named pipe
+
+Transcribes recorded audio and video files. A client sends the absolute path of a file; the server queues a job, answers at once, then sends the job's progress and the transcript's segments to that client alone, writes the transcript files and says where. Jobs run one at a time, in the order they arrive, on the thread that loaded the model. `get_config` reports the backend.
+
+The files are our own `json` (everything, and the source of every other format), an Adobe Premiere Pro static transcript (`premiere`), `srt` and `vtt` captions, and plain text (`txt`).
+
+The queue is the shared `jobs` interface (`cancel`, `list_jobs`, `get_job` and the job events). A job keeps running when the client that sent it leaves: only `cancel`, from any client, or stopping the server ends it early. The last 100 finished jobs are remembered until the server stops.
+
+Pipe: `/tmp/tool-stt-batch`
+
+## Built-in commands
+
+| Command | Request | Response event |
+|---|---|---|
+| `subscribe` | `{"pid": <int>, "cmd": "subscribe"}` | `{"event": "subscribed"}` |
+| `unsubscribe` | `{"pid": <int>, "cmd": "unsubscribe"}` | *(none)*; the client's jobs run on, and their events are no longer sent |
+| `ping` | `{"pid": <int>, "cmd": "ping"}` | `{"event": "pong"}` |
+| `get_state` | `{"pid": <int>, "cmd": "get_state"}` | `{"event": "state", "state": "<value>"}` — `loading`, `idle`, `transcribing` or `error` |
+| `list_interfaces` | `{"pid": <int>, "cmd": "list_interfaces"}` | `{"event": "interfaces", "interfaces": ["base", "jobs", "stt-batch"]}` |
+| `get_interface` | `{"pid": <int>, "cmd": "get_interface", "name": "stt-batch"}` | `{"event": "interface", "interface": {...}}` |
+| `get_description` | `{"pid": <int>, "cmd": "get_description"}` | `{"event": "description", "description": "<one-line description>"}` |
+| `get_help` | `{"pid": <int>, "cmd": "get_help"}` | `{"event": "help", "help": "<this text>"}` |
+| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "backend": ..., "model": ..., "backend_kwargs": ..., "out_dir": ...}` |
+| `stop` | `{"pid": <int>, "cmd": "stop"}` | `{"event": "state_changed", "state": "stopping"}` broadcast to all subscribers, then server exits |
+
+## STT-batch commands
+
+### `transcribe` — queue a file
+
+```json
+{"pid": 12345, "cmd": "transcribe", "path": "/abs/talk.mp4", "language": "en", "diarize": true, "outputs": ["premiere", "srt"], "out_dir": "/abs/captions"}
+```
+
+- `path` (required): the file's **absolute** path. The server's working directory is not the client's, so a relative path is refused, never resolved.
+- `language` (optional): a code such as `en` or `pt-BR`. It must be one the backend lists in `list_components`, or a regional form of one (`en-GB` for `en`); an empty list means any. Default: the backend detects it.
+- `diarize` (optional, default `false`): label who speaks when. Refused by a backend without diarization.
+- `num_speakers` (optional): a whole number of speakers, at least 1, if known. Ignored, with a warning, without `diarize: true`.
+- `vocabulary` (optional): a list of words and names to expect. Ignored, with a warning, by a backend that takes no vocabulary. An empty list is the same as none.
+- `outputs` (optional, default all): any of `json`, `premiere`, `srt`, `vtt` and `txt`. `json` is always written.
+- `out_dir` (optional): an absolute folder for the files.
+
+Answered at once with `{"event": "job_queued", "job_id": "<hex>", "position": 0, "warnings": []}`. `warnings` lists the parts of the request that were ignored.
+
+A request that cannot be served gets `{"event": "error", "message": "..."}` with no `job_id`, and no job is made: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `language` is malformed or not supported; `diarize` is not a bool or the backend has no diarization; `num_speakers` is not a whole number of at least 1; `vocabulary` or `outputs` is not a list of strings; `outputs` names an unknown format; or an output file already exists or another queued or running job will write it.
+
+### `list_components` — the backends
+
+```json
+{"event": "components", "components": {"backend": {"stub": {"description": "...", "license": "Apache-2.0", "runtime": "python", "default_model": null, "capabilities": {"diarization": true, "vocabulary": true, "confidence": true, "language_detection": true}, "languages": ["en", "de", "fr", "es"]}}}}
+```
+
+An empty `languages` list means the backend takes any language.
+
+## Job commands (the `jobs` interface)
+
+`cancel {job_id}`, `list_jobs` and `get_job {job_id}` work as on every job server: any client may cancel any queued or running job, `cancelled` is the job's last event, and a cancelled job leaves no files.
+
+## Job events
+
+Sent only to the client that sent the job, each with its `job_id` and the request's `req_id` if it had one, in this order:
+
+| Event | Fields | When |
+|---|---|---|
+| `job_started` | `job_id`, `backend`, `duration_s` (the file's length, `null` if unknown) | The job begins |
+| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `stage` is `decoding` while the file is read, `transcribing` while the backend runs, then `writing` |
+| `segment` | `job_id`, `id`, `start`, `end`, `text`, `language`, `speaker`, `words` | One per segment, in time order, during `transcribing` |
+| `job_done` | `job_id`, `files`, `result`, `seconds`, `rtf` | The files are written |
+
+### `segment`
+
+```json
+{"event": "segment", "job_id": "<hex>", "id": 0, "start": 0.0, "end": 1.4, "text": "Hello and welcome.", "language": "en", "speaker": "S1", "words": [{"word": "Hello", "start": 0.0, "end": 0.47, "confidence": 0.9}]}
+```
+
+- Times are seconds from the start of the file, as a player or Premiere shows them.
+- `id` counts from 0, in time order. A segment is final when it is sent.
+- `speaker` is an id such as `S1` (see `result.speakers`), or `null` without `diarize`.
+- `confidence` is `null` when the backend gives none; it is never made up.
+
+### `job_done`
+
+```json
+{"event": "job_done", "job_id": "<hex>", "files": {"json": "/abs/captions/talk.json", "premiere": "/abs/captions/talk.premiere.json", "srt": "/abs/captions/talk.srt"}, "result": {"duration_s": 7.0, "n_segments": 4, "language": "en", "speakers": [{"id": "S1", "name": "Speaker 1"}, {"id": "S2", "name": "Speaker 2"}], "failed": [], "warnings": []}, "seconds": 0.02, "rtf": 0.003}
+```
+
+- `files`: the absolute path of each file written, by format.
+- `result.failed`: `[{start, end, message}]`, spans the backend could not transcribe. The job goes on without them; if every span fails, the job ends with `error`.
+- `result.warnings`: what happened while reading and transcribing, e.g. a file with several audio tracks (the default one, else the first, is used).
+- A file with no speech gives `job_done` with only the `json` file (no segments) and a warning.
+
+A job that fails ends with `{"event": "error", "job_id": "<hex>", "message": "..."}` instead, and leaves no files: the file has no audio track, ffmpeg or ffprobe could not read it, its format needs ffmpeg and ffmpeg is not installed, or the backend failed or sent something unusable.
+
+## Files
+
+The folder is the request's `out_dir`, else the server's `out_dir`, else `<pipe dir>/tool-<name>.out/<job_id>/` (in `/tmp` by default, which the system may clear). The files are named after the input: for `talk.mp4`, `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `talk.txt`. An existing file is never overwritten.
+
+- `json`: `{"format": "named-pipes/stt-batch", "version": 1, "source", "duration_s", "backend", "model", "language", "speakers", "segments", "failed"}`. Every other file is rendered from it alone.
+- `premiere`: Premiere Pro's static transcript (Text panel → Import → Import Static Transcript). Languages map to Premiere's list (`en` → `en-us`, `pt` → `pt-br`); anything else is `??-??`. A null confidence is written as 1.0. Without diarization, every segment belongs to one `Speaker 1`.
+- `srt`, `vtt`: captions of at most 42 characters and 5 s, breaking at sentence ends, pauses and speaker changes. No speaker names or styling.
+- `txt`: paragraphs headed `[H:MM:SS]`, with the speaker's name when diarized; without speakers, a pause of 2 s starts a new paragraph.
+
+## Reading the file
+
+With `ffmpeg` and `ffprobe` installed, any audio or video file they read works: the server picks the audio track, decodes it straight to 16 kHz mono through a pipe (no temporary file), and keeps a late-starting audio track's offset as leading silence, so every time counts from the start of the file. Without ffmpeg, only what `soundfile` opens (WAV, FLAC, Ogg, …) works; anything else fails with a message saying to install ffmpeg (`brew install ffmpeg`, `apt install ffmpeg`).
+
+## Backends
+
+### `stub`
+
+The default, for now: for tests and for building clients without a model. It ignores the audio (which is still decoded) and returns the same 6-second conversation, four segments with two speakers taking turns, scaled down to fit a shorter file. It declares every capability and the languages `en`, `de`, `fr` and `es`. Options, in `backend_kwargs`:
+
+- `step_delay_s` (default 0): seconds to wait between segments.
+- `fail_load`: a message; the load then fails with it.
+- `capabilities`: overrides, e.g. `{"diarization": false}`.
+- `fail_span`: report the second segment's span as failed.
+- `no_speech`: return nothing, as for a silent file.
+- `fail_all`: report every span as failed.

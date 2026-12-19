@@ -47,6 +47,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "test_stt_server_responsive.py",
         "test_stt_timings.py",
         "test_stt_word_timestamps.py",
+        "test_stt_batch_*.py",
     ),
     # Recognisers, VADs, turn detectors and enhancers; mostly real models,
     # which skip where the package or the weights are missing.
