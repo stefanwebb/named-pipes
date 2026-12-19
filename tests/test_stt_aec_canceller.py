@@ -4,6 +4,7 @@ Synthetic rooms, simulated clocks and a simulated playback process: no audio
 device, no model, no second process needed.
 """
 
+import os
 from functools import cache
 
 import numpy as np
@@ -255,9 +256,13 @@ def test_ring_reference_returns_what_the_loudspeaker_played(tmp_path, rate, late
     session.close()
 
 
-def test_ring_reference_takes_a_tool_name():
+def test_ring_reference_takes_a_tool_name(tmp_path, monkeypatch):
+    d = str(tmp_path)
+    monkeypatch.setenv("NAMED_PIPES_DIR", d)
     assert (
-        RingReference("tts").path == ring_path("tts") == "/tmp/tool-tts.playback.ring"
+        RingReference("tts").path
+        == ring_path("tts")
+        == os.path.join(d, "tool-tts.playback.ring")
     )
     assert RingReference("/x/y.ring").path == "/x/y.ring"
 
@@ -575,9 +580,10 @@ def test_pipeline_config_validates_and_builds_the_aec(tmp_path):
     assert PipelineConfig().aec is None  # off unless asked for
 
 
-def test_stt_server_reports_and_swaps_the_aec():
+def test_stt_server_reports_and_swaps_the_aec(tmp_path, monkeypatch):
     from named_pipes.stt.server import STTConfig, STTServer
 
+    monkeypatch.setenv("NAMED_PIPES_DIR", str(tmp_path))  # a private pipe directory
     far = voice(2.0, seed=1)
     aec = KalmanEchoCanceller(reference=ArrayReference(far))
     components = {
