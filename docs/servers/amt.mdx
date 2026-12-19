@@ -6,7 +6,7 @@ icon: "music"
 
 `AMTServer` transcribes music: a client sends the absolute path of an audio file, and the server queues a job, answers at once, then streams the job's progress, tracks and notes to that client alone, writes a `.mid` file and says where. Jobs run one at a time, in the order they arrive, on the thread that loaded the model.
 
-The default backend is `dettato`: [Dettato](https://pypi.org/project/dettato/), a multi-instrument model on PyTorch that gives one track per instrument plus drums, with velocities. `pip install "named-pipes[amt]"` installs it, with PyTorch. The `stub` backend (`--amt-backend stub`) returns the same short piece for any file, so you can build and test a client without a model.
+The default backend is `dettato`: [Dettato](https://pypi.org/project/dettato/), a multi-instrument model on PyTorch that gives one track per instrument plus drums, with velocities. `pip install "named-pipes[amt]"` installs it, with PyTorch. The [`muscriptor`](#muscriptor) backend can be told which instruments to expect and sends notes as it goes, but its weights are for non-commercial use only. The `stub` backend (`--amt-backend stub`) returns the same short piece for any file, so you can build and test a client without a model.
 
 <CodeGroup>
 ```bash cpipe
@@ -123,7 +123,7 @@ The file is a type-1 MIDI file with one track per transcribed track, each named 
   Transcription backend. `cpipe --serve amt --amt-backend NAME` sets it.
 </ParamField>
 <ParamField body="model" type="str | None" default="None">
-  Model id; `None` for the backend's default.
+  Model id; `None` for the backend's default. For `muscriptor`, a size: `small`, `medium` or `large`.
 </ParamField>
 <ParamField body="backend_kwargs" type="dict" default="{}">
   Options for the backend.
@@ -146,6 +146,7 @@ The file is a type-1 MIDI file with one track per transcribed track, each named 
 | Backend | Licence | Notes |
 |---|---|---|
 | `dettato` | Apache-2.0 | Default. Multi-instrument transcription on PyTorch: named tracks with their programs, a drum track, and velocities. No confidence, no instrument hint, not progressive |
+| `muscriptor` | MIT code, CC BY-NC 4.0 weights (non-commercial) | Multi-instrument transcription on PyTorch with instrument hints and notes sent about every 5 s; drums, no velocities, no confidence. Needs a Hugging Face login. Sizes `small`, `medium` (default) and `large` |
 | `stub` | Apache-2.0 | For tests and client development. Never opens the input: returns a fixed 4 s piece, a piano and a drum track with eight notes in two batches. Declares every capability and accepts the hints `piano`, `bass`, `guitar`, `drums`, `vocals` |
 
 ### `dettato`
@@ -156,6 +157,22 @@ Install it with `pip install "named-pipes[amt]"`, which brings PyTorch. On the f
 - **What it gives**: one track per instrument, with its name and General MIDI program, plus a `Drums` track (`is_drum: true`), and a velocity for every note. A recording with no notes gives one empty `Piano` track.
 - **What it leaves out**: no confidence, so `conf` is `null`. No instrument hint, so `instruments` is ignored with a warning in `job_queued`. No progressive notes: every note arrives in one `notes` batch once the model has finished, and a `cancel` takes effect only when the model call returns.
 - **Drums** are transcribed only from audio recorded at 40 kHz or more.
+
+### `muscriptor`
+
+[MuScriptor](https://pypi.org/project/muscriptor/), by Kyutai and Mirelo, can be told which instruments to expect, and sends notes as it goes. Start it with `cpipe --serve amt --amt-backend muscriptor`.
+
+<Warning>
+  The code is MIT, but the weights are **CC BY-NC 4.0**: non-commercial use only, and only on audio you have the rights to. This is why MuScriptor is not the default backend and is not in the `amt` or `all` extras.
+</Warning>
+
+- **Install**: `pip install "named-pipes[muscriptor]"`, which brings PyTorch.
+- **Hugging Face login**: the weights are gated. Run `hf auth login` (or set `HF_TOKEN`), then accept the terms on the model page of the size you use, for example [muscriptor-medium](https://huggingface.co/MuScriptor/muscriptor-medium). The weights download on the first start, and the server stays `loading` until they are in. Without the login, the load fails with a message that says so.
+- **Sizes**: `model` is `small` (103M parameters), `medium` (307M, the default) or `large` (1.4B). Any other value is refused when the config is checked. `large` may not fit beside other model servers on a 16 GB Mac.
+- **Device**: `backend_kwargs.device` (for example `{"device": "cpu"}`), else MPS, then CUDA, then CPU. Once the model is loaded, `list_components` reports the runtime as `torch/<device>`. If PyTorch can't run one of MuScriptor's operations on MPS, the load or the job fails with a message telling you to set `{"device": "cpu"}`. It never falls back to the CPU by itself, which would hide a much slower run.
+- **Instrument hint**: `instruments` takes MuScriptor's own class names, such as `acoustic_piano`, `electric_bass` or `drums`; `list_components` lists all 35. With a hint, the model transcribes only those instruments and the job has one track per name. Without one, the model decides, and `tracks` lists every class, most of them empty. Each class has a fixed track id and a General MIDI program; `drums` is `is_drum: true`, on channel 10.
+- **Progressive notes**: the model works through the audio about 5 s at a time, and each chunk's notes are sent as soon as it is done, followed by `progress`. A note still sounding at the end of a chunk holds back the notes from its onset on until it ends. A `cancel` takes effect within about one chunk.
+- **What it leaves out**: no velocities, so `velocity` is `null` and the MIDI file writes every note at 80. No confidence, so `conf` is `null`.
 
 ### `stub`
 

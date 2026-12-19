@@ -51,6 +51,7 @@ class Backend(str, Enum):
     # AMT backends
     STUB = "stub"
     DETTATO = "dettato"
+    MUSCRIPTOR = "muscriptor"
 
 
 @dataclass
@@ -116,6 +117,11 @@ BACKENDS: dict[Backend, BackendEntry] = {
         servers=[ServerType.AMT],
         platforms=["Darwin", "Linux"],
     ),
+    Backend.MUSCRIPTOR: BackendEntry(
+        name="muscriptor",
+        servers=[ServerType.AMT],
+        platforms=["Darwin", "Linux"],
+    ),
 }
 
 
@@ -170,6 +176,25 @@ REGISTRY: list[ModelEntry] = [
         backends=[Backend.DETTATO],
         default=True,
         description="Dettato: multi-instrument audio-to-MIDI with drums — default AMT model [Apache-2.0]",
+    ),
+    ModelEntry(
+        hub_id="MuScriptor/muscriptor-small",
+        servers=[ServerType.AMT],
+        backends=[Backend.MUSCRIPTOR],
+        description="MuScriptor small (103M), model 'small' [MIT code, CC BY-NC 4.0 weights]",
+    ),
+    ModelEntry(
+        hub_id="MuScriptor/muscriptor-medium",
+        servers=[ServerType.AMT],
+        backends=[Backend.MUSCRIPTOR],
+        default=True,
+        description="MuScriptor medium (307M), model 'medium' — default MuScriptor model [MIT code, CC BY-NC 4.0 weights]",
+    ),
+    ModelEntry(
+        hub_id="MuScriptor/muscriptor-large",
+        servers=[ServerType.AMT],
+        backends=[Backend.MUSCRIPTOR],
+        description="MuScriptor large (1.4B), model 'large' [MIT code, CC BY-NC 4.0 weights]",
     ),
 ]
 

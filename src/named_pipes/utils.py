@@ -456,7 +456,7 @@ _EXTRA_MODULES: dict[str, dict[str, tuple[str, ...]]] = {
         ),
         "align": ("torch", "transformers", "uroman", "num2words"),
     },
-    "amt": {"amt": ("mido", "dettato", "torch")},
+    "amt": {"amt": ("mido", "dettato", "torch"), "muscriptor": ("muscriptor",)},
 }
 
 

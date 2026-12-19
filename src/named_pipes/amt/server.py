@@ -39,7 +39,7 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from named_pipes.amt.backends import (
     BACKENDS,
@@ -98,6 +98,11 @@ class AMTConfig(BaseModel):
         if value is not None and not os.path.isabs(value):
             raise ValueError(f"out_dir must be an absolute path, not {value!r}")
         return value
+
+    @model_validator(mode="after")
+    def _backend_model(self) -> "AMTConfig":
+        BACKENDS[self.backend].check_model(self.model)
+        return self
 
 
 class _JobFailed(Exception):
