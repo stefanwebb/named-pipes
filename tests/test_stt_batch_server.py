@@ -24,8 +24,7 @@ import pytest
 
 from named_pipes.app import cli
 from named_pipes.paths import job_output_dir
-from named_pipes.stt_batch import STTBatchConfig, STTBatchServer, STTBatchState
-from named_pipes.stt_batch import server as stt_batch_server
+from named_pipes.stt_batch import STTBatchConfig, STTBatchServer, STTBatchState, formats
 from named_pipes.stt_batch.backends import (
     STUB_DURATION_S,
     STUB_SEGMENTS,
@@ -541,7 +540,7 @@ def test_a_job_cancelled_while_writing_leaves_no_files(stt_batch, talk, monkeypa
         server.jobs._handle_cancel({"job_id": holder["job_id"]}, None)
         return "x"
 
-    monkeypatch.setitem(stt_batch_server._RENDERERS, "srt", to_srt)
+    monkeypatch.setitem(formats._RENDERERS, "srt", to_srt)
     with ToolClient(server.name) as client:
         events = Events(client)
         reply = _transcribe(client, path=talk, outputs=["srt"])
@@ -567,7 +566,7 @@ def test_a_file_created_after_queueing_is_not_overwritten(stt_batch, talk, monke
             f.write("theirs")
         return "x"
 
-    monkeypatch.setitem(stt_batch_server._RENDERERS, "srt", to_srt)
+    monkeypatch.setitem(formats._RENDERERS, "srt", to_srt)
     with ToolClient(server.name) as client:
         events = Events(client)
         reply = _transcribe(client, path=talk, outputs=["premiere", "srt"])

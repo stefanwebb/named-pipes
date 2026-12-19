@@ -16,7 +16,8 @@ STT_BATCH = Interface(
         "turns each into a transcript (our JSON, an Adobe Premiere static "
         "transcript, SRT, WebVTT and plain text), one job at a time. The queue, "
         "its commands and the job events are the jobs interface's; this one adds "
-        "transcribe and the segments a job sends."
+        "transcribe and the segments a job sends, and render, which writes the "
+        "files again from an edited JSON transcript without the model."
     ),
     commands=[
         CommandSpec(
@@ -84,6 +85,50 @@ STT_BATCH = Interface(
             ],
         ),
         CommandSpec(
+            name="render",
+            reply="rendered",
+            description=(
+                "Write the files again from a JSON transcript this server wrote, "
+                "after editing a segment's text or to rename speakers. A segment "
+                "whose text was edited gets its words rebuilt from the text, "
+                "keeping the times of the words still there. Answered at once, "
+                "without the job queue or the model, with rendered or error."
+            ),
+            args=[
+                ArgSpec(
+                    name="transcript",
+                    description="Absolute path of the JSON transcript.",
+                ),
+                ArgSpec(
+                    name="outputs",
+                    description="Files to write, of json, premiere, srt, vtt and "
+                    "txt; at least one.",
+                    type="list",
+                ),
+                ArgSpec(
+                    name="speaker_names",
+                    description='{speaker id: name}, e.g. {"S1": "Ada"}; every '
+                    "id must be one of the transcript's speakers.",
+                    type="dict",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="out_dir",
+                    description="Absolute folder for the files; default: the "
+                    "transcript's folder.",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="overwrite",
+                    description="Replace existing files, and save new speaker "
+                    "names and rebuilt words in the transcript itself; default "
+                    "false, which refuses an existing file.",
+                    type="bool",
+                    required=False,
+                ),
+            ],
+        ),
+        CommandSpec(
             name="list_components",
             reply="components",
             description="List the transcription backends and what each can do.",
@@ -122,6 +167,24 @@ STT_BATCH = Interface(
                     description="[{word, start, end, confidence}], times in "
                     "seconds from the start of the file; confidence is null when "
                     "the backend does not give one.",
+                    type="list",
+                ),
+            ],
+        ),
+        EventSpec(
+            name="rendered",
+            description="Response to render: the files are written.",
+            fields=[
+                ArgSpec(
+                    name="files",
+                    description="The absolute path of each file written, by "
+                    "output name.",
+                    type="dict",
+                ),
+                ArgSpec(
+                    name="warnings",
+                    description="What the request asked for that was not done, "
+                    "e.g. speaker names not saved without overwrite.",
                     type="list",
                 ),
             ],

@@ -150,6 +150,11 @@ class JobQueue:
             self._active[job.job_id] = job
             return len(self._active) - 1
 
+    def active(self) -> list[Job]:
+        """The queued and running jobs, oldest first: a snapshot."""
+        with self._lock:
+            return list(self._active.values())
+
     def submit(self, job: Job, run: Callable[[Job], None]) -> None:
         """Run ``run(job)`` on the worker, after the jobs already queued.
 
