@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 import named_pipes.stt.server as stt_mod
+from named_pipes import paths
 from named_pipes.stt.pipeline.engine import PipelineConfig
 from named_pipes.stt.server import STTConfig, STTServer, STTState
 from named_pipes.tools.client import ToolClient
@@ -80,8 +81,15 @@ class FakeSession:
             self.running -= 1
 
 
+@pytest.fixture(autouse=True)
+def _private_pipe_dir(tmp_path, monkeypatch):
+    """Pipes and locks go to this test's own folder, not /tmp."""
+    monkeypatch.setenv(paths.PIPE_DIR_ENV, str(tmp_path))
+    return tmp_path
+
+
 @pytest.fixture
-def env(monkeypatch):
+def env(_private_pipe_dir, monkeypatch):
     FakePipeline.load_gate = None
     FakePipeline.load_error = None
     FakePipeline.built = []

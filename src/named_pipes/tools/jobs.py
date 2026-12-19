@@ -85,13 +85,27 @@ class JobQueue:
     job's lock may be held while taking the queue lock, never the other way
     round, so that a job's last event and its move to the finished jobs
     happen together.
+
+    *max_active_per_pid*, when set, caps how many queued and running jobs one
+    client pid may have; :meth:`add` refuses a job over it. The pid is what
+    the client claims, so this stops a careless client, not a hostile one.
     """
 
     def __init__(
-        self, server: ToolServer, worker: ModelWorker, keep: int = MAX_FINISHED
+        self,
+        server: ToolServer,
+        worker: ModelWorker,
+        keep: int = MAX_FINISHED,
+        max_active_per_pid: int | None = None,
     ):
+        if max_active_per_pid is not None and max_active_per_pid < 1:
+            raise ValueError(
+                f"max_active_per_pid must be at least 1, not {max_active_per_pid!r}"
+            )
         self._server = server
         self._worker = worker
+        #: How many queued and running jobs one pid may have; None: no limit.
+        self.max_active_per_pid = max_active_per_pid
         #: How many finished jobs are remembered.
         self.keep = keep
         self._lock = threading.Lock()
@@ -115,10 +129,20 @@ class JobQueue:
     ) -> int | str:
         """Queue *job*; its position, or the message *check* refused it with.
 
-        *check* is given the queued and running jobs, and runs atomically with
-        adding the job.
+        A job whose client already has :attr:`max_active_per_pid` queued or
+        running jobs is refused with a message, before *check* runs. *check*
+        is given the queued and running jobs, and runs atomically with adding
+        the job.
         """
         with self._lock:
+            n = self.max_active_per_pid
+            if n is not None:
+                active = sum(1 for j in self._active.values() if j.pid == job.pid)
+                if active >= n:
+                    return (
+                        f"this client already has {n} queued or running jobs "
+                        f"(the limit is {n}); wait for one to finish or cancel one"
+                    )
             if check is not None:
                 refusal = check(list(self._active.values()))
                 if refusal is not None:
@@ -181,25 +205,32 @@ class JobQueue:
         return self.send(job, "progress", stage=stage, done_s=done_s, total_s=total_s)
 
     def done(self, job: Job, files: dict, result: dict, **fields) -> bool:
-        """End *job* with ``job_done``; False if it had already ended."""
+        """End *job* with ``job_done``; False if it had already ended.
+
+        The job is retired before the event is sent, so a client that hears
+        ``job_done`` finds the job's slot free.
+        """
         with job.lock:
             if job.cancelled or job.finished:
                 return False
-            self._write(job, "job_done", {"files": files, "result": result, **fields})
             with self._lock:
                 job.files, job.result = files, result
                 self._retire(job, "done")
+            self._write(job, "job_done", {"files": files, "result": result, **fields})
             return True
 
     def fail(self, job: Job, message: str) -> bool:
-        """End *job* with ``error``; False if it had already ended."""
+        """End *job* with ``error``; False if it had already ended.
+
+        Retired before the event is sent, as in :meth:`done`.
+        """
         with job.lock:
             if job.cancelled or job.finished:
                 return False
-            self._write(job, "error", {"message": message})
             with self._lock:
                 job.message = message
                 self._retire(job, "failed")
+            self._write(job, "error", {"message": message})
             return True
 
     def _write(self, job: Job, event: str, fields: dict) -> None:

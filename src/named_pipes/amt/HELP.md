@@ -18,7 +18,7 @@ Pipe: `/tmp/tool-amt`
 | `get_interface` | `{"pid": <int>, "cmd": "get_interface", "name": "amt"}` | `{"event": "interface", "interface": {...}}` |
 | `get_description` | `{"pid": <int>, "cmd": "get_description"}` | `{"event": "description", "description": "<one-line description>"}` |
 | `get_help` | `{"pid": <int>, "cmd": "get_help"}` | `{"event": "help", "help": "<this text>"}` |
-| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "backend": ..., "model": ..., "backend_kwargs": ..., "out_dir": ...}` |
+| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "backend": ..., "model": ..., "backend_kwargs": ..., "out_dir": ..., "max_active_per_pid": ...}` |
 | `stop` | `{"pid": <int>, "cmd": "stop"}` | `{"event": "state_changed", "state": "stopping"}` broadcast to all subscribers, then server exits |
 
 ## AMT commands
@@ -41,7 +41,7 @@ Answered at once:
 
 `position` is the number of jobs ahead of this one, the running job included. A job sent while the model loads is queued behind the load.
 
-A request that cannot be served gets `{"event": "error", "message": "..."}` with no `job_id`, and no job is made: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `instruments` is not a list of strings or names an instrument the backend does not know; or the output file already exists or another queued or running job will write it.
+A request that cannot be served gets `{"event": "error", "message": "..."}` with no `job_id`, and no job is made: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `instruments` is not a list of strings or names an instrument the backend does not know; the output file already exists or another queued or running job will write it; or this client already has the limit of queued or running jobs (`max_active_per_pid`, unset by default: no limit). The limit counts jobs by the `pid` a client sends, which it chooses itself, so it stops a careless client, not a hostile one.
 
 ### `list_components` — the backends
 
