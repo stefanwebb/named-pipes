@@ -12,6 +12,7 @@ without MuScriptor, or when its weights can't be downloaded.
 """
 
 import itertools
+import logging
 import os
 import sys
 import threading
@@ -309,12 +310,64 @@ def test_tracks_follow_the_table():
     assert MUSCRIPTOR_CLASSES[backend.instruments.index("violin")][2] == 40
 
 
-def test_a_class_outside_the_table_fails_the_job(fake_muscriptor, song):
-    start = NoteStartEvent(60, 0.5, 0, "program_100")
-    fake_muscriptor.model.script = [start, NoteEndEvent(1.0, start)]
+def _script_with_unknown_notes() -> list:
+    """:func:`_script` with three notes for classes outside the table: one
+    inside the first chunk, one sounding past it, and one ending after the
+    last ProgressEvent, beyond 12 s."""
+    a = NoteStartEvent(50, 2.0, 10, "program_100")
+    b = NoteStartEvent(52, 3.5, 11, "program_100")
+    c = NoteStartEvent(54, 10.5, 12, "program_101")
+    script = _script()
+    script.insert(script.index(ProgressEvent(1, 3)), a)
+    script.insert(script.index(ProgressEvent(1, 3)), NoteEndEvent(3.0, a))
+    script.insert(script.index(ProgressEvent(1, 3)), b)
+    script.insert(script.index(ProgressEvent(2, 3)), NoteEndEvent(8.0, b))
+    script.insert(script.index(ProgressEvent(3, 3)), c)
+    script.append(NoteEndEvent(14.0, c))
+    return script
+
+
+def test_a_note_outside_the_table_is_dropped_and_the_job_finishes(
+    fake_muscriptor, song
+):
     backend = _loaded(fake_muscriptor)
-    with pytest.raises(ValueError, match="program_100"):
+    plain = Recorder()
+    backend.transcribe(song, TranscribeOptions(), plain)
+    fake_muscriptor.model.script = _script_with_unknown_notes()
+    ctx = Recorder()
+    backend.transcribe(song, TranscribeOptions(), ctx)
+    assert ctx.calls == plain.calls
+    assert ctx.calls[-1] == ("progress", 12.0, 12.0)
+    sent = [n for call in ctx.calls if call[0] == "notes" for n in call[3]]
+    assert sent == NOTES
+    assert all(n.track in range(len(MUSCRIPTOR_CLASSES)) for n in sent)
+
+
+def test_a_dropped_instrument_is_warned_about_once_per_job(
+    fake_muscriptor, song, caplog
+):
+    fake_muscriptor.model.script = _script_with_unknown_notes()
+    backend = _loaded(fake_muscriptor)
+
+    def messages() -> list[str]:
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "named_pipes.amt.backends" and r.levelno == logging.WARNING
+        ]
+
+    with caplog.at_level(logging.WARNING, logger="named_pipes.amt.backends"):
         backend.transcribe(song, TranscribeOptions(), Recorder())
+        first = messages()
+        caplog.clear()
+        backend.transcribe(song, TranscribeOptions(), Recorder())
+        second = messages()
+    assert len(first) == 3
+    assert sum("'program_100'" in m for m in first) == 1
+    assert sum("'program_101'" in m for m in first) == 1
+    totals = [m for m in first if "program_" not in m]
+    assert len(totals) == 1 and "3" in totals[0]
+    assert sum("'program_100'" in m for m in second) == 1
 
 
 class CancelAfterFirstBatch(Recorder):
@@ -562,6 +615,26 @@ def test_a_job_over_the_pipes_sends_notes_as_it_goes(fake_muscriptor, amt, song)
     ]
     assert len(velocities) == len(NOTES)
     assert set(velocities) == {80}
+
+
+def test_a_job_with_a_dropped_note_is_transcribed_over_the_pipes(
+    fake_muscriptor, amt, song
+):
+    mido = pytest.importorskip("mido")
+    fake_muscriptor.model.script = _script_with_unknown_notes()
+    server = amt("muscriptor", device="cpu")
+    with ToolClient(server.name) as client:
+        events = Events(client)
+        queued = client.request("transcribe", path=song)
+        assert queued["event"] == "job_queued", queued
+        done = events.wait_for("transcribed", queued["job_id"])
+    notes = [
+        m
+        for track in mido.MidiFile(done["midi"]).tracks
+        for m in track
+        if m.type == "note_on" and m.velocity > 0
+    ]
+    assert len(notes) == len(NOTES)
 
 
 def test_an_unknown_instrument_is_refused_with_the_valid_names(
