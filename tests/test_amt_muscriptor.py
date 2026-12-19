@@ -627,10 +627,10 @@ def test_a_job_with_a_dropped_note_is_transcribed_over_the_pipes(
         events = Events(client)
         queued = client.request("transcribe", path=song)
         assert queued["event"] == "job_queued", queued
-        done = events.wait_for("transcribed", queued["job_id"])
+        done = events.wait_for("job_done", queued["job_id"])
     notes = [
         m
-        for track in mido.MidiFile(done["midi"]).tracks
+        for track in mido.MidiFile(done["files"]["midi"]).tracks
         for m in track
         if m.type == "note_on" and m.velocity > 0
     ]
