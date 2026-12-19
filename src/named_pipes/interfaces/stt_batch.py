@@ -16,8 +16,10 @@ STT_BATCH = Interface(
         "turns each into a transcript (our JSON, an Adobe Premiere static "
         "transcript, SRT, WebVTT and plain text), one job at a time. The queue, "
         "its commands and the job events are the jobs interface's; this one adds "
-        "transcribe and the segments a job sends, and render, which writes the "
-        "files again from an edited JSON transcript without the model."
+        "transcribe and the segments a job sends, align, which puts times on a "
+        "script the caller already has and writes the same files, and render, "
+        "which writes the files again from an edited JSON transcript without "
+        "the model."
     ),
     commands=[
         CommandSpec(
@@ -67,6 +69,60 @@ STT_BATCH = Interface(
                     description="Words and names to expect; ignored, with a "
                     "warning, by a backend that takes no vocabulary.",
                     type="list",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="outputs",
+                    description="Files to write, of json, premiere, srt, vtt and "
+                    "txt; json is always written. Default: all of them.",
+                    type="list",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="out_dir",
+                    description="Absolute folder for the files; default: the "
+                    "server's out_dir, else a folder per job beside its pipe.",
+                    required=False,
+                ),
+            ],
+        ),
+        CommandSpec(
+            name="align",
+            reply="job_queued",
+            description=(
+                "Queue an audio or video file with its script, to time the words "
+                "the caller already has instead of transcribing again. Answered "
+                "at once with job_queued; the job's events follow (job_started "
+                "with the aligner's name as backend, progress with stages "
+                "decoding, transcribing (only for a file longer than the aligner "
+                "takes at once, which is cut in the pauses the backend hears), "
+                "aligning and writing, then one segment event per sentence in "
+                "time order), ending with job_done, error or cancelled, as for "
+                "transcribe. The words are the script's, spelling and "
+                "punctuation kept; a piece that fails to align is listed in "
+                "result.failed."
+            ),
+            args=[
+                ArgSpec(
+                    name="path",
+                    description="Absolute path of the audio or video file: the "
+                    "server's working directory is not the client's.",
+                ),
+                ArgSpec(
+                    name="text",
+                    description="The script; give this or text_path.",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="text_path",
+                    description="Absolute path of a UTF-8 file of the script, at "
+                    "most 10 MB, read when the request arrives; give this or text.",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="language",
+                    description="Language code such as 'en'; default: the "
+                    "aligner's own. Must be one the aligner supports.",
                     required=False,
                 ),
                 ArgSpec(

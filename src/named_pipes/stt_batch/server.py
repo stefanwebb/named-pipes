@@ -20,6 +20,11 @@ render
     Answered at once with ``rendered``, without the queue or the model, so
     it works while a job runs and after the model failed to load.
 
+align
+    Queue the file at an absolute ``path`` with its script (``text`` or
+    ``text_path``), to put times on the words the caller already has. The
+    job's events and files are ``transcribe``'s; its segments are sentences.
+
 list_components
     The backends and what each can do.
 
@@ -37,14 +42,22 @@ A job with ``diarize`` on a backend that cannot tell speakers apart is
 diarized between decoding and transcribing (stage ``diarizing``), in a child
 process (:mod:`named_pipes.stt_batch.diarize`); each segment the backend
 sends is then labelled and split where the speaker changes.
+
+An ``align`` job runs the configured aligner (``STTBatchConfig.aligner``) in
+a child process (:class:`~named_pipes.stt.aligner_process.SubprocessAligner`),
+created for the job and stopped when it ends. A file longer than the aligner
+takes in one call is first transcribed by the backend, cut in the pauses it
+heard, and the script shared among the pieces
+(:mod:`named_pipes.stt_batch.aligning`); then each piece is aligned (stage
+``aligning``).
 """
 
 import logging
 import os
-import re
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -52,7 +65,10 @@ from pathlib import Path
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from named_pipes.paths import job_output_dir
-from named_pipes.stt_batch import decode, formats, render
+from named_pipes.stt.align.batch import distribute_words
+from named_pipes.stt.pipeline import registry
+from named_pipes.stt_batch import aligning, decode, formats, render
+from named_pipes.stt_batch.aligning import LANGUAGE_CODE, AlignerHandle, AlignerInfo
 from named_pipes.stt_batch.backends import (
     BACKENDS,
     JobContext,
@@ -74,8 +90,10 @@ log = logging.getLogger(__name__)
 
 __all__ = ["STTBatchConfig", "STTBatchServer", "STTBatchState"]
 
-#: The shape of a language code: ``en``, ``pt-BR``, ``zh-Hant-TW``.
-LANGUAGE_CODE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
+#: The largest ``text_path`` file ``align`` reads.
+MAX_TEXT_BYTES = 10 * 1024 * 1024
+#: Seconds one aligner call may take, the model's load included.
+ALIGN_TIMEOUT_S = 600.0
 
 
 class STTBatchState(Enum):
@@ -98,6 +116,8 @@ class STTBatchConfig(BaseModel):
     #: Labels speakers for a backend without diarization (``diarize.DIARIZERS``).
     diarizer: str = "pyannote"
     diarizer_kwargs: dict = Field(default_factory=dict)
+    #: The forced aligner of ``align`` jobs (``registry.names("aligner")``).
+    aligner: str = "qwen3"
     #: Where files go when a request names no ``out_dir``. Unset: a folder
     #: per job beside the server's pipe (``paths.job_output_dir``).
     out_dir: str | None = None
@@ -128,6 +148,16 @@ class STTBatchConfig(BaseModel):
             )
         return value
 
+    @field_validator("aligner")
+    @classmethod
+    def _known_aligner(cls, value: str) -> str:
+        known = registry.names("aligner")
+        if value not in known:
+            raise ValueError(
+                f"unknown aligner {value!r}; known aligners: {', '.join(known)}"
+            )
+        return value
+
     @field_validator("out_dir")
     @classmethod
     def _absolute_out_dir(cls, value: str | None) -> str | None:
@@ -153,6 +183,10 @@ class _STTBatchJob(Job):
     vocabulary: list[str] | None = None
     #: Absolute path of each file to write, by output name.
     paths: dict[str, str] = field(default_factory=dict)
+    #: ``transcribe`` or ``align``.
+    kind: str = "transcribe"
+    #: The script of an ``align`` job.
+    text: str | None = None
 
 
 class STTBatchServer(ModelServer):
@@ -181,6 +215,16 @@ class STTBatchServer(ModelServer):
 
     Replies with ``rendered {files, warnings}`` or ``error {message}``,
     straight from the listener thread.
+
+    ``align`` command::
+
+        {"pid": ..., "cmd": "align", "path": "/abs/talk.mp4",
+         "text_path": "/abs/talk.txt", "language": "en"}
+
+    Queued and answered as ``transcribe``; the words of its segments are the
+    given text's, with the aligner's times. *aligner_factory(language)*
+    replaces the aligner process and *aligner_info* the registry's
+    description of ``STTBatchConfig.aligner``, e.g. in tests.
     """
 
     kind = "stt-batch"
@@ -192,6 +236,8 @@ class STTBatchServer(ModelServer):
         self,
         config: STTBatchConfig | None = None,
         backend: STTBatchBackend | None = None,
+        aligner_factory: Callable[[str | None], AlignerHandle] | None = None,
+        aligner_info: AlignerInfo | None = None,
     ):
         config = config if config is not None else STTBatchConfig()
         super().__init__(
@@ -204,6 +250,10 @@ class STTBatchServer(ModelServer):
         self.backend = backend or create_backend(
             config.backend, config.model, config.backend_kwargs
         )
+        self._aligner_factory = aligner_factory or self._subprocess_aligner
+        # Looked up at the first align request, so that a server that never
+        # aligns never imports an aligner's module.
+        self._aligner_info = aligner_info
         # One thread loads the model and runs every job, one at a time.
         self._worker = ModelWorker(
             f"{config.name}-model",
@@ -217,6 +267,7 @@ class STTBatchServer(ModelServer):
         # waits its turn behind the load instead of being refused.
         self.jobs.register()
         self.handler("transcribe")(self._handle_transcribe)
+        self.handler("align")(self._handle_align)
         # Answered on the listener thread: never waits for the model or a job.
         self.handler("render")(self._handle_render)
         self.handler("list_components")(self._handle_list_components)
@@ -234,8 +285,22 @@ class STTBatchServer(ModelServer):
             "backend_kwargs": self.config.backend_kwargs,
             "diarizer": self.config.diarizer,
             "diarizer_kwargs": self.config.diarizer_kwargs,
+            "aligner": self.config.aligner,
             "out_dir": self.config.out_dir,
         }
+
+    def _subprocess_aligner(self, language: str | None) -> AlignerHandle:
+        from named_pipes.stt.aligner_process import SubprocessAligner
+
+        return SubprocessAligner(
+            aligner=self.config.aligner, language=language, timeout=ALIGN_TIMEOUT_S
+        )
+
+    def _aligner(self) -> AlignerInfo:
+        """The configured aligner's description, looked up once."""
+        if self._aligner_info is None:
+            self._aligner_info = aligning.aligner_info(self.config.aligner)
+        return self._aligner_info
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         """Block until every job received so far has finished."""
@@ -265,25 +330,10 @@ class STTBatchServer(ModelServer):
 
         if pid is None:
             return  # nobody to send the job's events to
-        if self._load_error is not None:
-            refuse(f"model failed to load: {self._load_error}")
+        checked = self._check_input(msg, refuse)
+        if checked is None:
             return
-        path = msg.get("path")
-        if not isinstance(path, str) or not os.path.isabs(path):
-            refuse(
-                "'path' must be an absolute path: the server's working directory "
-                "is not the client's"
-            )
-            return
-        if not os.path.isfile(path) or not os.access(path, os.R_OK):
-            refuse(f"no readable file at '{path}'")
-            return
-        out_dir = msg.get("out_dir")
-        if out_dir is not None and (
-            not isinstance(out_dir, str) or not os.path.isabs(out_dir)
-        ):
-            refuse("'out_dir' must be an absolute path")
-            return
+        path, out_dir = checked
         backend = self.backend
         warnings: list[str] = []
 
@@ -344,25 +394,10 @@ class STTBatchServer(ModelServer):
                 )
                 vocabulary = None
 
-        outputs = msg.get("outputs", list(formats.OUTPUTS))
-        if not isinstance(outputs, list) or not all(
-            isinstance(name, str) for name in outputs
-        ):
-            refuse("'outputs' must be a list of strings")
+        wanted = self._check_outputs(msg, refuse)
+        if wanted is None:
             return
-        unknown = [name for name in outputs if name not in formats.OUTPUTS]
-        if unknown:
-            refuse(f"unknown outputs {unknown}; valid: {', '.join(formats.OUTPUTS)}")
-            return
-        wanted = [name for name in formats.OUTPUTS if name == "json" or name in outputs]
-
         job_id = uuid.uuid4().hex
-        folder = out_dir or self.config.out_dir or job_output_dir(self.name, job_id)
-        stem = Path(path).stem
-        paths = {
-            name: os.path.abspath(os.path.join(folder, formats.file_name(stem, name)))
-            for name in wanted
-        }
         job = _STTBatchJob(
             job_id,
             pid,
@@ -372,8 +407,168 @@ class STTBatchServer(ModelServer):
             diarize=diarize,
             num_speakers=num_speakers,
             vocabulary=vocabulary,
-            paths=paths,
+            paths=self._output_paths(job_id, path, out_dir, wanted),
         )
+        self._queue(job, warnings, refuse)
+
+    def _handle_align(self, msg: dict, pid: int | None):
+        tag = self.request_tag(msg)
+
+        def refuse(message: str) -> None:
+            self.reply(pid, "error", message=message, **tag)
+
+        if pid is None:
+            return  # nobody to send the job's events to
+        checked = self._check_input(msg, refuse)
+        if checked is None:
+            return
+        path, out_dir = checked
+        text = self._read_text(msg, refuse)
+        if text is None:
+            return
+
+        info = self._aligner()
+        language = msg.get("language")
+        if language is not None:
+            if not isinstance(language, str) or not LANGUAGE_CODE.match(language):
+                refuse("'language' must be a language code such as 'en' or 'pt-BR'")
+                return
+            if info.languages is not None and not _supported(language, info.languages):
+                refuse(
+                    f"aligner '{info.name}' does not support language "
+                    f"'{language}'; supported: {', '.join(info.languages)}"
+                )
+                return
+
+        wanted = self._check_outputs(msg, refuse)
+        if wanted is None:
+            return
+        missing = aligning.missing_packages(info)
+        if missing:
+            refuse(
+                f"aligner '{info.name}' needs {', '.join(missing)}, which is not "
+                f"installed: pip install {' '.join(missing)}"
+            )
+            return
+
+        job_id = uuid.uuid4().hex
+        job = _STTBatchJob(
+            job_id,
+            pid,
+            path,
+            tag,
+            language=language,
+            paths=self._output_paths(job_id, path, out_dir, wanted),
+            kind="align",
+            text=text,
+        )
+        self._queue(job, [], refuse)
+
+    def _check_input(
+        self, msg: dict, refuse: Callable[[str], None]
+    ) -> tuple[str, str | None] | None:
+        """The request's ``path`` and ``out_dir``; None once refused.
+
+        Refused, too, after the model failed to load.
+        """
+        if self._load_error is not None:
+            refuse(f"model failed to load: {self._load_error}")
+            return None
+        path = msg.get("path")
+        if not isinstance(path, str) or not os.path.isabs(path):
+            refuse(
+                "'path' must be an absolute path: the server's working directory "
+                "is not the client's"
+            )
+            return None
+        if not os.path.isfile(path) or not os.access(path, os.R_OK):
+            refuse(f"no readable file at '{path}'")
+            return None
+        out_dir = msg.get("out_dir")
+        if out_dir is not None and (
+            not isinstance(out_dir, str) or not os.path.isabs(out_dir)
+        ):
+            refuse("'out_dir' must be an absolute path")
+            return None
+        return path, out_dir
+
+    @staticmethod
+    def _read_text(msg: dict, refuse: Callable[[str], None]) -> str | None:
+        """The script of an ``align`` request, read now; None once refused."""
+        text = msg.get("text")
+        text_path = msg.get("text_path")
+        if text is not None and text_path is not None:
+            refuse("give either 'text' or 'text_path', not both")
+            return None
+        if text is None and text_path is None:
+            refuse("'align' needs the script: give 'text' or 'text_path'")
+            return None
+        if text is not None and not isinstance(text, str):
+            refuse("'text' must be a string")
+            return None
+        if text_path is not None:
+            if not isinstance(text_path, str) or not os.path.isabs(text_path):
+                refuse(
+                    "'text_path' must be an absolute path: the server's working "
+                    "directory is not the client's"
+                )
+                return None
+            if not os.path.isfile(text_path) or not os.access(text_path, os.R_OK):
+                refuse(f"no readable file at '{text_path}'")
+                return None
+            try:
+                with open(text_path, "rb") as f:
+                    data = f.read(MAX_TEXT_BYTES + 1)
+            except OSError:
+                refuse(f"no readable file at '{text_path}'")
+                return None
+            if len(data) > MAX_TEXT_BYTES:
+                refuse(f"the text file '{text_path}' is larger than 10 MB")
+                return None
+            try:
+                text = data.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                refuse(f"the text file '{text_path}' is not UTF-8")
+                return None
+        assert isinstance(text, str)
+        if not text.split():
+            refuse("the text has no words")
+            return None
+        return text
+
+    @staticmethod
+    def _check_outputs(msg: dict, refuse: Callable[[str], None]) -> list[str] | None:
+        """The output names to write, ``json`` always among them; None once refused."""
+        outputs = msg.get("outputs", list(formats.OUTPUTS))
+        if not isinstance(outputs, list) or not all(
+            isinstance(name, str) for name in outputs
+        ):
+            refuse("'outputs' must be a list of strings")
+            return None
+        unknown = [name for name in outputs if name not in formats.OUTPUTS]
+        if unknown:
+            refuse(f"unknown outputs {unknown}; valid: {', '.join(formats.OUTPUTS)}")
+            return None
+        return [name for name in formats.OUTPUTS if name == "json" or name in outputs]
+
+    def _output_paths(
+        self, job_id: str, path: str, out_dir: str | None, wanted: list[str]
+    ) -> dict[str, str]:
+        """The absolute path of each file of *wanted*, by output name."""
+        folder = out_dir or self.config.out_dir or job_output_dir(self.name, job_id)
+        stem = Path(path).stem
+        return {
+            name: os.path.abspath(os.path.join(folder, formats.file_name(stem, name)))
+            for name in wanted
+        }
+
+    def _queue(
+        self, job: _STTBatchJob, warnings: list[str], refuse: Callable[[str], None]
+    ) -> None:
+        """Queue *job* unless one of its files exists or is another job's.
+
+        Every active job counts, whether ``transcribe`` or ``align``.
+        """
 
         def free(active: list[Job]) -> str | None:
             in_use = {
@@ -382,7 +577,7 @@ class STTBatchServer(ModelServer):
                 if isinstance(j, _STTBatchJob)
                 for p in j.paths.values()
             }
-            for output in paths.values():
+            for output in job.paths.values():
                 if os.path.exists(output) or output in in_use:
                     return f"the output file '{output}' already exists or is in use"
             return None
@@ -392,12 +587,12 @@ class STTBatchServer(ModelServer):
             refuse(position)
             return
         self.reply(
-            pid,
+            job.pid,
             "job_queued",
-            job_id=job_id,
+            job_id=job.job_id,
             position=position,
             warnings=warnings,
-            **tag,
+            **job.tag,
         )
         self.jobs.submit(job, self._run_job)
 
@@ -546,6 +741,12 @@ class STTBatchServer(ModelServer):
         if self._load_error is not None:
             self.jobs.fail(job, f"model failed to load: {self._load_error}")
             return
+        if job.kind == "align":
+            self._run_align(job)
+        else:
+            self._run_transcribe(job)
+
+    def _run_transcribe(self, job: _STTBatchJob) -> None:
         self.set_state(STTBatchState.TRANSCRIBING)
         started = time.monotonic()
         try:
@@ -638,6 +839,140 @@ class STTBatchServer(ModelServer):
             if self._load_error is None:
                 self.set_state(STTBatchState.IDLE)
 
+    def _run_align(self, job: _STTBatchJob) -> None:
+        assert job.text is not None
+        self.set_state(STTBatchState.TRANSCRIBING)
+        started = time.monotonic()
+        handle: AlignerHandle | None = None
+        try:
+            info = self._aligner()
+            probe = decode.probe(job.path)
+            self.jobs.send(
+                job, "job_started", backend=info.name, duration_s=probe.duration_s
+            )
+            audio = decode.decode_file(
+                job.path,
+                job.cancel_event,
+                lambda done, total: self.jobs.progress(job, "decoding", done, total),
+                probe,
+            )
+            if audio is None or job.cancelled:
+                return
+            duration = audio.duration_s
+            warnings = list(audio.warnings)
+
+            limit = info.max_audio_s
+            pieces = [(0.0, duration)]
+            shares = [job.text]
+            if limit is not None and duration > limit:
+                ctx = _JobContext(self, job, send=False)
+                self.jobs.progress(job, "transcribing", 0.0, duration)
+                self.backend.transcribe(
+                    audio.samples,
+                    duration,
+                    TranscribeOptions(language=job.language, diarize=False),
+                    ctx,
+                )
+                if job.cancelled:
+                    return
+                ctx.finish()
+                heard = [
+                    (w["word"], w["start"], w["end"])
+                    for seg in ctx.segments
+                    for w in seg["words"]
+                ]
+                if not heard:
+                    raise JobFailed(
+                        "the backend heard no speech, so the text cannot be "
+                        f"divided among the pieces of a file longer than {limit:g} s"
+                    )
+                pieces = aligning.plan_cuts(
+                    duration, limit, [(s["start"], s["end"]) for s in ctx.segments]
+                )
+                shares = distribute_words(job.text, aligning.hypotheses(pieces, heard))
+
+            segments: list[dict] = []
+            failed: list[dict] = []
+            n_aligned = 0
+            self.jobs.progress(job, "aligning", 0.0, duration)
+            for (start, end), share in zip(pieces, shares, strict=True):
+                if job.cancelled:
+                    return
+                tokens = share.split()
+                if tokens:
+                    n_aligned += 1
+                    if handle is None:
+                        handle = self._aligner_factory(job.language)
+                    lo = int(round(start * decode.SAMPLE_RATE))
+                    hi = int(round(end * decode.SAMPLE_RATE))
+                    try:
+                        timings = handle.align(audio.samples[lo:hi], share)
+                        words = aligning.place_words(tokens, timings, start, end)
+                    except Exception as exc:
+                        log.warning("%s: a piece failed to align: %s", self.name, exc)
+                        failed.append({"start": start, "end": end, "message": str(exc)})
+                    else:
+                        for sentence in aligning.sentences(words):
+                            row = {
+                                "id": len(segments),
+                                "start": sentence[0]["start"],
+                                "end": sentence[-1]["end"],
+                                "text": " ".join(w["word"] for w in sentence),
+                                "language": job.language,
+                                "speaker": None,
+                                "words": sentence,
+                            }
+                            segments.append(row)
+                            self.jobs.send(job, "segment", **row)
+                self.jobs.progress(job, "aligning", end, duration)
+            if job.cancelled:
+                return
+            if failed and len(failed) == n_aligned:
+                raise JobFailed(
+                    f"every piece of the file failed to align: {failed[0]['message']}"
+                )
+
+            self.jobs.progress(job, "writing", duration, duration)
+            if segments:
+                paths = job.paths
+            else:
+                paths = {"json": job.paths["json"]}
+                warnings.append(
+                    "no words could be aligned; only the json file was written"
+                )
+            doc = formats.build_document(
+                source=os.path.abspath(job.path),
+                duration_s=duration,
+                backend=info.name,
+                model=info.model,
+                language=job.language,
+                speakers=[],
+                segments=segments,
+                failed=failed,
+            )
+            if not self._write(job, doc, paths):
+                return
+            seconds = time.monotonic() - started
+            self.jobs.done(
+                job,
+                paths,
+                {
+                    "duration_s": duration,
+                    "n_segments": len(segments),
+                    "language": job.language,
+                    "speakers": [],
+                    "failed": failed,
+                    "warnings": warnings,
+                },
+                seconds=seconds,
+                rtf=seconds / duration if duration else None,
+            )
+        finally:
+            if handle is not None:
+                handle.stop()
+            if self._load_error is None:
+                self.set_state(STTBatchState.IDLE)
+
     @staticmethod
     def _write(job: _STTBatchJob, doc: dict, paths: dict[str, str]) -> bool:
         """Write each file of *paths*; False if the job was cancelled first.
@@ -689,12 +1024,16 @@ class _JobContext(JobContext):
     The first thing the backend sends that the server cannot use fails the
     job: it is raised to the backend and raised again by :meth:`finish`, in
     case the backend caught it.
+
+    With *send* false (an ``align`` job's long file), segments are checked
+    and kept but not sent, and failed spans are ignored.
     """
 
-    def __init__(self, server: STTBatchServer, job: _STTBatchJob):
+    def __init__(self, server: STTBatchServer, job: _STTBatchJob, send: bool = True):
         self.cancel_event = job.cancel_event
         self._server = server
         self._job = job
+        self._send = send
         self._capabilities = server.backend.capabilities
         self._failure: _JobFailed | None = None
         self._last_start: float | None = None
@@ -766,10 +1105,11 @@ class _JobContext(JobContext):
             "words": words,
         }
         self.segments.append(row)
-        self._server.jobs.send(self._job, "segment", **row)
+        if self._send:
+            self._server.jobs.send(self._job, "segment", **row)
 
     def failed(self, start: float, end: float, message: str) -> None:
-        if not self._accepting():
+        if not self._send or not self._accepting():
             return
         self.failures.append(
             {"start": float(start), "end": float(end), "message": str(message)}
