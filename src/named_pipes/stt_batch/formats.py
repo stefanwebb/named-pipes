@@ -25,6 +25,7 @@ __all__ = [
     "build_document",
     "file_name",
     "premiere_language",
+    "render",
     "to_json",
     "to_premiere",
     "to_srt",
@@ -84,6 +85,13 @@ def build_document(
 
 def to_json(doc: dict) -> str:
     return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+
+
+def render(doc: dict, output: str) -> str:
+    """The contents of the *output* file (one of :data:`OUTPUTS`) for *doc*."""
+    if output == "premiere":
+        return json.dumps(to_premiere(doc), ensure_ascii=False, indent=2)
+    return _RENDERERS[output](doc)
 
 
 # ---------------------------------------------------------------------------
@@ -277,3 +285,6 @@ def to_txt(doc: dict) -> str:
     if not paragraphs:
         return ""
     return "\n\n".join(head + " ".join(texts) for head, texts in paragraphs) + "\n"
+
+
+_RENDERERS = {"json": to_json, "srt": to_srt, "vtt": to_vtt, "txt": to_txt}

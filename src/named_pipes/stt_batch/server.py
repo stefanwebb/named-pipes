@@ -14,6 +14,12 @@ transcribe
     ``job_queued``; the job's events (``job_started``, ``progress``,
     ``segment``, ``job_done``) follow, to that client alone.
 
+render
+    Write the files again from an edited JSON transcript
+    (:mod:`named_pipes.stt_batch.render`), with new speaker names if asked.
+    Answered at once with ``rendered``, without the queue or the model, so
+    it works while a job runs and after the model failed to load.
+
 list_components
     The backends and what each can do.
 
@@ -28,7 +34,6 @@ writes the files :mod:`named_pipes.stt_batch.formats` renders. A job that
 fails or is cancelled leaves no files.
 """
 
-import json
 import logging
 import os
 import re
@@ -42,7 +47,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from named_pipes.paths import job_output_dir
-from named_pipes.stt_batch import decode, formats
+from named_pipes.stt_batch import decode, formats, render
 from named_pipes.stt_batch.backends import (
     BACKENDS,
     JobContext,
@@ -143,6 +148,15 @@ class STTBatchServer(ModelServer):
     {json, ...}, result: {duration_s, n_segments, language, speakers, failed,
     warnings}, ...}`` or ``error {job_id, message}``. The queue itself, with
     ``cancel``, ``list_jobs`` and ``get_job``, is :attr:`jobs`.
+
+    ``render`` command::
+
+        {"pid": ..., "cmd": "render", "transcript": "/abs/talk.json",
+         "outputs": ["premiere", "srt"], "speaker_names": {"S1": "Ada"},
+         "overwrite": true}
+
+    Replies with ``rendered {files, warnings}`` or ``error {message}``,
+    straight from the listener thread.
     """
 
     kind = "stt-batch"
@@ -179,6 +193,8 @@ class STTBatchServer(ModelServer):
         # waits its turn behind the load instead of being refused.
         self.jobs.register()
         self.handler("transcribe")(self._handle_transcribe)
+        # Answered on the listener thread: never waits for the model or a job.
+        self.handler("render")(self._handle_render)
         self.handler("list_components")(self._handle_list_components)
 
         self.set_state(STTBatchState.LOADING)
@@ -353,6 +369,112 @@ class STTBatchServer(ModelServer):
         )
         self.jobs.submit(job, self._run_job)
 
+    def _handle_render(self, msg: dict, pid: int | None):
+        if pid is None:
+            return  # nobody to answer
+        tag = self.request_tag(msg)
+        try:
+            files, warnings = self._render(msg)
+        except (render.RenderError, OSError) as exc:
+            self.reply(pid, "error", message=str(exc), **tag)
+            return
+        self.reply(pid, "rendered", files=files, warnings=warnings, **tag)
+
+    def _render(self, msg: dict) -> tuple[dict[str, str], list[str]]:
+        """Check a ``render`` request, then write its files: ``files, warnings``.
+
+        Every check comes before anything is written; a refusal or a failed
+        write raises :class:`render.RenderError` with the message to send.
+        """
+        transcript = msg.get("transcript")
+        if not isinstance(transcript, str) or not os.path.isabs(transcript):
+            raise render.RenderError(
+                "'transcript' must be an absolute path: the server's working "
+                "directory is not the client's"
+            )
+        doc = render.load_transcript(transcript)
+
+        outputs = msg.get("outputs")
+        if (
+            not isinstance(outputs, list)
+            or not outputs
+            or not all(isinstance(name, str) for name in outputs)
+        ):
+            raise render.RenderError("'outputs' must be a non-empty list of strings")
+        unknown = [name for name in outputs if name not in formats.OUTPUTS]
+        if unknown:
+            raise render.RenderError(
+                f"unknown outputs {unknown}; valid: {', '.join(formats.OUTPUTS)}"
+            )
+        wanted = [name for name in formats.OUTPUTS if name in outputs]
+
+        out_dir = msg.get("out_dir")
+        if out_dir is not None and (
+            not isinstance(out_dir, str) or not os.path.isabs(out_dir)
+        ):
+            raise render.RenderError("'out_dir' must be an absolute path")
+        overwrite = msg.get("overwrite", False)
+        if not isinstance(overwrite, bool):
+            raise render.RenderError("'overwrite' must be true or false")
+
+        doc, rebuilt = render.reconcile(doc)
+        names = msg.get("speaker_names")
+        renamed = render.apply_speaker_names(doc, names) if names is not None else False
+
+        source = os.path.abspath(transcript)
+        folder = out_dir or os.path.dirname(source)
+        stem = Path(transcript).stem
+        paths = {
+            name: os.path.abspath(os.path.join(folder, formats.file_name(stem, name)))
+            for name in wanted
+        }
+        update_source = overwrite and (renamed or rebuilt)
+        if not overwrite:
+            for path in paths.values():
+                if os.path.lexists(path):
+                    raise render.RenderError(
+                        f"the output file '{path}' already exists; "
+                        'pass "overwrite": true to replace it'
+                    )
+        in_use = {
+            p
+            for job in self.jobs.active()
+            if isinstance(job, _STTBatchJob)
+            for p in job.paths.values()
+        }
+        for path in [*paths.values(), *([source] if update_source else [])]:
+            if path in in_use:
+                raise render.RenderError(
+                    f"the output file '{path}' is in use by a queued or running job"
+                )
+
+        os.makedirs(folder, exist_ok=True)
+        contents = render.render_files(doc, wanted)
+        writes = [(paths[name], contents[name]) for name in wanted]
+        if update_source and paths.get("json") != source:
+            writes.append((source, formats.to_json(doc)))
+        written: list[str] = []
+        for path, text in writes:
+            try:
+                render.write_atomic(path, text, replace=overwrite)
+            except (render.RenderError, OSError) as exc:
+                cause = (
+                    str(exc)
+                    if isinstance(exc, render.RenderError)
+                    else f"could not write '{path}': {exc}"
+                )
+                done = f"; already written: {written}" if written else ""
+                raise render.RenderError(cause + done) from None
+            written.append(path)
+
+        warnings = []
+        if names and not overwrite:
+            warnings.append(
+                f"the speaker names were not saved in '{transcript}'; "
+                'pass "overwrite": true to save them'
+            )
+        return paths, warnings
+
     def _handle_list_components(self, msg: dict, pid: int | None):
         # The loaded backend's runtime can name its device, e.g. "mlx".
         backends = {
@@ -464,12 +586,7 @@ class STTBatchServer(ModelServer):
         for name, path in paths.items():
             if job.cancelled:
                 return False
-            if name == "premiere":
-                text = json.dumps(
-                    formats.to_premiere(doc), ensure_ascii=False, indent=2
-                )
-            else:
-                text = _RENDERERS[name](doc)
+            text = formats.render(doc, name)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             try:
                 with open(path, "x", encoding="utf-8") as f:
@@ -491,14 +608,6 @@ class STTBatchServer(ModelServer):
         if worker is not None:
             worker.stop()
         super().close()
-
-
-_RENDERERS = {
-    "json": formats.to_json,
-    "srt": formats.to_srt,
-    "vtt": formats.to_vtt,
-    "txt": formats.to_txt,
-}
 
 
 def _supported(code: str, languages: tuple[str, ...]) -> bool:
