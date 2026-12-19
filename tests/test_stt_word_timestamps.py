@@ -5,8 +5,16 @@ import time
 import numpy as np
 import pytest
 
+from named_pipes import paths
 from named_pipes.stt import STTConfig, STTServer
 from named_pipes.stt.alignment import WordTiming
+
+
+@pytest.fixture(autouse=True)
+def _private_pipe_dir(tmp_path, monkeypatch):
+    """Pipes and locks go to this test's own folder, not /tmp."""
+    monkeypatch.setenv(paths.PIPE_DIR_ENV, str(tmp_path))
+    return tmp_path
 
 
 class FakeAligner:
