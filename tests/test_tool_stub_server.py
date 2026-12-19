@@ -23,6 +23,13 @@ from named_pipes.tools.client import ToolClient
 STUB = Path(__file__).with_name("tool_stub_server.py")
 
 
+@pytest.fixture(autouse=True)
+def _private_pipe_dir(tmp_path, monkeypatch):
+    """Pipes and locks go to this test's own folder, not /tmp."""
+    monkeypatch.setenv(paths.PIPE_DIR_ENV, str(tmp_path))
+    return tmp_path
+
+
 def _start(name: str, *flags: str) -> subprocess.Popen:
     proc = subprocess.Popen(
         [sys.executable, str(STUB), name, *flags],

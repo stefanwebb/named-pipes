@@ -51,8 +51,15 @@ def _ping(client: ToolClient, timeout: float = 5.0) -> bool:
     return reply is not None and reply["event"] == "pong"
 
 
+@pytest.fixture(autouse=True)
+def _private_pipe_dir(tmp_path, monkeypatch):
+    """Pipes and locks go to this test's own folder, not /tmp."""
+    monkeypatch.setenv(paths.PIPE_DIR_ENV, str(tmp_path))
+    return tmp_path
+
+
 @pytest.fixture
-def server():
+def server(_private_pipe_dir):
     with ToolServer(_name("robust"), description="stub", help_text="stub") as srv:
         srv.listen()
         yield srv
@@ -246,7 +253,9 @@ def test_a_missing_server_raises_instead_of_exiting():
         ToolClient(_name("absent"))
     assert isinstance(info.value, ConnectionError)
     # Nothing was left behind for the server that is not there.
-    assert not os.path.exists(f"{paths.tool_pipe_path(_name('absent'))}-{os.getpid()}")
+    assert not os.path.exists(
+        paths.client_pipe_path(paths.tool_pipe_path(_name("absent")), os.getpid())
+    )
 
 
 def test_a_server_that_never_answers_fails_the_context_manager(monkeypatch):
@@ -255,7 +264,9 @@ def test_a_server_that_never_answers_fails_the_context_manager(monkeypatch):
     with ToolServer(name, description="stub", help_text="stub"):  # not listening
         with pytest.raises(ServerNotRespondingError), ToolClient(name):
             pass
-        assert not os.path.exists(f"{paths.tool_pipe_path(name)}-{os.getpid()}")
+        assert not os.path.exists(
+            paths.client_pipe_path(paths.tool_pipe_path(name), os.getpid())
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -266,7 +277,7 @@ def test_a_server_that_never_answers_fails_the_context_manager(monkeypatch):
 def test_pipes_are_created_for_this_user_only(server):
     assert stat.S_IMODE(os.stat(server.pipe_path).st_mode) == 0o600
     with ToolClient(server.name) as client:
-        mode = os.stat(f"{server.pipe_path}-{client._pid}").st_mode
+        mode = os.stat(paths.client_pipe_path(server.pipe_path, client._pid)).st_mode
         assert stat.S_IMODE(mode) == 0o600
 
 
