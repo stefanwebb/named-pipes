@@ -9,7 +9,9 @@ End-to-end tests for named_pipes.ardy.ArdyClient.
 
 These run against real FIFOs and a stub server subprocess
 (src/examples/ardy_stub_server.py), so they cover the transport, the req_id
-correlation and the tensor codec together. No model is loaded.
+correlation and the tensor codec together. No model is loaded. The stub runs
+under a unique tool name in a private NAMED_PIPES_DIR, so it can't collide
+with a real `ardy` server.
 """
 
 import os
@@ -29,49 +31,50 @@ from named_pipes.ardy import (
     decode_tensor,
     encode_tensor,
 )
+from named_pipes.paths import tool_pipe_path
 
-PIPE = "/tmp/tool-ardy"
+NAME = f"t{os.getpid()}ardy"
 STUB = Path(__file__).resolve().parents[1] / "src" / "examples" / "ardy_stub_server.py"
 
 
 @pytest.fixture(scope="module")
-def stub_server():
+def stub_server(tmp_path_factory):
     """Run the stub ARDY server for the duration of the module."""
-    for leftover in Path("/tmp").glob("tool-ardy*"):
+    pipes = tmp_path_factory.mktemp("pipes")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("NAMED_PIPES_DIR", str(pipes))
+        path = tool_pipe_path(NAME)
+
+        proc = subprocess.Popen(
+            [sys.executable, "-u", str(STUB), NAME],
+            env={**os.environ},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            if os.path.exists(path):
+                break
+            if proc.poll() is not None:
+                out = proc.stdout.read().decode() if proc.stdout else ""
+                pytest.fail(f"stub server exited early:\n{out}")
+            time.sleep(0.1)
+        else:
+            proc.kill()
+            pytest.fail(f"stub server never created {path}")
+
+        yield proc
+
+        proc.terminate()
         try:
-            leftover.unlink()
-        except OSError:
-            pass
-
-    proc = subprocess.Popen(
-        [sys.executable, "-u", str(STUB)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    deadline = time.time() + 15
-    while time.time() < deadline:
-        if os.path.exists(PIPE):
-            break
-        if proc.poll() is not None:
-            out = proc.stdout.read().decode() if proc.stdout else ""
-            pytest.fail(f"stub server exited early:\n{out}")
-        time.sleep(0.1)
-    else:
-        proc.kill()
-        pytest.fail(f"stub server never created {PIPE}")
-
-    yield proc
-
-    proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
 
 
 @pytest.fixture
 def client(stub_server):
-    with ArdyClient(timeout=10.0) as c:
+    with ArdyClient(name=NAME, timeout=10.0) as c:
         yield c
 
 
