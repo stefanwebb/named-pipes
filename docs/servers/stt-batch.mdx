@@ -81,6 +81,35 @@ Edit only a segment's `text`; its `words` are rebuilt from it when they no longe
 
 Without `overwrite`, new speaker names are only in the files written, and `warnings` says they were not saved in the transcript.
 
+### `align` — time a script you already have
+
+For a recording whose words you already have, such as a read script, edited captions or a court record. The server puts times on your words instead of transcribing again and writes the same files as `transcribe`, which `render` reads too. The job uses the same queue, so `cancel`, `list_jobs` and `get_job` work on it.
+
+<ParamField body="path" type="str" required>
+  Absolute path of the audio or video file, as for `transcribe`.
+</ParamField>
+<ParamField body="text" type="str">
+  The script. Give exactly one of `text` and `text_path`.
+</ParamField>
+<ParamField body="text_path" type="str">
+  Absolute path of a UTF-8 file of the script, at most 10 MB; a BOM is dropped. It is read when the request arrives, so later changes to it have no effect.
+</ParamField>
+<ParamField body="language" type="str">
+  A code such as `en`. If the configured aligner lists its languages (`qwen3`: `zh`, `en`, `yue`, `fr`, `de`, `it`, `ja`, `ko`, `pt`, `ru`, `es`), it must be one of them or a regional form of one. Default: the aligner's own.
+</ParamField>
+<ParamField body="outputs" type="list[str]" default="all">
+  As for `transcribe`.
+</ParamField>
+<ParamField body="out_dir" type="str">
+  As for `transcribe`.
+</ParamField>
+
+`diarize`, `num_speakers` and `vocabulary` are not part of `align` and are ignored. Answered at once with `job_queued`. A request that can't be served gets `error {message}` and makes no job: any `transcribe` refusal of `path`, `out_dir`, `outputs`, the model or the output files, with the same message; both `text` and `text_path`, or neither; a `text_path` that is not absolute, not readable, larger than 10 MB or not UTF-8; a text with no words; a language the aligner does not support; or an aligner whose package is not installed (the message gives the `pip install` line).
+
+The aligner (`aligner` in `STTBatchConfig`, default `qwen3`) runs in a child process made for the job and stopped when it ends. A file no longer than the aligner takes at once (300 s for `qwen3`) is aligned in one piece. A longer file is first transcribed by the backend (stage `transcribing`; its words never reach the result) and cut in the pauses it hears: at the middle of the widest gap between segments in the second half of the window, else anywhere in it, else hard at the limit. Your text is shared among the pieces by matching it to what the backend heard. If the backend hears no speech in a long file, the job fails.
+
+Each piece is then aligned (stage `aligning`). The words of the result are yours exactly, with spelling, punctuation and case kept; only the times come from the aligner, and `confidence` is `null`. Segments are sentences: one ends after a word ending in `.`, `?`, `!` or `…`, closing quotes or brackets allowed, and at the end of each piece. `speaker` is `null`, and `language` is the requested code or `null`. The document's `backend` is the aligner's name. A piece the aligner fails on, or that comes back with a different number of words, is listed in `result.failed` as `{start, end, message}` and its words are left out. If every piece fails, the job fails and leaves no files.
+
 ### `list_components` — the backends and diarizers
 
 `components {components: {backend: {NAME: {description, license, runtime, default_model, capabilities, languages}}, diarizer: {NAME: {description, license, runtime, default_model}}}}`, where `capabilities` holds `diarization`, `vocabulary`, `confidence` and `language_detection`, and an empty `languages` list means any language. `diarizer` lists `pyannote` and `stub`, the diarizers that label speakers for a backend without diarization.
@@ -90,8 +119,8 @@ Without `overwrite`, new speaker names are only in the files written, and `warni
 | Event | Fields | When |
 |---|---|---|
 | `job_started` | `job_id`, `backend`, `duration_s` | The job begins; `duration_s` is the file's length, `null` if unknown |
-| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `decoding`, then `diarizing` (only when the server labels speakers itself), then `transcribing`, then `writing` |
-| `segment` | `job_id`, `id`, `start`, `end`, `text`, `language`, `speaker`, `words` | One per segment, in time order |
+| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `decoding`, then `diarizing` (only when the server labels speakers itself), then `transcribing`, then `writing`. For `align`: `decoding`, `transcribing` (long files only), `aligning`, then `writing` |
+| `segment` | `job_id`, `id`, `start`, `end`, `text`, `language`, `speaker`, `words` | One per segment, in time order; for `align`, one per sentence |
 | `job_done` | `job_id`, `files`, `result`, `seconds`, `rtf` | The files are written |
 
 ```json
@@ -158,6 +187,9 @@ For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `t
 </ParamField>
 <ParamField body="diarizer_kwargs" type="dict" default="{}">
   Options for the diarizer.
+</ParamField>
+<ParamField body="aligner" type="str" default="qwen3">
+  The forced aligner of `align` jobs: `qwen3`, `qwen3-8bit`, `ctc-en` or `mms`. `qwen3` needs `mlx-audio`.
 </ParamField>
 <ParamField body="out_dir" type="str | None" default="None">
   Absolute folder for the files when a request names none.

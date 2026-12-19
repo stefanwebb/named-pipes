@@ -20,7 +20,7 @@ Pipe: `/tmp/tool-stt-batch`
 | `get_interface` | `{"pid": <int>, "cmd": "get_interface", "name": "stt-batch"}` | `{"event": "interface", "interface": {...}}` |
 | `get_description` | `{"pid": <int>, "cmd": "get_description"}` | `{"event": "description", "description": "<one-line description>"}` |
 | `get_help` | `{"pid": <int>, "cmd": "get_help"}` | `{"event": "help", "help": "<this text>"}` |
-| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "backend": ..., "model": ..., "backend_kwargs": ..., "diarizer": ..., "diarizer_kwargs": ..., "out_dir": ...}` |
+| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "backend": ..., "model": ..., "backend_kwargs": ..., "diarizer": ..., "diarizer_kwargs": ..., "aligner": ..., "out_dir": ...}` |
 | `stop` | `{"pid": <int>, "cmd": "stop"}` | `{"event": "state_changed", "state": "stopping"}` broadcast to all subscribers, then server exits |
 
 ## STT-batch commands
@@ -71,6 +71,27 @@ Without `overwrite`, `warnings` notes that new speaker names were not saved in t
 2. Open `/abs/captions/talk.json` and fix a misheard word in a segment's `text`, e.g. `"Hello and welcome."` to `"Hello and goodbye."`. Leave `words` alone.
 3. Render again, naming `S1`: `{"cmd": "render", "transcript": "/abs/captions/talk.json", "outputs": ["premiere", "srt", "txt"], "speaker_names": {"S1": "Ada"}, "overwrite": true}`. The files and the transcript are replaced; import `talk.premiere.json` again.
 
+### `align` — time a script you already have
+
+```json
+{"pid": 12345, "cmd": "align", "path": "/abs/talk.mp4", "text_path": "/abs/talk.txt", "language": "en", "outputs": ["premiere", "srt"], "out_dir": "/abs/captions"}
+```
+
+For a recording whose words you already have (a read script, edited captions, a court record): the server puts times on your words instead of transcribing again, and writes the same files as `transcribe`, which `render` reads too. The job uses the same queue, so `cancel`, `list_jobs` and `get_job` work on it.
+
+- `path` (required): the file's **absolute** path, as for `transcribe`.
+- `text` or `text_path` (exactly one): the script, or the **absolute** path of a UTF-8 file of it (at most 10 MB; a BOM is dropped). The file is read when the request arrives; later changes to it have no effect.
+- `language` (optional): a code such as `en`. If the configured aligner lists its languages (`qwen3`: `zh`, `en`, `yue`, `fr`, `de`, `it`, `ja`, `ko`, `pt`, `ru`, `es`), it must be one of them or a regional form of one. Default: the aligner's own.
+- `outputs`, `out_dir` (optional): as for `transcribe`.
+
+`diarize`, `num_speakers` and `vocabulary` are not part of `align` and are ignored. Answered at once with `job_queued`, as for `transcribe`.
+
+A request that cannot be served gets `{"event": "error", "message": "..."}` and no job is made: every `transcribe` refusal of `path`, `out_dir`, `outputs`, the model and the output files, with the same message; both `text` and `text_path`, or neither; `text` not a string; `text_path` not absolute, not a readable file, larger than 10 MB or not UTF-8; a text with no words; a language the aligner does not support; or an aligner whose package is not installed (the message gives the `pip install` line).
+
+The aligner (`aligner` in `STTBatchConfig`, reported by `get_config`: `qwen3`, the default, `qwen3-8bit`, `ctc-en` or `mms`) runs in a child process made for the job and stopped when it ends. A file no longer than the aligner takes at once (300 s for `qwen3`) is aligned in one piece. A longer file is first transcribed by the backend (stage `transcribing`; its words are never used in the result) and cut in the pauses it hears: each cut is at the middle of the widest gap between segments in the second half of the window, else anywhere in it, else hard at the limit. Your text is then shared among the pieces by matching it to what the backend heard. If the backend hears no speech in a long file, the job fails.
+
+Each piece is then aligned (stage `aligning`, `done_s` the end of the piece aligned). The words of the result are your words exactly, spelling, punctuation and case kept; only the times come from the aligner, and `confidence` is `null`. Segments are sentences: one ends after a word ending in `.`, `?`, `!` or `…` (closing quotes or brackets allowed), and at the end of each piece. `speaker` is `null`, and `language` is the requested code or `null`. A piece the aligner fails on, or that comes back with a different number of words, is listed in `result.failed` as `{start, end, message}` and its words are left out; if every piece fails, the job fails and leaves no files.
+
 ### `list_components` — the backends and diarizers
 
 ```json
@@ -90,8 +111,8 @@ Sent only to the client that sent the job, each with its `job_id` and the reques
 | Event | Fields | When |
 |---|---|---|
 | `job_started` | `job_id`, `backend`, `duration_s` (the file's length, `null` if unknown) | The job begins |
-| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `stage` is `decoding` while the file is read, `diarizing` while the server's diarizer runs (only with `diarize` on a backend without diarization; sent when it starts and when it ends), `transcribing` while the backend runs, then `writing` |
-| `segment` | `job_id`, `id`, `start`, `end`, `text`, `language`, `speaker`, `words` | One per segment, in time order, during `transcribing` |
+| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `stage` is `decoding` while the file is read, `diarizing` while the server's diarizer runs (only with `diarize` on a backend without diarization; sent when it starts and when it ends), `transcribing` while the backend runs, then `writing`. An `align` job has `decoding`, `transcribing` (only for a file longer than the aligner takes at once), `aligning` (sent at `done_s: 0`, then after each piece) and `writing` |
+| `segment` | `job_id`, `id`, `start`, `end`, `text`, `language`, `speaker`, `words` | One per segment, in time order, during `transcribing` (for `align`, one per sentence, during `aligning`) |
 | `job_done` | `job_id`, `files`, `result`, `seconds`, `rtf` | The files are written |
 
 ### `segment`
@@ -112,7 +133,7 @@ Sent only to the client that sent the job, each with its `job_id` and the reques
 ```
 
 - `files`: the absolute path of each file written, by format.
-- `result.failed`: `[{start, end, message}]`, spans the backend could not transcribe. The job goes on without them; if every span fails, the job ends with `error`.
+- `result.failed`: `[{start, end, message}]`, spans the backend could not transcribe (for `align`, pieces the aligner failed on). The job goes on without them; if every span fails, the job ends with `error`.
 - `result.warnings`: what happened while reading and transcribing, e.g. a file with several audio tracks (the default one, else the first, is used).
 - A file with no speech gives `job_done` with only the `json` file (no segments) and a warning.
 
@@ -126,6 +147,8 @@ The folder is the request's `out_dir`, else the server's `out_dir`, else `<pipe 
 - `premiere`: Premiere Pro's static transcript (Text panel → Import → Import Static Transcript). Languages map to Premiere's list (`en` → `en-us`, `pt` → `pt-br`); anything else is `??-??`. A null confidence is written as 1.0. Without diarization, every segment belongs to one `Speaker 1`.
 - `srt`, `vtt`: captions of at most 42 characters and 5 s, breaking at sentence ends, pauses and speaker changes. No speaker names or styling.
 - `txt`: paragraphs headed `[H:MM:SS]`, with the speaker's name when diarized; without speakers, a pause of 2 s starts a new paragraph.
+
+For an `align` job, the document's `backend` is the aligner's name and `model` its default model.
 
 ## Reading the file
 
