@@ -53,13 +53,21 @@ class JobServer(ToolServer):
     """``run {path, delay, fail}``: a job that writes a file, waits *delay*
     seconds (stopping early when cancelled), then ends ``done``, or fails."""
 
-    def __init__(self, name: str, out_dir: str, keep: int = MAX_FINISHED):
+    def __init__(
+        self,
+        name: str,
+        out_dir: str,
+        keep: int = MAX_FINISHED,
+        max_active_per_pid: int | None = None,
+    ):
         super().__init__(name, description="jobs", help_text="jobs")
         self.out_dir = out_dir
         self._worker = ModelWorker(
             f"{name}-worker", lambda: None, lambda: None, lambda exc: None
         )
-        self.jobs = JobQueue(self, self._worker, keep)
+        self.jobs = JobQueue(
+            self, self._worker, keep, max_active_per_pid=max_active_per_pid
+        )
         self.jobs.register()
         self.handler("run")(self._handle_run)
         self._worker.start()
@@ -75,7 +83,9 @@ class JobServer(ToolServer):
             fail=bool(msg.get("fail", False)),
         )
         position = self.jobs.add(job)
-        assert isinstance(position, int)
+        if isinstance(position, str):
+            self.reply(pid, "error", message=position, **self.request_tag(msg))
+            return
         self.reply(pid, "job_queued", job_id=job.job_id, position=position, warnings=[])
         self.jobs.submit(job, self._run)
 
@@ -107,7 +117,8 @@ class JobServer(ToolServer):
 
 @pytest.fixture
 def jobs(tmp_path, monkeypatch):
-    """``jobs(keep=...)``: a listening JobServer writing to ``tmp_path/out``."""
+    """``jobs(keep=..., max_active_per_pid=...)``: a listening JobServer
+    writing to ``tmp_path/out``."""
     pipes = tmp_path / "pipes"
     pipes.mkdir()
     out = tmp_path / "out"
@@ -115,8 +126,12 @@ def jobs(tmp_path, monkeypatch):
     monkeypatch.setenv("NAMED_PIPES_DIR", str(pipes))
     servers: list[JobServer] = []
 
-    def make(keep: int = MAX_FINISHED) -> JobServer:
-        server = JobServer(f"t{os.getpid()}jobs{next(_names)}", str(out), keep)
+    def make(
+        keep: int = MAX_FINISHED, max_active_per_pid: int | None = None
+    ) -> JobServer:
+        server = JobServer(
+            f"t{os.getpid()}jobs{next(_names)}", str(out), keep, max_active_per_pid
+        )
         servers.append(server)
         server.listen()
         return server
@@ -398,3 +413,109 @@ def test_list_jobs_order_and_entries(jobs):
     assert listed[4]["files"] == {"out": os.path.join(server.out_dir, f"{older}.out")}
     assert listed[4]["result"] == {"waited": 0.0}
     assert listed[4]["message"] is None
+
+
+# ---------------------------------------------------------------------------
+# The cap on active jobs per client
+# ---------------------------------------------------------------------------
+
+
+def _cap_message(n: int) -> str:
+    return (
+        f"this client already has {n} queued or running jobs (the limit is {n}); "
+        "wait for one to finish or cancel one"
+    )
+
+
+def test_there_is_no_cap_by_default(jobs):
+    server = jobs()
+    assert server.jobs.max_active_per_pid is None
+    with ToolClient(server.name) as client:
+        ids = [_run(client, delay=5)["job_id"]]
+        ids += [_run(client)["job_id"] for _ in range(4)]
+        assert len(client.request("list_jobs")["jobs"]) == 5
+        for job_id in ids:
+            assert client.request("cancel", job_id=job_id)["event"] == "cancelled"
+
+
+def test_a_client_at_the_cap_is_refused(jobs):
+    server = jobs(max_active_per_pid=2)
+    with ToolClient(server.name) as client:
+        first = _run(client, delay=5)["job_id"]
+        second = _run(client)["job_id"]
+        reply = client.request("run")
+        listed = client.request("list_jobs")["jobs"]
+        for job_id in (first, second):
+            client.request("cancel", job_id=job_id)
+    assert reply["event"] == "error"
+    assert reply["message"] == _cap_message(2)
+    assert "job_id" not in reply
+    assert [j["job_id"] for j in listed] == [first, second]
+
+
+def test_another_client_is_not_held_back_by_the_cap(jobs):
+    server = jobs(max_active_per_pid=1)
+    with ToolClient(server.name) as client:
+        mine = _run(client, delay=5)["job_id"]
+        assert client.request("run")["event"] == "error"
+        with client_as(server.name, OTHER) as other:
+            theirs = _run(other)["job_id"]
+        client.request("cancel", job_id=mine)
+    assert theirs != mine
+
+
+def test_a_finished_job_frees_a_slot(jobs):
+    server = jobs(max_active_per_pid=1)
+    with ToolClient(server.name) as client:
+        events = Events(client)
+        first = _run(client)["job_id"]
+        events.wait_for("job_done", first)
+        second = _run(client)["job_id"]
+        events.wait_for("job_done", second)
+
+
+def test_a_cancelled_job_frees_a_slot(jobs):
+    server = jobs(max_active_per_pid=1)
+    with ToolClient(server.name) as client:
+        events = Events(client)
+        first = _run(client, delay=5)["job_id"]
+        refused = client.request("run")
+        assert refused["event"] == "error"
+        assert refused["message"] == _cap_message(1)
+        assert client.request("cancel", job_id=first)["event"] == "cancelled"
+        second = _run(client)["job_id"]
+        events.wait_for("job_done", second)
+
+
+def test_the_cap_is_checked_atomically_with_adding():
+    queue = JobQueue(server=None, worker=None, max_active_per_pid=3)  # type: ignore[arg-type]
+    barrier = threading.Barrier(20)
+    results: list[int | str] = []
+    checked: list[str] = []
+    lock = threading.Lock()
+
+    def check(active: list[Job]) -> None:
+        checked.append("x")
+
+    def add(i: int) -> None:
+        job = Job(f"job{i}", 4242, "/in.wav")
+        barrier.wait()
+        result = queue.add(job, check)
+        with lock:
+            results.append(result)
+
+    threads = [threading.Thread(target=add, args=(i,)) for i in range(20)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert sorted(r for r in results if isinstance(r, int)) == [0, 1, 2]
+    assert [r for r in results if isinstance(r, str)] == [_cap_message(3)] * 17
+    assert len(queue._active) == 3
+    assert len(checked) == 3  # refused jobs never reach check
+
+
+def test_a_cap_below_one_is_rejected():
+    for bad in (0, -1):
+        with pytest.raises(ValueError, match=str(bad)):
+            JobQueue(server=None, worker=None, max_active_per_pid=bad)  # type: ignore[arg-type]

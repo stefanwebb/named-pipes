@@ -387,6 +387,34 @@ def test_two_jobs_may_not_write_the_same_file(amt, song, tmp_path):
         events.wait_for("job_done", first["job_id"])
 
 
+def test_a_transcribe_over_the_cap_is_refused(tmp_path, monkeypatch, song):
+    monkeypatch.setenv("NAMED_PIPES_DIR", str(tmp_path))
+    config = AMTConfig(
+        name=f"t{os.getpid()}amtcap",
+        backend="stub",
+        backend_kwargs={"step_delay_s": 0.2},
+        max_active_per_pid=1,
+        verbose=False,
+    )
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    with AMTServer(config) as server:
+        server.listen()
+        assert server.wait_until_ready(5)
+        with ToolClient(server.name) as client:
+            events = Events(client)
+            first = _transcribe(client, path=song)
+            assert first["event"] == "job_queued"
+            second = _transcribe(client, path=song, out_dir=str(other_dir))
+            listed = client.request("list_jobs")["jobs"]
+            events.wait_for("job_done", first["job_id"])
+    assert second["event"] == "error"
+    assert second["req_id"] is not None and second["req_id"] != first["req_id"]
+    assert "job_id" not in second
+    assert "the limit is 1" in second["message"]
+    assert [j["job_id"] for j in listed] == [first["job_id"]]
+
+
 def test_a_failed_load_stops_the_server_and_refuses_jobs(tmp_path, monkeypatch, song):
     monkeypatch.setenv("NAMED_PIPES_DIR", str(tmp_path))
     config = AMTConfig(
@@ -423,6 +451,12 @@ def test_the_config_refuses_an_unknown_backend_and_a_relative_out_dir():
         AMTConfig(backend="nope")
     with pytest.raises(pydantic.ValidationError):
         AMTConfig(out_dir="midi")
+
+
+def test_the_config_refuses_a_cap_below_one():
+    for bad in (0, -1):
+        with pytest.raises(pydantic.ValidationError):
+            AMTConfig(max_active_per_pid=bad)
 
 
 # ---------------------------------------------------------------------------
@@ -628,6 +662,7 @@ def test_get_config_and_interfaces(amt):
     assert config["backend"] == "stub"
     assert config["backend_kwargs"] == {"step_delay_s": 0.0}
     assert config["out_dir"] is None
+    assert config["max_active_per_pid"] is None
     assert {"jobs", "amt"} <= set(interfaces)
 
 

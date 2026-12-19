@@ -77,6 +77,10 @@ class AMTConfig(BaseModel):
     #: Where MIDI files go when a request names no ``out_dir``. Unset: a
     #: folder per job beside the server's pipe (``paths.job_output_dir``).
     out_dir: str | None = None
+    #: How many queued and running jobs one client pid may have; a
+    #: ``transcribe`` over it is refused. Unset: no limit. The pid is what the
+    #: client claims, so this stops a careless client, not a hostile one.
+    max_active_per_pid: int | None = Field(default=None, ge=1)
     description: str = "🎼 Audio-to-MIDI transcription server over a named pipe."
     help_text: str | None = None
     verbose: bool = True
@@ -158,7 +162,9 @@ class AMTServer(ModelServer):
             self._load_succeeded,
             self._load_failed,
         )
-        self.jobs = JobQueue(self, self._worker)
+        self.jobs = JobQueue(
+            self, self._worker, max_active_per_pid=config.max_active_per_pid
+        )
 
         # Registered before the model is there, so a job sent while it loads
         # waits its turn behind the load instead of being refused.
@@ -184,6 +190,7 @@ class AMTServer(ModelServer):
             "model": self.config.model,
             "backend_kwargs": self.config.backend_kwargs,
             "out_dir": self.config.out_dir,
+            "max_active_per_pid": self.config.max_active_per_pid,
         }
 
     def wait_idle(self, timeout: float | None = None) -> bool:
