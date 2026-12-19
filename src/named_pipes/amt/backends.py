@@ -14,9 +14,12 @@ checks, slices and forwards it, and writes the MIDI file.
 """
 
 import dataclasses
+import logging
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -426,14 +429,10 @@ def _muscriptor_tracks(hint: list[str] | None) -> list[Track]:
 
 
 def _muscriptor_note(event) -> Note:
-    """The note a MuScriptor ``NoteEndEvent`` closes (it holds its start event)."""
+    """The note a MuScriptor ``NoteEndEvent`` closes (it holds its start event),
+    whose instrument must be in ``MUSCRIPTOR_CLASSES``."""
     start = event.start_event
-    track = _MUSCRIPTOR_IDS.get(start.instrument)
-    if track is None:
-        raise ValueError(
-            f"MuScriptor sent a note for {start.instrument!r}, "
-            "which is not in MUSCRIPTOR_CLASSES"
-        )
+    track = _MUSCRIPTOR_IDS[start.instrument]
     onset = float(start.start_time)
     return Note(
         onset=onset,
@@ -480,7 +479,8 @@ class MuScriptorBackend(AMTBackend):
 
     ``AMTConfig.model`` is the size: ``small``, ``medium`` (default) or
     ``large``. The weights download from the Hugging Face Hub on the first
-    load, which needs a login; their licence is non-commercial.
+    load, which needs a login; their licence is non-commercial. Notes for an
+    instrument outside its 35 classes are dropped with a warning.
     """
 
     name = "muscriptor"
@@ -568,9 +568,12 @@ class MuScriptorBackend(AMTBackend):
         ``ProgressEvent`` once a chunk is done. A note can sound into later
         chunks, so a chunk's batch ends at the first onset still sounding:
         the notes after it wait for the next batch, and no note is sent twice.
+        Notes for a class outside ``MUSCRIPTOR_CLASSES`` are dropped with a
+        warning.
         """
         sounding: dict[int, float] = {}  # start event index -> onset
         ended: list[Note] = []  # not sent yet
+        dropped: dict[str, int] = {}  # unknown instrument -> notes dropped
         t0 = 0.0
         reached = 0.0
         for event in events:
@@ -593,9 +596,16 @@ class MuScriptorBackend(AMTBackend):
                 ctx.progress(reached, duration_s)
             elif hasattr(event, "start_event"):  # NoteEndEvent
                 sounding.pop(event.start_event.index, None)
-                ended.append(_muscriptor_note(event))
-            else:  # NoteStartEvent
+                name = event.start_event.instrument
+                if name in _MUSCRIPTOR_IDS:
+                    ended.append(_muscriptor_note(event))
+                else:
+                    _warn_dropped(name, dropped)
+                    dropped[name] += 1
+            elif event.instrument in _MUSCRIPTOR_IDS:  # NoteStartEvent
                 sounding[event.index] = float(event.start_time)
+            else:
+                _warn_dropped(event.instrument, dropped)
         # The last chunk's notes end after its ProgressEvent.
         t1 = max([t0, reached, *(n.onset for n in ended)])
         if ended or t1 > t0:
@@ -605,7 +615,24 @@ class MuScriptorBackend(AMTBackend):
         if ctx.cancel_event.is_set():
             return
         end = duration_s if duration_s is not None else t1
+        if dropped:
+            log.warning(
+                "MuScriptor dropped %d note(s) for instruments not in "
+                "MUSCRIPTOR_CLASSES",
+                sum(dropped.values()),
+            )
         ctx.progress(end, end)
+
+
+def _warn_dropped(name: str, dropped: dict[str, int]) -> None:
+    """Warn the first time a job meets *name*, a class MuScriptor lacks."""
+    if name not in dropped:
+        dropped[name] = 0
+        log.warning(
+            "MuScriptor sent notes for %r, which is not in MUSCRIPTOR_CLASSES; "
+            "dropping them",
+            name,
+        )
 
 
 BACKENDS: dict[str, type[AMTBackend]] = {
