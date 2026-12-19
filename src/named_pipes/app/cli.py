@@ -18,6 +18,7 @@ from collections.abc import Callable
 
 from named_pipes.errors import NamedPipesError, ServerNotFoundError
 from named_pipes.interfaces import NO_REPLY
+from named_pipes.interfaces.jobs import JOB_END_EVENTS
 from named_pipes.paths import pipe_dir, tool_pipe_path
 from named_pipes.tools.client import ToolClient
 from named_pipes.utils import (
@@ -300,8 +301,10 @@ def _reply_event(cmd: str) -> str | None:
 def _job_end_events(cmd: str) -> frozenset[str]:
     """The events that end the job *cmd* starts, from the registered interfaces.
 
-    Empty for a command that starts no job, is not in any registered
-    interface, or that two interfaces disagree about.
+    A command's own ``ends_with`` comes first; a command answered with
+    ``job_queued`` otherwise ends with one of the ``jobs`` interface's
+    ``JOB_END_EVENTS``. Empty for a command that starts no job, is not in
+    any registered interface, or that two interfaces disagree about.
     """
     from named_pipes.registry import INTERFACES
 
@@ -311,7 +314,11 @@ def _job_end_events(cmd: str) -> frozenset[str]:
         for spec in interface.commands
         if spec.name == cmd.lower() and spec.ends_with
     }
-    return declared.pop() if len(declared) == 1 else frozenset()
+    if declared:
+        return declared.pop() if len(declared) == 1 else frozenset()
+    if _reply_event(cmd) == "job_queued":
+        return frozenset(JOB_END_EVENTS)
+    return frozenset()
 
 
 def _short(msg: dict) -> str:
@@ -519,7 +526,20 @@ def _run_command(args: argparse.Namespace) -> int:
             return 0
         if job_ends:
             # -t bounds the wait for the job to be queued, not the job.
-            if client.wait_for_job(args.timeout):
+            try:
+                ended = client.wait_for_job(args.timeout)
+            except KeyboardInterrupt:
+                # The job outlives cpipe: say how to stop it.
+                job_id = client.job_id
+                if job_id is not None and not client.response_received.is_set():
+                    cancel = json.dumps({"job_id": job_id})
+                    print(
+                        f"\ncpipe: job {job_id} is still running; to stop it: "
+                        f"cpipe {args.pipe} cancel -j '{cancel}'",
+                        file=sys.stderr,
+                    )
+                raise
+            if ended:
                 return 0
             print("\ncpipe: timed out waiting for response", file=sys.stderr)
             return 1
@@ -563,7 +583,10 @@ Examples:
   cpipe --serve amt                            start the audio-to-MIDI server (Dettato backend)
   cpipe --serve amt --amt-backend stub         ... with the stub backend (no model)
   cpipe amt transcribe -j '{"path": "/abs/song.wav"}'
-                                               transcribe a file; waits, prints the MIDI path
+                                               transcribe a file; waits, prints job_done
+                                               (files.midi); the job outlives Ctrl-C
+  cpipe amt list_jobs                          list queued, running and finished jobs
+  cpipe amt get_job -j '{"job_id": "ID"}'      one job: its state, files and result
   cpipe --list                                 list tool pipes (tool-*) under /tmp
   cpipe --list /var/tmp                        list tool pipes under /var/tmp
   cpipe --pid                                  list tool pipes with PIDs under /tmp

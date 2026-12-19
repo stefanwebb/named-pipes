@@ -21,7 +21,7 @@ from enum import Enum
 import pytest
 
 from named_pipes.app import cli
-from named_pipes.interfaces import NO_REPLY
+from named_pipes.interfaces import JOBS, NO_REPLY
 from named_pipes.registry import INTERFACES
 from named_pipes.tools.server import ToolServer
 
@@ -171,8 +171,10 @@ def test_no_answer_at_all_still_times_out(server, capsys):
 
 
 def test_every_bundled_command_declares_its_reply():
+    # A command that starts a job is answered with an event of the jobs interface.
+    jobs = {e.name for e in JOBS.events}
     for interface in INTERFACES.values():
-        events = {e.name for e in interface.events} | {"state_changed"}
+        events = {e.name for e in interface.events} | {"state_changed"} | jobs
         for command in interface.commands:
             where = f"{interface.name}.{command.name}"
             assert command.reply is not None, where

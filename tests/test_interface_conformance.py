@@ -96,13 +96,14 @@ def test_every_bundled_interface_is_registered():
         ARDY,
         BASE,
         CHAT,
+        JOBS,
         MOTION,
         PLAYBACK,
         STT,
         TTS,
     )
 
-    for iface in (BASE, CHAT, TTS, STT, ARDY, MOTION, PLAYBACK, AMT):
+    for iface in (BASE, CHAT, TTS, STT, ARDY, MOTION, PLAYBACK, JOBS, AMT):
         assert INTERFACES[iface.name] is iface
 
 
