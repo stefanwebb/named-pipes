@@ -689,7 +689,7 @@ def test_cpipe_builds_the_amt_server(tmp_path, monkeypatch):
 
 def test_cpipe_help_lists_the_amt_server():
     text = cli.build_parser().format_help()
-    assert "stt, or amt" in " ".join(text.split())  # help lines wrap
+    assert "stt, amt, or stt-batch" in " ".join(text.split())  # help lines wrap
     assert "--amt-backend" in text
     assert "cpipe --serve amt" in text
     assert 'cpipe amt transcribe -j \'{"path": "/abs/song.wav"}\'' in text

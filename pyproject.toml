@@ -83,6 +83,9 @@ amt = ["mido", "dettato"]
 # The MuScriptor AMT backend (--amt-backend muscriptor). Kept out of `amt` and
 # `all` because its weights are for non-commercial use only.
 muscriptor = ["mido", "muscriptor"]
+# The file transcription server (cpipe --serve stt-batch). Install ffmpeg too,
+# for video and compressed audio; without it only what soundfile reads works.
+stt-batch = ["numpy", "soundfile"]
 # soundfile: the align CLI tests write WAV files; mido: the AMT tests.
 dev = ["pytest", "ruff", "mypy", "numpy", "soundfile", "mido"]
 # The three bundled servers (chat, TTS, STT) with their default backends.
@@ -145,5 +148,6 @@ files = [
     "src/named_pipes/pipes/data.py",
     "src/named_pipes/pipes/subscribers.py",
     "src/named_pipes/pipes/text.py",
+    "src/named_pipes/stt_batch",
     "src/named_pipes/tools",
 ]

@@ -58,8 +58,9 @@ All four are Pydantic models in `named_pipes.interfaces`.
 | `chat` | `named_pipes.interfaces.CHAT` | [`ChatServer`](/servers/chat) |
 | `tts` | `named_pipes.interfaces.TTS` | [`TTSServer`](/servers/tts) |
 | `stt` | `named_pipes.interfaces.STT` | [`STTServer`](/servers/stt) |
-| `jobs` | `named_pipes.interfaces.JOBS` | [`AMTServer`](/servers/amt), and any server built on `named_pipes.tools.jobs.JobQueue`: the [job queue](#jobs) |
+| `jobs` | `named_pipes.interfaces.JOBS` | [`AMTServer`](/servers/amt), [`STTBatchServer`](/servers/stt-batch), and any server built on `named_pipes.tools.jobs.JobQueue`: the [job queue](#jobs) |
 | `amt` | `named_pipes.interfaces.AMT` | [`AMTServer`](/servers/amt) |
+| `stt-batch` | `named_pipes.interfaces.STT_BATCH` | [`STTBatchServer`](/servers/stt-batch): the [batch transcription](#stt-batch) commands |
 | `playback` | `named_pipes.interfaces.PLAYBACK` | [`TTSServer`](/servers/tts#playback-ring): where its [shared-memory playback ring](/concepts/shared-memory) is |
 | `motion` | `named_pipes.interfaces.MOTION` | [`MotionStubServer`](/servers/motion), and any server that calls `add_motion_handlers` |
 
@@ -86,6 +87,17 @@ All four are Pydantic models in `named_pipes.interfaces`.
 | `jobs` / `job` | One entry per job, or one entry: `job_id`, `pid`, `path`, `state`, `position`, `stage`, `done_s`, `total_s`, `files`, `result`, `message`, always all of them, `null` where one does not apply |
 
 A job outlives its client: when the client that sent it leaves, its events are skipped and the job runs on. Only `cancel` or stopping the server ends a job early. The server remembers the last 100 finished jobs, in memory, until it restarts, so a client can find a result later with `list_jobs` and `get_job`. A job's default output folder is `tool-NAME.out/JOB_ID/` beside the pipes, in `/tmp` by default, so a request's `out_dir` is the place for anything worth keeping. For `amt`, `files` is `{"midi": ...}` and `result` is `{"n_notes": ...}`.
+
+## STT batch
+
+`stt-batch` adds two commands to `jobs`: `transcribe` (`path`, and optional `language`, `diarize`, `num_speakers`, `vocabulary`, `outputs`, `out_dir`), answered with `job_queued`, and `list_components`, answered with `components` (each backend's `capabilities` and `languages`). A job sends `progress` with the stages `decoding`, `transcribing` and `writing`, and one `segment` per segment of the transcript, in time order:
+
+| Event | Fields |
+|---|---|
+| `segment` | `job_id`, `id` (from 0), `start`, `end` (seconds from the start of the file), `text`, `language`, `speaker` (`S1`, … or `null`), `words` (`[{word, start, end, confidence}]`) |
+| `components` | `components`: `{backend: {NAME: {description, license, runtime, default_model, capabilities, languages}}}` |
+
+`job_done`'s `files` maps `json`, `premiere`, `srt`, `vtt` and `txt` to the paths written, and `result` is `{duration_s, n_segments, language, speakers, failed, warnings}`. See [the server's page](/servers/stt-batch).
 
 ## Defining your own
 

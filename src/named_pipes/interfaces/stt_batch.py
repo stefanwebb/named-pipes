@@ -1,0 +1,140 @@
+"""© 2025–2026, Stefan Webb. Some Rights Reserved.
+
+Except where otherwise noted, this work is licensed under a
+Creative Commons Attribution-ShareAlike 4.0 International License
+https://creativecommons.org/licenses/by-sa/4.0/deed.en
+"""
+
+from named_pipes.interfaces.interface import ArgSpec, CommandSpec, EventSpec, Interface
+
+_JOB_ID = ArgSpec(name="job_id", description="Id of the job.")
+
+STT_BATCH = Interface(
+    name="stt-batch",
+    description=(
+        "Speech-to-text for recorded audio and video files — queues files and "
+        "turns each into a transcript (our JSON, an Adobe Premiere static "
+        "transcript, SRT, WebVTT and plain text), one job at a time. The queue, "
+        "its commands and the job events are the jobs interface's; this one adds "
+        "transcribe and the segments a job sends."
+    ),
+    commands=[
+        CommandSpec(
+            name="transcribe",
+            reply="job_queued",
+            description=(
+                "Queue an audio or video file for transcription. Answered at once "
+                "with job_queued; the job's events follow (job_started, progress "
+                "with stages decoding, transcribing and writing, then segment "
+                "events in time order), ending with job_done, error or cancelled. "
+                "job_done carries files.{json,premiere,srt,vtt,txt} (the absolute "
+                "path of each file written) and result.{duration_s, n_segments, "
+                "language, speakers, failed, warnings}."
+            ),
+            args=[
+                ArgSpec(
+                    name="path",
+                    description="Absolute path of the audio or video file: the "
+                    "server's working directory is not the client's.",
+                ),
+                ArgSpec(
+                    name="language",
+                    description="Language code such as 'en' or 'pt-BR'; default: "
+                    "detected by the backend. Must be one the backend lists in "
+                    "list_components (an empty list means any).",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="diarize",
+                    description="Label who speaks when; refused by a backend "
+                    "without diarization.",
+                    type="bool",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="num_speakers",
+                    description="How many speakers there are, if known; ignored, "
+                    "with a warning, without diarize.",
+                    type="int",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="vocabulary",
+                    description="Words and names to expect; ignored, with a "
+                    "warning, by a backend that takes no vocabulary.",
+                    type="list",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="outputs",
+                    description="Files to write, of json, premiere, srt, vtt and "
+                    "txt; json is always written. Default: all of them.",
+                    type="list",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="out_dir",
+                    description="Absolute folder for the files; default: the "
+                    "server's out_dir, else a folder per job beside its pipe.",
+                    required=False,
+                ),
+            ],
+        ),
+        CommandSpec(
+            name="list_components",
+            reply="components",
+            description="List the transcription backends and what each can do.",
+        ),
+    ],
+    events=[
+        EventSpec(
+            name="segment",
+            description=(
+                "One final segment of the transcript. Segments come in time "
+                "order; times are seconds from the start of the file."
+            ),
+            fields=[
+                _JOB_ID,
+                ArgSpec(
+                    name="id",
+                    description="Index of the segment, from 0 in time order.",
+                    type="int",
+                ),
+                ArgSpec(name="start", description="Start in seconds.", type="float"),
+                ArgSpec(name="end", description="End in seconds.", type="float"),
+                ArgSpec(name="text", description="What was said."),
+                ArgSpec(
+                    name="language",
+                    description="Language code of the segment; null if unknown.",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="speaker",
+                    description="Speaker id such as 'S1' (see result.speakers); "
+                    "null without diarize.",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="words",
+                    description="[{word, start, end, confidence}], times in "
+                    "seconds from the start of the file; confidence is null when "
+                    "the backend does not give one.",
+                    type="list",
+                ),
+            ],
+        ),
+        EventSpec(
+            name="components",
+            description="Response to list_components.",
+            fields=[
+                ArgSpec(
+                    name="components",
+                    type="dict",
+                    description="{backend: {name: {description, license, runtime, "
+                    "default_model, capabilities, languages}}}; an empty languages "
+                    "list means any language.",
+                )
+            ],
+        ),
+    ],
+)

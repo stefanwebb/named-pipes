@@ -69,7 +69,8 @@
               "servers/stt",
               "servers/stt-components",
               "servers/stt-echo-cancellation",
-              "servers/stt-word-timings"
+              "servers/stt-word-timings",
+              "servers/stt-batch"
             ]
           },
           {

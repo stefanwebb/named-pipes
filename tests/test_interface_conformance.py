@@ -30,7 +30,7 @@ TRANSPORT_EVENTS = {"subscribed"}
 ENVELOPE_FIELDS = {"req_id"}
 
 #: Position of the event name in each sending method's arguments.
-SENDERS = {"send_event": 0, "broadcast": 0, "reply": 1}
+SENDERS = {"send_event": 0, "broadcast": 0, "reply": 1, "send": 1}
 
 
 def _declared_events() -> dict[str, tuple[set[str], bool]]:
@@ -100,10 +100,11 @@ def test_every_bundled_interface_is_registered():
         MOTION,
         PLAYBACK,
         STT,
+        STT_BATCH,
         TTS,
     )
 
-    for iface in (BASE, CHAT, TTS, STT, ARDY, MOTION, PLAYBACK, JOBS, AMT):
+    for iface in (BASE, CHAT, TTS, STT, ARDY, MOTION, PLAYBACK, JOBS, AMT, STT_BATCH):
         assert INTERFACES[iface.name] is iface
 
 

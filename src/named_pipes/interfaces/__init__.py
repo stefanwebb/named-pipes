@@ -20,6 +20,7 @@ from named_pipes.interfaces.jobs import JOBS
 from named_pipes.interfaces.motion import MOTION
 from named_pipes.interfaces.playback import PLAYBACK
 from named_pipes.interfaces.stt import STT
+from named_pipes.interfaces.stt_batch import STT_BATCH
 from named_pipes.interfaces.tts import TTS
 
 __all__ = [
@@ -32,6 +33,7 @@ __all__ = [
     "NO_REPLY",
     "PLAYBACK",
     "STT",
+    "STT_BATCH",
     "TTS",
     "ArgSpec",
     "CommandSpec",

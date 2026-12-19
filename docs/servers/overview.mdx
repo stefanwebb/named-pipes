@@ -25,6 +25,9 @@ Every bundled server is a `ToolServer` subclass, so all of them support the [bui
   <Card title="Audio-to-MIDI" icon="music" href="/servers/amt">
     `/tmp/tool-amt` · Queued music transcription: notes streamed per job, a MIDI file at the end.
   </Card>
+  <Card title="Batch transcription" icon="file-audio" href="/servers/stt-batch">
+    `/tmp/tool-stt-batch` · Queued file transcription: segments streamed per job; JSON, Premiere, SRT, VTT and text files.
+  </Card>
 </CardGroup>
 
 ## Launching
@@ -36,6 +39,7 @@ Every bundled server is a `ToolServer` subclass, so all of them support the [bui
     cpipe --serve tts --tts-model phonon
     cpipe --serve stt --asr nemotron-3.5 --turn smart-turn-mlx
     cpipe --serve amt
+    cpipe --serve stt-batch
     ```
     See [`cpipe --serve`](/cli/serve) for every option.
   </Tab>
@@ -56,21 +60,22 @@ Every bundled server is a `ToolServer` subclass, so all of them support the [bui
     python -m named_pipes.ardy.launch '{"device": "mps"}'
     python -m named_pipes.motion.launch '{"text": false}'
     python -m named_pipes.amt.launch  '{"out_dir": "/abs/midi"}'
+    python -m named_pipes.stt_batch.launch '{"out_dir": "/abs/captions"}'
     ```
   </Tab>
 </Tabs>
 
 ## At a glance
 
-| | Chat | TTS | STT | Ardy | Motion (stub) | AMT |
-|---|---|---|---|---|---|---|
-| Pipe | `/tmp/tool-chat` | `/tmp/tool-tts` | `/tmp/tool-stt` | `/tmp/tool-ardy` | `/tmp/tool-motion` | `/tmp/tool-amt` |
-| Config | `ChatConfig` | `TTSConfig` | `STTConfig` | `ArdyConfig` | `MotionStubConfig` | `AMTConfig` |
-| Style | Request / stream | Push text, broadcast playback | Producer (broadcast) | Request / response | Request / response | Job queue, events per job |
-| Loads in background | Yes | Yes | Yes | Yes | No model to load | Yes |
-| Interface | `chat` | `tts` | `stt` | `ardy` | `motion` | `amt` |
-| Extra | `[llm]` | `[tts]` | `[stt]` | `[ardy]` | `[motion]` | `[amt]` |
-| Launch | `cpipe --serve chat` | `cpipe --serve tts` | `cpipe --serve stt` | `python -m named_pipes.ardy.launch` | `python -m named_pipes.motion.launch` | `cpipe --serve amt` |
+| | Chat | TTS | STT | Ardy | Motion (stub) | AMT | STT batch |
+|---|---|---|---|---|---|---|---|
+| Pipe | `/tmp/tool-chat` | `/tmp/tool-tts` | `/tmp/tool-stt` | `/tmp/tool-ardy` | `/tmp/tool-motion` | `/tmp/tool-amt` | `/tmp/tool-stt-batch` |
+| Config | `ChatConfig` | `TTSConfig` | `STTConfig` | `ArdyConfig` | `MotionStubConfig` | `AMTConfig` | `STTBatchConfig` |
+| Style | Request / stream | Push text, broadcast playback | Producer (broadcast) | Request / response | Request / response | Job queue, events per job | Job queue, events per job |
+| Loads in background | Yes | Yes | Yes | Yes | No model to load | Yes | Yes |
+| Interface | `chat` | `tts` | `stt` | `ardy` | `motion` | `amt` | `stt-batch` |
+| Extra | `[llm]` | `[tts]` | `[stt]` | `[ardy]` | `[motion]` | `[amt]` | `[stt-batch]` |
+| Launch | `cpipe --serve chat` | `cpipe --serve tts` | `cpipe --serve stt` | `python -m named_pipes.ardy.launch` | `python -m named_pipes.motion.launch` | `cpipe --serve amt` | `cpipe --serve stt-batch` |
 
 <Tip>
 All servers can run at once, each in its own process with its own model. A process crash takes down one capability, not your whole agent.

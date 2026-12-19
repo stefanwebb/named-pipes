@@ -24,6 +24,7 @@ from named_pipes.interfaces import (
     MOTION,
     PLAYBACK,
     STT,
+    STT_BATCH,
     TTS,
     Interface,
 )
@@ -34,6 +35,7 @@ class ServerType(str, Enum):
     TTS = "tts"
     STT = "stt"
     AMT = "amt"
+    STT_BATCH = "stt-batch"
 
 
 class Backend(str, Enum):
@@ -110,7 +112,7 @@ BACKENDS: dict[Backend, BackendEntry] = {
     ),
     Backend.STUB: BackendEntry(
         name="stub",
-        servers=[ServerType.AMT],
+        servers=[ServerType.AMT, ServerType.STT_BATCH],
         platforms=["Darwin", "Linux"],
     ),
     Backend.DETTATO: BackendEntry(
@@ -221,7 +223,7 @@ REGISTRY.extend(_tts_entries())
 
 INTERFACES: dict[str, Interface] = {
     iface.name: iface
-    for iface in [BASE, CHAT, TTS, STT, ARDY, MOTION, PLAYBACK, JOBS, AMT]
+    for iface in [BASE, CHAT, TTS, STT, ARDY, MOTION, PLAYBACK, JOBS, AMT, STT_BATCH]
 }
 
 

@@ -39,6 +39,7 @@ def _missing(name: str) -> ModuleNotFoundError:
         ("amt", "dettato", "amt"),
         ("amt", "torch", "amt"),
         ("amt", "muscriptor", "muscriptor"),
+        ("stt-batch", "soundfile", "stt-batch"),
     ],
 )
 def test_names_the_extra_that_installs_the_module(kind, module, extra):
