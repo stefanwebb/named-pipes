@@ -46,7 +46,7 @@ A request that cannot be served gets `{"event": "error", "message": "..."}` with
 ### `list_components` — the backends
 
 ```json
-{"event": "components", "components": {"backend": {"stub": {"description": "...", "license": "Apache-2.0", "runtime": "python", "default_model": null, "capabilities": {"diarization": true, "vocabulary": true, "confidence": true, "language_detection": true}, "languages": ["en", "de", "fr", "es"]}}}}
+{"event": "components", "components": {"backend": {"parakeet": {"description": "...", "license": "CC-BY-4.0 weights (credit NVIDIA); parakeet-mlx Apache-2.0", "runtime": "mlx", "default_model": "mlx-community/parakeet-tdt-0.6b-v3", "capabilities": {"diarization": false, "vocabulary": false, "confidence": true, "language_detection": false}, "languages": ["bg", "cs", "...", "uk"]}, "stub": {"description": "...", "license": "Apache-2.0", "runtime": "python", "default_model": null, "capabilities": {"diarization": true, "vocabulary": true, "confidence": true, "language_detection": true}, "languages": ["en", "de", "fr", "es"]}}}}
 ```
 
 An empty `languages` list means the backend takes any language.
@@ -105,9 +105,27 @@ With `ffmpeg` and `ffprobe` installed, any audio or video file they read works: 
 
 ## Backends
 
+The `backend` default is `parakeet` on macOS, `stub` elsewhere.
+
+### `parakeet`
+
+NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx`, the default on macOS. It needs macOS on Apple silicon; install it with `pip install "named-pipes[stt-batch]"`. The first run downloads the weights (~2.5 GB) from Hugging Face (`mlx-community/parakeet-tdt-0.6b-v3`; `model` may name another parakeet-mlx model, such as the English-only `mlx-community/parakeet-tdt-0.6b-v2`).
+
+The file is cut at silences into pieces of at most 120 s; each piece with speech gets one offline pass, and pieces with no speech are skipped. A piece the model fails on is reported in `result.failed` and the job goes on. Times count from the start of the file. Every word has a confidence (the geometric mean of its tokens' confidences). Diarization and vocabulary are not supported.
+
+Languages: `bg`, `cs`, `da`, `de`, `el`, `en`, `es`, `et`, `fi`, `fr`, `hr`, `hu`, `it`, `lt`, `lv`, `mt`, `nl`, `pl`, `pt`, `ro`, `ru`, `sk`, `sl`, `sv`, `uk`. The model does not report the language it heard, so pass `language` in the request: without it the job's `language` is `null`, and Premiere shows an unknown language (`??-??`).
+
+Licences: the weights are CC-BY-4.0 (credit NVIDIA); parakeet-mlx is Apache-2.0.
+
+Options, in `backend_kwargs`:
+
+- `max_piece_s` (default 120): the longest piece sent to the model, in seconds.
+- `vad` (default `silero`): the VAD that finds silences, any VAD of the `stt` server's components (e.g. `energy`).
+- `dtype` (default `bfloat16`): `bfloat16`, `float16` or `float32`.
+
 ### `stub`
 
-The default, for now: for tests and for building clients without a model. It ignores the audio (which is still decoded) and returns the same 6-second conversation, four segments with two speakers taking turns, scaled down to fit a shorter file. It declares every capability and the languages `en`, `de`, `fr` and `es`. Options, in `backend_kwargs`:
+The default off macOS: for tests and for building clients without a model. It ignores the audio (which is still decoded) and returns the same 6-second conversation, four segments with two speakers taking turns, scaled down to fit a shorter file. It declares every capability and the languages `en`, `de`, `fr` and `es`. Options, in `backend_kwargs`:
 
 - `step_delay_s` (default 0): seconds to wait between segments.
 - `fail_load`: a message; the load then fails with it.

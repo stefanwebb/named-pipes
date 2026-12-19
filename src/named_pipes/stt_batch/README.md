@@ -36,7 +36,7 @@ Every output file's path is added to the job's `outputs` before it is opened, so
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `name` | `str` | `"stt-batch"` | Tool name; the pipe is `/tmp/tool-{name}` |
-| `backend` | `str` | `"stub"` | Recognition backend (see `backends.BACKENDS`) |
+| `backend` | `str` | `"parakeet"` on macOS, `"stub"` elsewhere | Recognition backend (see `backends.BACKENDS`) |
 | `model` | `str \| None` | `None` | Model id; `None` for the backend's default |
 | `backend_kwargs` | `dict` | `{}` | Options for the backend |
 | `out_dir` | `str \| None` | `None` | Absolute folder for the files; `None` for `tool-{name}.out/<job_id>/` beside the pipe |
@@ -60,7 +60,9 @@ An unknown `backend` or a relative `out_dir` fails validation.
 
 A backend subclasses `STTBatchBackend`: constructed with `(model, options)`, it declares its `Capabilities` (`diarization`, `vocabulary`, `confidence`, `language_detection`), `license`, `runtime`, `description`, `default_model` and `languages`, and implements `load()` and `transcribe(audio, duration_s, options, ctx)`. It sends results only through the `JobContext`: `progress`, `segment`, `failed` and `language`, checking `ctx.cancel_event` between steps. The server checks every segment (in order, non-negative times, word times for every segment), nulls confidence the backend lacks, and maps speaker labels to `S1`, `S2`, … in order of first appearance.
 
-`StubBackend` (`stub`) returns a fixed 6 s conversation with two speakers for any file, for tests and client development. Options: `step_delay_s`, `fail_load`, `capabilities`, `fail_span`, `no_speech` and `fail_all`.
+`ParakeetBackend` (`parakeet`, the default on macOS) runs NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx` on Apple silicon. `plan_pieces` (`pieces.py`) cuts the file at silences into pieces of at most `max_piece_s` (VAD run once, replayed into `plan_chunks`); pieces without speech are skipped, and each other piece gets one model pass, its times shifted to count from the start of the file. Options: `max_piece_s`, `vad` and `dtype`.
+
+`StubBackend` (`stub`, the default elsewhere) returns a fixed 6 s conversation with two speakers for any file, for tests and client development. Options: `step_delay_s`, `fail_load`, `capabilities`, `fail_span`, `no_speech` and `fail_all`.
 
 ## Launching
 
