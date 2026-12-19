@@ -11,6 +11,7 @@ FIFOs, stub backend, WAV files written with soundfile (no ffmpeg needed:
 find_ffmpeg is patched out unless a test asks for it).
 """
 
+import importlib.util
 import itertools
 import json
 import os
@@ -341,12 +342,25 @@ def test_languages_match_by_full_code_or_first_subtag(stt_batch, talk, tmp_path)
     assert server.wait_idle(5)
 
 
-def test_diarize_is_refused_without_diarization(stt_batch, talk):
+@pytest.fixture
+def no_pyannote(monkeypatch):
+    """Report pyannote.audio as not installed."""
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: None if name == "pyannote.audio" else find_spec(name, *a),
+    )
+
+
+def test_diarize_is_refused_without_diarization(stt_batch, talk, no_pyannote):
     server = stt_batch(capabilities={"diarization": False})
+    assert server.config.diarizer == "pyannote"
     with ToolClient(server.name) as client:
         reply = _transcribe(client, path=talk, diarize=True)
     assert reply["event"] == "error"
     assert "'stub'" in reply["message"]
+    assert 'pip install "named-pipes[diarize]"' in reply["message"]
 
 
 def test_vocabulary_without_the_capability_is_ignored_with_a_warning(stt_batch, talk):

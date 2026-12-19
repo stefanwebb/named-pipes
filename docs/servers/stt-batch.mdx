@@ -40,10 +40,10 @@ with STTBatchServer(STTBatchConfig(out_dir="/abs/captions")) as server:
   A code such as `en` or `pt-BR`. It must be one the backend lists in `list_components`, or a regional form of one (`en-GB` for `en`). Default: the backend detects it.
 </ParamField>
 <ParamField body="diarize" type="bool" default="false">
-  Label who speaks when. Refused by a backend without diarization.
+  Label who speaks when. A backend without diarization, such as `parakeet`, uses the server's [diarizer](#speaker-labels) first; the request is refused only when that diarizer is not installed.
 </ParamField>
 <ParamField body="num_speakers" type="int">
-  How many speakers there are, if known. Ignored, with a warning, without `diarize: true`.
+  How many speakers there are, if known; passed to the diarizer. Ignored, with a warning, without `diarize: true`.
 </ParamField>
 <ParamField body="vocabulary" type="list[str]">
   Words and names to expect. Ignored, with a warning, by a backend that takes no vocabulary.
@@ -55,7 +55,7 @@ with STTBatchServer(STTBatchConfig(out_dir="/abs/captions")) as server:
   Absolute folder for the files. Default: the server's `out_dir`, else `tool-NAME.out/JOB_ID/` beside its pipe, in `/tmp`.
 </ParamField>
 
-Answered at once with `job_queued {job_id, position, warnings}`. A request that can't be served gets `error {message}` and makes no job: a bad path or `out_dir`, a malformed or unsupported language, `diarize` with a backend that can't, a `num_speakers` below 1, an unknown output, or an output file that exists or that another queued job will write.
+Answered at once with `job_queued {job_id, position, warnings}`. A request that can't be served gets `error {message}` and makes no job: a bad path or `out_dir`, a malformed or unsupported language, `diarize` with a backend that can't when the diarizer is not installed (the message gives `pip install "named-pipes[diarize]"`), a `num_speakers` below 1, an unknown output, or an output file that exists or that another queued job will write.
 
 ### `render` — write the files again from an edited transcript
 
@@ -81,16 +81,16 @@ Edit only a segment's `text`; its `words` are rebuilt from it when they no longe
 
 Without `overwrite`, new speaker names are only in the files written, and `warnings` says they were not saved in the transcript.
 
-### `list_components` — the backends
+### `list_components` — the backends and diarizers
 
-`components {components: {backend: {NAME: {description, license, runtime, default_model, capabilities, languages}}}}`, where `capabilities` holds `diarization`, `vocabulary`, `confidence` and `language_detection`, and an empty `languages` list means any language.
+`components {components: {backend: {NAME: {description, license, runtime, default_model, capabilities, languages}}, diarizer: {NAME: {description, license, runtime, default_model}}}}`, where `capabilities` holds `diarization`, `vocabulary`, `confidence` and `language_detection`, and an empty `languages` list means any language. `diarizer` lists `pyannote` and `stub`, the diarizers that label speakers for a backend without diarization.
 
 ## Job events
 
 | Event | Fields | When |
 |---|---|---|
 | `job_started` | `job_id`, `backend`, `duration_s` | The job begins; `duration_s` is the file's length, `null` if unknown |
-| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `decoding`, then `transcribing`, then `writing` |
+| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `decoding`, then `diarizing` (only when the server labels speakers itself), then `transcribing`, then `writing` |
 | `segment` | `job_id`, `id`, `start`, `end`, `text`, `language`, `speaker`, `words` | One per segment, in time order |
 | `job_done` | `job_id`, `files`, `result`, `seconds`, `rtf` | The files are written |
 
@@ -153,6 +153,12 @@ For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `t
 <ParamField body="backend_kwargs" type="dict" default="{}">
   Options for the backend.
 </ParamField>
+<ParamField body="diarizer" type="str" default="pyannote">
+  The diarizer that labels speakers for a backend without diarization: `pyannote` or `stub`. See [Speaker labels](#speaker-labels).
+</ParamField>
+<ParamField body="diarizer_kwargs" type="dict" default="{}">
+  Options for the diarizer.
+</ParamField>
 <ParamField body="out_dir" type="str | None" default="None">
   Absolute folder for the files when a request names none.
 </ParamField>
@@ -170,7 +176,7 @@ For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `t
 
 | Backend | Licence | Notes |
 |---|---|---|
-| `parakeet` | CC-BY-4.0 weights (credit NVIDIA); parakeet-mlx Apache-2.0 | The default on macOS. NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx`, on Apple silicon only. 25 European languages, word confidences, no diarization or vocabulary |
+| `parakeet` | CC-BY-4.0 weights (credit NVIDIA); parakeet-mlx Apache-2.0 | The default on macOS. NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx`, on Apple silicon only. 25 European languages, word confidences, no vocabulary; no diarization of its own, so the [diarizer](#speaker-labels) labels speakers |
 | `stub` | Apache-2.0 | The default off macOS. For tests and client development. Ignores the audio (which is still decoded) and returns a fixed 6 s conversation, four segments with two speakers, scaled to fit a shorter file. Declares every capability and the languages `en`, `de`, `fr` and `es` |
 
 ### `parakeet`
@@ -192,6 +198,31 @@ Its options, in `backend_kwargs`: `max_piece_s` (the longest piece sent to the m
 ### `stub`
 
 The stub's options, in `backend_kwargs`: `step_delay_s` (seconds between segments), `fail_load` (the load fails with this message), `capabilities` (overrides such as `{"diarization": false}`), `fail_span` (the second segment's span fails), `no_speech` (nothing is found) and `fail_all` (every span fails).
+
+## Speaker labels
+
+A backend that can't tell speakers apart, such as `parakeet`, still takes `diarize: true`: the server first runs a diarizer, by default pyannote's [`speaker-diarization-community-1`](https://huggingface.co/pyannote/speaker-diarization-community-1), on the whole file, in a child process that ends before transcription starts, so its PyTorch memory is returned. Each word then gets the speaker whose turn it falls in, and a segment is split where the speaker changes. Speakers are numbered `S1`, `S2`, … in the order they first speak. `num_speakers`, if given, is passed to the diarizer.
+
+The job shows a `diarizing` stage between `decoding` and `transcribing`, with `progress` only when it starts and when it ends, so expect a wait before the first segment. If the diarizer finds no speakers, the job goes on with `speaker: null` and a warning.
+
+<Steps>
+  <Step title="Install it">
+    `pip install "named-pipes[diarize]"`. It brings PyTorch, so it is not part of `stt-batch` or `all`.
+  </Step>
+  <Step title="Accept the model's terms">
+    The model is gated: sign in to Hugging Face, open [its page](https://huggingface.co/pyannote/speaker-diarization-community-1) and accept the terms.
+  </Step>
+  <Step title="Log in">
+    Run `hf auth login`, or set the `HF_TOKEN` environment variable for the server. The token is never sent in a request and never appears in an event or a log.
+  </Step>
+</Steps>
+
+Without access the job fails before transcribing, with a message giving the model's page and `hf auth login`. Any other diarizer failure fails the job with `diarization failed: …`.
+
+Options, in `diarizer_kwargs`:
+
+- `pyannote`: `model` (default `pyannote/speaker-diarization-community-1`) and `device` (default `cpu`, passed to `torch.device`; `mps` is untested).
+- `stub`, for tests: `turns` (`[[start, end, label], …]`, default the stub backend's four turns), `delay_s` (seconds the child waits), `fail` (a message the child raises), `fail_access` (fail as pyannote does without access, for `model` if given) and `record` (an absolute path; the child writes `{"pid", "num_speakers"}` there as JSON).
 
 ## States
 
