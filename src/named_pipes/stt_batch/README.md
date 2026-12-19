@@ -27,7 +27,7 @@ LOADING → IDLE ⇄ TRANSCRIBING
         → ERROR
 ```
 
-Every output file's path is added to the job's `outputs` before it is opened, so a job that fails or is cancelled, even while writing, leaves no files.
+Each output file is created exclusively and its path added to the job's `outputs` as soon as it exists. A job that fails or is cancelled, even while writing, leaves no files, and a file that appears at an output path after the job was queued fails the job and is left untouched.
 
 ---
 
