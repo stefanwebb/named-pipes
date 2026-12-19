@@ -279,12 +279,20 @@ def cues(
     max_chars: int = 42,
     max_s: float = 5.0,
     max_gap_s: float = 0.8,
+    *,
+    speakers: list[str | None] | None = None,
 ) -> list[tuple[float, float, str]]:
     """Group words into subtitle cues, breaking at sentence ends, long gaps,
-    ``max_chars`` and ``max_s``."""
+    ``max_chars`` and ``max_s``.
+
+    With ``speakers`` (one per word), a cue also breaks where the speaker
+    changes.
+    """
+    if speakers is not None and len(speakers) != len(words):
+        raise ValueError(f"speakers has {len(speakers)} entries for {len(words)} words")
     out: list[tuple[float, float, str]] = []
     cur: list[WordTiming] = []
-    for w in words:
+    for i, w in enumerate(words):
         if cur:
             text = " ".join(x.word for x in cur)
             if (
@@ -292,6 +300,7 @@ def cues(
                 or w.end - cur[0].start > max_s
                 or w.start - cur[-1].end > max_gap_s
                 or cur[-1].word[-1:] in ".?!"
+                or (speakers is not None and speakers[i] != speakers[i - 1])
             ):
                 out.append((cur[0].start, cur[-1].end, text))
                 cur = []
@@ -299,6 +308,19 @@ def cues(
     if cur:
         out.append((cur[0].start, cur[-1].end, " ".join(x.word for x in cur)))
     return out
+
+
+def subtitles(cue_list: list[tuple[float, float, str]], fmt: str) -> str:
+    """Render *cue_list* as ``srt`` (numbered blocks) or ``vtt``."""
+    if fmt not in ("srt", "vtt"):
+        raise ValueError(f"unknown subtitle format {fmt!r}; use srt or vtt")
+    lines = ["WEBVTT", ""] if fmt == "vtt" else []
+    sep = "." if fmt == "vtt" else ","
+    for i, (a, b, text) in enumerate(cue_list, 1):
+        if fmt == "srt":
+            lines.append(str(i))
+        lines += [f"{_ts(a, sep)} --> {_ts(b, sep)}", text, ""]
+    return "\n".join(lines)
 
 
 def format_result(result: AlignResult, fmt: str, file_id: str = "audio") -> str:
@@ -332,11 +354,5 @@ def format_result(result: AlignResult, fmt: str, file_id: str = "audio") -> str:
             f"{file_id} 1 {w.start:.3f} {w.end - w.start:.3f} {w.word}\n" for w in words
         )
     if fmt in ("srt", "vtt"):
-        lines = ["WEBVTT", ""] if fmt == "vtt" else []
-        sep = "." if fmt == "vtt" else ","
-        for i, (a, b, text) in enumerate(cues(words), 1):
-            if fmt == "srt":
-                lines.append(str(i))
-            lines += [f"{_ts(a, sep)} --> {_ts(b, sep)}", text, ""]
-        return "\n".join(lines)
+        return subtitles(cues(words), fmt)
     raise ValueError(f"unknown format {fmt!r}; use json, srt, vtt, ctm or tsv")
