@@ -42,11 +42,12 @@ Each job has a lock that is held while its events are sent and while it is cance
 | `model` | `str \| None` | `None` | Model id; `None` for the backend's default |
 | `backend_kwargs` | `dict` | `{}` | Options for the backend |
 | `out_dir` | `str \| None` | `None` | Absolute folder for MIDI files; `None` for `tool-{name}.out/<job_id>/` beside the pipe (`paths.job_output_dir`), in `/tmp` by default: set it for anything worth keeping |
+| `max_active_per_pid` | `int \| None` | `None` | Most queued and running jobs one client pid may have; a `transcribe` over it is refused with `error`. `None`: no limit. The pid is what the client claims, so this stops a careless client, not a hostile one |
 | `description` | `str` | `"🎼 Audio-to-MIDI transcription server over a named pipe."` | Returned by `get_description` |
 | `help_text` | `str \| None` | `None` | Overrides `HELP.md` for `get_help` |
 | `verbose` | `bool` | `True` | Log commands and events to stdout |
 
-An unknown `backend` or a relative `out_dir` fails validation.
+An unknown `backend`, a relative `out_dir` or a `max_active_per_pid` below 1 fails validation.
 
 ---
 
