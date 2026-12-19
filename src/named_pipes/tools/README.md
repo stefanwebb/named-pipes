@@ -121,6 +121,8 @@ with ToolClient("myservice") as client:  # listen() + subscribe() on enter
 
 The job queue any job server shares (the `jobs` interface): `add` and `submit` a `Job` to run on the server's `ModelWorker`, `send`/`progress`/`done`/`fail` its events, and `register()` the `cancel`, `list_jobs` and `get_job` handlers. Jobs outlive their client, any client may cancel any job, the last 100 finished jobs are remembered, and the files of a failed or cancelled job are removed.
 
+`JobQueue(server, worker, max_active_per_pid=n)` caps how many queued and running jobs one client pid may have; the default, `None`, is no limit, and a value below 1 raises `ValueError`. Over the cap, `add` returns the message `this client already has n queued or running jobs (the limit is n); wait for one to finish or cancel one` instead of a position, before its `check` runs, and the server answers it with `error` like any other refusal. Done, failed and cancelled jobs do not count, so a finished or cancelled job frees a slot. The pid is whatever the client puts in its messages, so the cap stops a careless client, not a hostile one.
+
 ---
 
 ### `ToolState`

@@ -53,7 +53,7 @@ The server implements two interfaces: `amt` (`transcribe`, `list_components`, an
 
 `position` counts the jobs ahead of this one, the running job included. A job sent while the model loads waits for it.
 
-A request that cannot be served is answered with `error` and no `job_id`, and makes no job: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `instruments` is not a list of strings or names one the backend does not know; or the output file already exists, or another queued or running job will write it.
+A request that cannot be served is answered with `error` and no `job_id`, and makes no job: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `instruments` is not a list of strings or names one the backend does not know; the output file already exists, or another queued or running job will write it; or this client already has the limit of queued or running jobs (the config's `max_active_per_pid`, unset by default).
 
 ### `cancel` — cancel any job
 
@@ -146,6 +146,9 @@ The file is a type-1 MIDI file with one track per transcribed track, each named 
 </ParamField>
 <ParamField body="out_dir" type="str | None" default="None">
   Absolute folder for MIDI files when a request names none.
+</ParamField>
+<ParamField body="max_active_per_pid" type="int | None" default="None">
+  Most queued and running jobs one client pid may have; a `transcribe` over it is refused with `error`. `None` is no limit; a value below 1 is refused when the config is checked. Finished and cancelled jobs do not count. The pid is whatever the client claims, so the cap stops a careless client, not a hostile one.
 </ParamField>
 <ParamField body="description" type="str">
   One-line description returned by `get_description`.
