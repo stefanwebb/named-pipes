@@ -20,7 +20,7 @@ Pipe: `/tmp/tool-stt-batch`
 | `get_interface` | `{"pid": <int>, "cmd": "get_interface", "name": "stt-batch"}` | `{"event": "interface", "interface": {...}}` |
 | `get_description` | `{"pid": <int>, "cmd": "get_description"}` | `{"event": "description", "description": "<one-line description>"}` |
 | `get_help` | `{"pid": <int>, "cmd": "get_help"}` | `{"event": "help", "help": "<this text>"}` |
-| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "backend": ..., "model": ..., "backend_kwargs": ..., "out_dir": ...}` |
+| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "backend": ..., "model": ..., "backend_kwargs": ..., "diarizer": ..., "diarizer_kwargs": ..., "out_dir": ...}` |
 | `stop` | `{"pid": <int>, "cmd": "stop"}` | `{"event": "state_changed", "state": "stopping"}` broadcast to all subscribers, then server exits |
 
 ## STT-batch commands
@@ -33,23 +33,23 @@ Pipe: `/tmp/tool-stt-batch`
 
 - `path` (required): the file's **absolute** path. The server's working directory is not the client's, so a relative path is refused, never resolved.
 - `language` (optional): a code such as `en` or `pt-BR`. It must be one the backend lists in `list_components`, or a regional form of one (`en-GB` for `en`); an empty list means any. Default: the backend detects it.
-- `diarize` (optional, default `false`): label who speaks when. Refused by a backend without diarization.
-- `num_speakers` (optional): a whole number of speakers, at least 1, if known. Ignored, with a warning, without `diarize: true`.
+- `diarize` (optional, default `false`): label who speaks when. A backend without diarization (such as `parakeet`) uses the server's diarizer first (see **Speaker labels**); refused only when that diarizer is not installed.
+- `num_speakers` (optional): a whole number of speakers, at least 1, if known; passed to the diarizer. Ignored, with a warning, without `diarize: true`.
 - `vocabulary` (optional): a list of words and names to expect. Ignored, with a warning, by a backend that takes no vocabulary. An empty list is the same as none.
 - `outputs` (optional, default all): any of `json`, `premiere`, `srt`, `vtt` and `txt`. `json` is always written.
 - `out_dir` (optional): an absolute folder for the files.
 
 Answered at once with `{"event": "job_queued", "job_id": "<hex>", "position": 0, "warnings": []}`. `warnings` lists the parts of the request that were ignored.
 
-A request that cannot be served gets `{"event": "error", "message": "..."}` with no `job_id`, and no job is made: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `language` is malformed or not supported; `diarize` is not a bool or the backend has no diarization; `num_speakers` is not a whole number of at least 1; `vocabulary` or `outputs` is not a list of strings; `outputs` names an unknown format; or an output file already exists or another queued or running job will write it.
+A request that cannot be served gets `{"event": "error", "message": "..."}` with no `job_id`, and no job is made: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `language` is malformed or not supported; `diarize` is not a bool, or the backend has no diarization and the configured diarizer is not installed (the message gives `pip install "named-pipes[diarize]"`); `num_speakers` is not a whole number of at least 1; `vocabulary` or `outputs` is not a list of strings; `outputs` names an unknown format; or an output file already exists or another queued or running job will write it.
 
-### `list_components` — the backends
+### `list_components` — the backends and diarizers
 
 ```json
-{"event": "components", "components": {"backend": {"parakeet": {"description": "...", "license": "CC-BY-4.0 weights (credit NVIDIA); parakeet-mlx Apache-2.0", "runtime": "mlx", "default_model": "mlx-community/parakeet-tdt-0.6b-v3", "capabilities": {"diarization": false, "vocabulary": false, "confidence": true, "language_detection": false}, "languages": ["bg", "cs", "...", "uk"]}, "stub": {"description": "...", "license": "Apache-2.0", "runtime": "python", "default_model": null, "capabilities": {"diarization": true, "vocabulary": true, "confidence": true, "language_detection": true}, "languages": ["en", "de", "fr", "es"]}}}}
+{"event": "components", "components": {"diarizer": {"pyannote": {"description": "...", "license": "CC-BY-4.0 weights (gated on Hugging Face); pyannote.audio MIT", "runtime": "torch", "default_model": "pyannote/speaker-diarization-community-1"}, "stub": {"description": "...", "license": "Apache-2.0", "runtime": "python", "default_model": null}}, "backend": {"parakeet": {"description": "...", "license": "CC-BY-4.0 weights (credit NVIDIA); parakeet-mlx Apache-2.0", "runtime": "mlx", "default_model": "mlx-community/parakeet-tdt-0.6b-v3", "capabilities": {"diarization": false, "vocabulary": false, "confidence": true, "language_detection": false}, "languages": ["bg", "cs", "...", "uk"]}, "stub": {"description": "...", "license": "Apache-2.0", "runtime": "python", "default_model": null, "capabilities": {"diarization": true, "vocabulary": true, "confidence": true, "language_detection": true}, "languages": ["en", "de", "fr", "es"]}}}}
 ```
 
-An empty `languages` list means the backend takes any language.
+An empty `languages` list means the backend takes any language. `diarizer` lists the diarizers that label speakers for a backend without diarization.
 
 ## Job commands (the `jobs` interface)
 
@@ -62,7 +62,7 @@ Sent only to the client that sent the job, each with its `job_id` and the reques
 | Event | Fields | When |
 |---|---|---|
 | `job_started` | `job_id`, `backend`, `duration_s` (the file's length, `null` if unknown) | The job begins |
-| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `stage` is `decoding` while the file is read, `transcribing` while the backend runs, then `writing` |
+| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `stage` is `decoding` while the file is read, `diarizing` while the server's diarizer runs (only with `diarize` on a backend without diarization; sent when it starts and when it ends), `transcribing` while the backend runs, then `writing` |
 | `segment` | `job_id`, `id`, `start`, `end`, `text`, `language`, `speaker`, `words` | One per segment, in time order, during `transcribing` |
 | `job_done` | `job_id`, `files`, `result`, `seconds`, `rtf` | The files are written |
 
@@ -103,6 +103,23 @@ The folder is the request's `out_dir`, else the server's `out_dir`, else `<pipe 
 
 With `ffmpeg` and `ffprobe` installed, any audio or video file they read works: the server picks the audio track, decodes it straight to 16 kHz mono through a pipe (no temporary file), and keeps a late-starting audio track's offset as leading silence, so every time counts from the start of the file. Without ffmpeg, only what `soundfile` opens (WAV, FLAC, Ogg, …) works; anything else fails with a message saying to install ffmpeg (`brew install ffmpeg`, `apt install ffmpeg`).
 
+## Speaker labels
+
+A backend that cannot tell speakers apart, such as `parakeet`, still takes `diarize: true`: the server first runs a diarizer on the whole file, in a child process that ends before transcription starts. Each word then gets the speaker whose turn holds its midpoint, and a segment is split where the speaker changes. Speakers are numbered `S1`, `S2`, … in the order they first speak. `num_speakers`, if given, is passed to the diarizer. The job shows a `diarizing` stage between `decoding` and `transcribing`, so expect a wait before the first segment. If the diarizer finds no speakers, the job goes on with `speaker: null` and a warning.
+
+The default diarizer, `pyannote`, runs `pyannote/speaker-diarization-community-1`:
+
+1. Install it: `pip install "named-pipes[diarize]"` (it brings PyTorch, so it is not in `stt-batch` or `all`).
+2. Accept the model's terms on its page, https://huggingface.co/pyannote/speaker-diarization-community-1, signed in to Hugging Face.
+3. Log in with `hf auth login`, or set the `HF_TOKEN` environment variable for the server. The token is never a request field and never appears in an event or a log.
+
+Without access the job fails before transcribing, with a message giving the model's page and `hf auth login`. Any other diarizer failure fails the job with `diarization failed: …`.
+
+Config (`STTBatchConfig`): `diarizer` (`pyannote`, the default, or `stub`) and `diarizer_kwargs`, both reported by `get_config`.
+
+- `pyannote` options: `model` (default `pyannote/speaker-diarization-community-1`) and `device` (default `cpu`, passed to `torch.device`; `mps` is untested).
+- `stub` options, for tests: `turns` (`[[start, end, label], ...]`, default the stub backend's four turns), `delay_s` (seconds the child waits), `fail` (a message the child raises), `fail_access` (fail as pyannote does without access, for `model` if given) and `record` (an absolute path; the child writes `{"pid", "num_speakers"}` there as JSON).
+
 ## Backends
 
 The `backend` default is `parakeet` on macOS, `stub` elsewhere.
@@ -111,7 +128,7 @@ The `backend` default is `parakeet` on macOS, `stub` elsewhere.
 
 NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx`, the default on macOS. It needs macOS on Apple silicon; install it with `pip install "named-pipes[stt-batch]"`. The first run downloads the weights (~2.5 GB) from Hugging Face (`mlx-community/parakeet-tdt-0.6b-v3`; `model` may name another parakeet-mlx model, such as the English-only `mlx-community/parakeet-tdt-0.6b-v2`).
 
-The file is cut at silences into pieces of at most 120 s; each piece with speech gets one offline pass, and pieces with no speech are skipped. A piece the model fails on is reported in `result.failed` and the job goes on. Times count from the start of the file. Every word has a confidence (the geometric mean of its tokens' confidences). Diarization and vocabulary are not supported.
+The file is cut at silences into pieces of at most 120 s; each piece with speech gets one offline pass, and pieces with no speech are skipped. A piece the model fails on is reported in `result.failed` and the job goes on. Times count from the start of the file. Every word has a confidence (the geometric mean of its tokens' confidences). It has no diarization of its own (with `diarize: true` the server's diarizer labels speakers, see **Speaker labels**) and takes no vocabulary.
 
 Languages: `bg`, `cs`, `da`, `de`, `el`, `en`, `es`, `et`, `fi`, `fr`, `hr`, `hu`, `it`, `lt`, `lv`, `mt`, `nl`, `pl`, `pt`, `ro`, `ru`, `sk`, `sl`, `sv`, `uk`. The model does not report the language it heard, so pass `language` in the request: without it the job's `language` is `null`, and Premiere shows an unknown language (`??-??`).
 
