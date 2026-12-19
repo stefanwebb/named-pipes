@@ -43,6 +43,34 @@ Answered at once with `{"event": "job_queued", "job_id": "<hex>", "position": 0,
 
 A request that cannot be served gets `{"event": "error", "message": "..."}` with no `job_id`, and no job is made: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `language` is malformed or not supported; `diarize` is not a bool or the backend has no diarization; `num_speakers` is not a whole number of at least 1; `vocabulary` or `outputs` is not a list of strings; `outputs` names an unknown format; or an output file already exists or another queued or running job will write it.
 
+### `render` — write the files again from an edited transcript
+
+```json
+{"pid": 12345, "cmd": "render", "transcript": "/abs/captions/talk.json", "outputs": ["premiere", "srt", "txt"], "speaker_names": {"S1": "Ada"}, "overwrite": true}
+```
+
+- `transcript` (required): the **absolute** path of a JSON transcript this server wrote (`"format": "named-pipes/stt-batch"`, `"version": 1`).
+- `outputs` (required): a non-empty list of `json`, `premiere`, `srt`, `vtt` and `txt`.
+- `speaker_names` (optional): new names by speaker id, e.g. `{"S1": "Ada"}`. Every id must be one of the transcript's `speakers`; names must not be empty.
+- `out_dir` (optional): an absolute folder for the files. Default: the transcript's folder. Files are named after the transcript: `talk.json` gives `talk.srt`, `talk.premiere.json`, and so on.
+- `overwrite` (optional, default `false`): replace existing files, and save new speaker names and rebuilt words in the transcript itself. Without it, an existing output file is refused, and the transcript is never changed.
+
+Answered at once with `{"event": "rendered", "files": {"premiere": "/abs/captions/talk.premiere.json", ...}, "warnings": []}`, straight from the server: no job is queued and no model is used, so `render` answers while a job runs, while the model loads and after it failed to load.
+
+Edit only a segment's `text`. When its `words` no longer spell it, they are rebuilt from it: words still there keep their times, a changed word takes the time of the word it replaces, an added word fills the gap between its neighbours, and a removed word is dropped. New words have a `null` confidence. A segment whose text is emptied is left out of every file but the JSON. Times are never edited by hand: those in the JSON are used as they are.
+
+Each file is written to a temporary file in its folder, then moved into place, so a file is written whole or not at all. Without `overwrite` a file that appears in the meantime is never replaced.
+
+A request that cannot be served gets `{"event": "error", "message": "..."}` and nothing is written: `transcript` is not absolute, not a readable file, not JSON, not an stt-batch transcript or not version 1, or a field is malformed (the message names it, e.g. `segments[3].words[1].start must be a number`); `outputs` is missing, empty or names an unknown format; `out_dir` is not absolute; `overwrite` is not a bool; `speaker_names` is not a map of ids to names or names an unknown id; an output file exists without `overwrite`; or an output file (or, with `overwrite`, the transcript) is in use by a queued or running job. If a write fails part-way, the message names the file and lists those already written.
+
+Without `overwrite`, `warnings` notes that new speaker names were not saved in the transcript.
+
+#### Correcting a transcript
+
+1. Transcribe: `{"cmd": "transcribe", "path": "/abs/talk.mp4", "diarize": true, "out_dir": "/abs/captions"}`. Keep `talk.json`; every other file is made from it.
+2. Open `/abs/captions/talk.json` and fix a misheard word in a segment's `text`, e.g. `"Hello and welcome."` to `"Hello and goodbye."`. Leave `words` alone.
+3. Render again, naming `S1`: `{"cmd": "render", "transcript": "/abs/captions/talk.json", "outputs": ["premiere", "srt", "txt"], "speaker_names": {"S1": "Ada"}, "overwrite": true}`. The files and the transcript are replaced; import `talk.premiere.json` again.
+
 ### `list_components` — the backends
 
 ```json
@@ -92,7 +120,7 @@ A job that fails ends with `{"event": "error", "job_id": "<hex>", "message": "..
 
 ## Files
 
-The folder is the request's `out_dir`, else the server's `out_dir`, else `<pipe dir>/tool-<name>.out/<job_id>/` (in `/tmp` by default, which the system may clear). The files are named after the input: for `talk.mp4`, `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `talk.txt`. An existing file is never overwritten.
+The folder is the request's `out_dir`, else the server's `out_dir`, else `<pipe dir>/tool-<name>.out/<job_id>/` (in `/tmp` by default, which the system may clear). The files are named after the input: for `talk.mp4`, `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `talk.txt`. A job never overwrites an existing file; only `render` with `overwrite` does.
 
 - `json`: `{"format": "named-pipes/stt-batch", "version": 1, "source", "duration_s", "backend", "model", "language", "speakers", "segments", "failed"}`. Every other file is rendered from it alone.
 - `premiere`: Premiere Pro's static transcript (Text panel → Import → Import Static Transcript). Languages map to Premiere's list (`en` → `en-us`, `pt` → `pt-br`); anything else is `??-??`. A null confidence is written as 1.0. Without diarization, every segment belongs to one `Speaker 1`.
