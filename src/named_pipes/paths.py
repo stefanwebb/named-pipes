@@ -91,8 +91,8 @@ def ring_path(tool: str, stream: str = "playback") -> str:
     return f"{tool_pipe_path(tool)}.{stream}.ring"
 
 
-def amt_output_dir(tool: str, job_id: str) -> str:
-    """Default folder for the MIDI file of AMT job *job_id*: ``tool-NAME.out/JOB``.
+def job_output_dir(tool: str, job_id: str) -> str:
+    """Default output folder of job *job_id* on any job server: ``tool-NAME.out/JOB``.
 
     A folder, not a FIFO, so pipe discovery (``cpipe --list``) and
     orphaned-FIFO cleanup ignore it.

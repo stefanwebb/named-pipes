@@ -10,6 +10,7 @@ clients that leave, and the MIDI file it writes. Real FIFOs, stub backend.
 """
 
 import itertools
+import logging
 import os
 import sys
 import threading
@@ -29,7 +30,7 @@ from named_pipes.amt.backends import (
     TranscribeOptions,
 )
 from named_pipes.app import cli
-from named_pipes.paths import amt_output_dir
+from named_pipes.paths import job_output_dir
 from named_pipes.tools.client import ToolClient
 
 mido = pytest.importorskip("mido")
@@ -179,7 +180,7 @@ def test_a_job_sends_its_events_in_order_and_writes_the_midi_file(amt, song):
         assert queued["position"] == 0
         assert queued["warnings"] == []
         job_id = queued["job_id"]
-        done = events.wait_for("transcribed", job_id)
+        done = events.wait_for("job_done", job_id)
 
     assert events.names(job_id) == [
         "job_started",
@@ -189,7 +190,7 @@ def test_a_job_sends_its_events_in_order_and_writes_the_midi_file(amt, song):
         "progress",
         "notes",
         "progress",
-        "transcribed",
+        "job_done",
     ]
     assert {m["req_id"] for m in events.of(job_id)} == {queued["req_id"]}
     started = events.wait_for("job_started", job_id)
@@ -210,12 +211,16 @@ def test_a_job_sends_its_events_in_order_and_writes_the_midi_file(amt, song):
         (2.0, 4.0),
         (4.0, 4.0),
     ]
+    assert {m["stage"] for m in progress} == {"transcribing"}
 
-    assert done["n_notes"] == 8
+    assert done["result"] == {"n_notes": sum(len(n) for _, _, n in STUB_BATCHES)}
     assert done["rtf"] == pytest.approx(done["seconds"] / 4.0)
-    assert os.path.dirname(done["midi"]) == amt_output_dir(server.name, job_id)
-    assert os.path.basename(done["midi"]) == "song.mid"
-    piano, drums = _note_ons(done["midi"])
+    midi = done["files"]["midi"]
+    assert set(done["files"]) == {"midi"}
+    assert os.path.isfile(midi)
+    assert os.path.dirname(midi) == job_output_dir(server.name, job_id)
+    assert os.path.basename(midi) == "song.mid"
+    piano, drums = _note_ons(midi)
     assert 9 not in {channel for channel, _, _ in piano}
     assert {channel for channel, _, _ in drums} == {9}
     assert [(n, v) for _, n, v in piano] == [(60, 90), (64, 80), (67, 85), (72, 70)]
@@ -237,10 +242,10 @@ def test_jobs_run_one_at_a_time_in_order(amt, song):
         ]
         assert {j["pid"] for j in jobs} == {os.getpid()}
         assert {j["path"] for j in jobs} == {song}
-        events.wait_for("transcribed", second["job_id"])
+        events.wait_for("job_done", second["job_id"])
         order = [(m["event"], m.get("job_id")) for m in events.items]
     assert order.index(("job_started", second["job_id"])) > order.index(
-        ("transcribed", first)
+        ("job_done", first)
     )
 
 
@@ -261,7 +266,7 @@ def test_a_job_sent_while_the_model_loads_waits_for_it(tmp_path, monkeypatch, so
             queued = _transcribe(client, path=song)
             assert queued["event"] == "job_queued"
             gate.set()
-            events.wait_for("transcribed", queued["job_id"])
+            events.wait_for("job_done", queued["job_id"])
 
 
 # ---------------------------------------------------------------------------
@@ -278,7 +283,7 @@ def test_a_queued_job_that_is_cancelled_never_starts(amt, song):
         reply = client.request("cancel", job_id=second)
         assert reply["event"] == "cancelled"
         assert reply["job_id"] == second
-        events.wait_for("transcribed", first)
+        events.wait_for("job_done", first)
         assert server.wait_idle(5)
     assert events.names(second) == ["cancelled"]
 
@@ -293,26 +298,51 @@ def test_a_running_job_that_is_cancelled_sends_nothing_more(amt, song):
         assert server.wait_idle(2)
         assert client.request("get_state")["state"] == "idle"
     assert events.names(job_id)[-1] == "cancelled"
-    assert not {"transcribed", "error", "notes"} & set(events.names(job_id))
-    assert _mid_files(amt_output_dir(server.name, job_id)) == []
+    assert not {"job_done", "error", "notes"} & set(events.names(job_id))
+    assert _mid_files(job_output_dir(server.name, job_id)) == []
 
 
-def test_cancel_is_refused_for_jobs_that_are_not_yours_or_not_there(amt, song):
-    server = amt(step_delay_s=0.3)
+def test_any_client_can_cancel_any_job(amt, song):
+    server = amt(step_delay_s=0.5)
+    with ToolClient(server.name) as owner:
+        events = Events(owner)
+        queued = _transcribe(owner, path=song)
+        job_id = queued["job_id"]
+        events.wait_for("tracks", job_id)
+        with client_as(server.name, os.getpid() + 100000) as other:
+            theirs = Events(other)
+            reply = other.request("cancel", job_id=job_id)
+            assert reply["event"] == "cancelled"
+            assert reply["job_id"] == job_id
+            mine = events.wait_for("cancelled", job_id)
+            assert mine["req_id"] == queued["req_id"]
+            assert server.wait_idle(2)
+            # Round trips after the worker is idle: anything it sent is in.
+            assert owner.request("ping")["event"] == "pong"
+            job = other.request("get_job", job_id=job_id)
+            again = other.request("cancel", job_id=job_id)
+        assert job["state"] == "cancelled"
+        assert again["event"] == "error"
+        assert "no queued or running job" in again["message"]
+    names = events.names(job_id)
+    assert names[-1] == "cancelled"
+    assert names.count("cancelled") == 1
+    assert not {"job_done", "error"} & set(names)
+    assert [m["event"] for m in theirs.of(job_id)] == ["cancelled", "job"]
+    assert _mid_files(job_output_dir(server.name, job_id)) == []
+
+
+def test_cancel_is_refused_for_jobs_that_are_not_there_or_finished(amt, song):
+    server = amt()
     with ToolClient(server.name) as owner:
         events = Events(owner)
         done = _transcribe(owner, path=song)["job_id"]
-        events.wait_for("transcribed", done)
-        job_id = _transcribe(owner, path=song)["job_id"]
-        with client_as(server.name, os.getpid() + 100000) as other:
-            reply = other.request("cancel", job_id=job_id)
-            assert reply["event"] == "error"
-            assert "another client" in reply["message"]
+        events.wait_for("job_done", done)
         for unknown in ("nope", done, None):
             reply = owner.request("cancel", job_id=unknown)
             assert reply["event"] == "error"
-            assert "no queued or running job" in reply["message"]
-        events.wait_for("transcribed", job_id)
+            assert reply["message"] == f"no queued or running job '{unknown}'"
+        assert owner.request("get_job", job_id=done)["state"] == "done"
 
 
 # ---------------------------------------------------------------------------
@@ -354,7 +384,7 @@ def test_two_jobs_may_not_write_the_same_file(amt, song, tmp_path):
         assert first["event"] == "job_queued"
         second = _transcribe(client, path=song, out_dir=str(tmp_path))
         assert second["event"] == "error"
-        events.wait_for("transcribed", first["job_id"])
+        events.wait_for("job_done", first["job_id"])
 
 
 def test_a_failed_load_stops_the_server_and_refuses_jobs(tmp_path, monkeypatch, song):
@@ -405,11 +435,12 @@ def test_a_backend_without_velocity_sends_null_and_writes_80(amt, song):
     with ToolClient(server.name) as client:
         events = Events(client)
         job_id = _transcribe(client, path=song)["job_id"]
-        done = events.wait_for("transcribed", job_id)
+        done = events.wait_for("job_done", job_id)
     rows = [r for m in events.of(job_id) if m["event"] == "notes" for r in m["rows"]]
     assert len(rows) == 8
     assert {row[3] for row in rows} == {None}
-    assert {v for track in _note_ons(done["midi"]) for _, _, v in track} == {80}
+    velocities = {v for track in _note_ons(done["files"]["midi"]) for _, _, v in track}
+    assert velocities == {80}
 
 
 def test_a_hint_to_a_backend_that_takes_none_is_ignored_with_a_warning(amt, song):
@@ -420,7 +451,7 @@ def test_a_hint_to_a_backend_that_takes_none_is_ignored_with_a_warning(amt, song
         assert queued["event"] == "job_queued"
         assert len(queued["warnings"]) == 1
         assert "instrument hint" in queued["warnings"][0]
-        events.wait_for("transcribed", queued["job_id"])
+        events.wait_for("job_done", queued["job_id"])
 
 
 def test_a_big_batch_is_split_and_what_the_server_adds_is_sent(amt, song):
@@ -435,14 +466,14 @@ def test_a_big_batch_is_split_and_what_the_server_adds_is_sent(amt, song):
     with ToolClient(server.name) as client:
         events = Events(client)
         job_id = _transcribe(client, path=song)["job_id"]
-        done = events.wait_for("transcribed", job_id)
+        done = events.wait_for("job_done", job_id)
     names = events.names(job_id)
     assert names == ["job_started", "progress", "tracks"] + ["notes"] * 3 + [
         "progress",
-        "transcribed",
+        "job_done",
     ]
     assert events.wait_for("job_started", job_id)["duration_s"] is None
-    assert done["rtf"] is None and done["n_notes"] == 2500
+    assert done["rtf"] is None and done["result"]["n_notes"] == 2500
     sliced = [m for m in events.of(job_id) if m["event"] == "notes"]
     assert [len(m["rows"]) for m in sliced] == [1000, 1000, 500]
     assert [(m["t0"], m["t1"]) for m in sliced] == [
@@ -489,12 +520,12 @@ def test_a_backend_that_sends_what_cannot_be_used_fails_the_job(amt, song, scrip
         events = Events(client)
         job_id = _transcribe(client, path=song)["job_id"]
         error = events.wait_for("error", job_id)
-        assert "transcribed" not in events.names(job_id)
+        assert "job_done" not in events.names(job_id)
         # The next job runs as usual.
         server.backend.script = None
-        events.wait_for("transcribed", _transcribe(client, path=song)["job_id"])
+        events.wait_for("job_done", _transcribe(client, path=song)["job_id"])
     assert error["message"]
-    assert _mid_files(amt_output_dir(server.name, job_id)) == []
+    assert _mid_files(job_output_dir(server.name, job_id)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -502,23 +533,56 @@ def test_a_backend_that_sends_what_cannot_be_used_fails_the_job(amt, song, scrip
 # ---------------------------------------------------------------------------
 
 
-def test_the_jobs_of_a_client_that_leaves_are_dropped(amt, song):
-    server = amt(step_delay_s=0.5)
+def _warnings_about(caplog, pid: int) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno >= logging.WARNING and str(pid) in r.getMessage()
+    ]
+
+
+def test_a_running_job_outlives_its_client(amt, song, caplog):
+    server = amt(step_delay_s=0.3)
+    pid = os.getpid() + 100000
     with ToolClient(server.name) as watcher:
-        seen = Events(watcher)
-        with client_as(server.name, os.getpid() + 100000) as leaver:
+        with client_as(server.name, pid) as leaver:
             events = Events(leaver)
-            running = _transcribe(leaver, path=song)["job_id"]
-            queued = _transcribe(leaver, path=song)["job_id"]
-            events.wait_for("tracks", running)
-        assert server.wait_idle(2)
-        assert watcher.request("list_jobs")["jobs"] == []
-        server.backend._step_delay_s = 0.0
-        mine = _transcribe(watcher, path=song)["job_id"]
-        seen.wait_for("transcribed", mine)
-    assert "job_started" not in events.names(queued)
-    for job_id in (running, queued):
-        assert _mid_files(amt_output_dir(server.name, job_id)) == []
+            job_id = _transcribe(leaver, path=song)["job_id"]
+            events.wait_for("job_started", job_id)
+        jobs = watcher.request("list_jobs")["jobs"]
+        assert [(j["job_id"], j["state"], j["pid"]) for j in jobs] == [
+            (job_id, "running", pid)
+        ]
+        assert server.wait_idle(5)
+        job = watcher.request("get_job", job_id=job_id)
+    assert job["state"] == "done"
+    assert os.path.isfile(job["files"]["midi"])
+    assert job["result"]["n_notes"] == sum(len(n) for _, _, n in STUB_BATCHES)
+    assert "job_done" not in events.names(job_id)
+    assert _warnings_about(caplog, pid) == []
+
+
+def test_a_queued_job_outlives_its_client(amt, song, caplog):
+    server = amt(step_delay_s=0.2)
+    pid = os.getpid() + 100000
+    with ToolClient(server.name) as watcher:
+        with client_as(server.name, pid) as leaver:
+            events = Events(leaver)
+            first = _transcribe(leaver, path=song)["job_id"]
+            second = _transcribe(leaver, path=song)["job_id"]
+            events.wait_for("job_started", first)
+        listed = watcher.request("list_jobs")["jobs"]
+        assert [(j["job_id"], j["state"]) for j in listed] == [
+            (first, "running"),
+            (second, "queued"),
+        ]
+        assert server.wait_idle(5)
+        jobs = [watcher.request("get_job", job_id=i) for i in (first, second)]
+    for job in jobs:
+        assert job["state"] == "done"
+        assert os.path.isfile(job["files"]["midi"])
+    assert events.names(second) == []
+    assert _warnings_about(caplog, pid) == []
 
 
 # ---------------------------------------------------------------------------
@@ -564,7 +628,7 @@ def test_get_config_and_interfaces(amt):
     assert config["backend"] == "stub"
     assert config["backend_kwargs"] == {"step_delay_s": 0.0}
     assert config["out_dir"] is None
-    assert "amt" in interfaces
+    assert {"jobs", "amt"} <= set(interfaces)
 
 
 def test_cpipe_builds_the_amt_server(tmp_path, monkeypatch):
