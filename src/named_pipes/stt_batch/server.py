@@ -456,8 +456,10 @@ class STTBatchServer(ModelServer):
     def _write(job: _STTBatchJob, doc: dict, paths: dict[str, str]) -> bool:
         """Write each file of *paths*; False if the job was cancelled first.
 
-        Each path is added to ``job.outputs`` before the file is opened, so
-        the queue removes it if the job fails or is cancelled.
+        Each file is created exclusively, and its path added to
+        ``job.outputs`` as soon as it exists, so the queue removes it if the
+        job fails or is cancelled. A file that already exists at a path fails
+        the job with ``JobFailed`` and is never touched.
         """
         for name, path in paths.items():
             if job.cancelled:
@@ -469,9 +471,12 @@ class STTBatchServer(ModelServer):
             else:
                 text = _RENDERERS[name](doc)
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            job.outputs.append(path)
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(text)
+            try:
+                with open(path, "x", encoding="utf-8") as f:
+                    job.outputs.append(path)
+                    f.write(text)
+            except FileExistsError:
+                raise JobFailed(f"the output file '{path}' already exists") from None
         return not job.cancelled
 
     # -----------------------------------------------------------------------

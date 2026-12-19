@@ -539,6 +539,35 @@ def test_a_job_cancelled_while_writing_leaves_no_files(stt_batch, talk, monkeypa
 
 
 # ---------------------------------------------------------------------------
+# Writing
+# ---------------------------------------------------------------------------
+
+
+def test_a_file_created_after_queueing_is_not_overwritten(stt_batch, talk, monkeypatch):
+    server = stt_batch()
+    holder: dict = {}
+
+    def to_srt(doc):
+        # json and premiere are written by now; another program makes talk.srt.
+        with open(holder["srt"], "w", encoding="utf-8") as f:
+            f.write("theirs")
+        return "x"
+
+    monkeypatch.setitem(stt_batch_server._RENDERERS, "srt", to_srt)
+    with ToolClient(server.name) as client:
+        events = Events(client)
+        reply = _transcribe(client, path=talk, outputs=["premiere", "srt"])
+        folder = job_output_dir(server.name, reply["job_id"])
+        holder["srt"] = os.path.join(folder, "talk.srt")
+        end = events.end(reply["job_id"])
+        assert server.wait_idle(2)
+    assert end["event"] == "error"
+    assert end["message"] == f"the output file '{holder['srt']}' already exists"
+    assert _read(holder["srt"]) == "theirs"
+    assert _files(folder) == ["talk.srt"]
+
+
+# ---------------------------------------------------------------------------
 # Describing the server
 # ---------------------------------------------------------------------------
 

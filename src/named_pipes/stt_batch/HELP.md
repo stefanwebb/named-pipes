@@ -88,7 +88,7 @@ Sent only to the client that sent the job, each with its `job_id` and the reques
 - `result.warnings`: what happened while reading and transcribing, e.g. a file with several audio tracks (the default one, else the first, is used).
 - A file with no speech gives `job_done` with only the `json` file (no segments) and a warning.
 
-A job that fails ends with `{"event": "error", "job_id": "<hex>", "message": "..."}` instead, and leaves no files: the file has no audio track, ffmpeg or ffprobe could not read it, its format needs ffmpeg and ffmpeg is not installed, or the backend failed or sent something unusable.
+A job that fails ends with `{"event": "error", "job_id": "<hex>", "message": "..."}` instead, and leaves no files: the file has no audio track, ffmpeg or ffprobe could not read it, its format needs ffmpeg and ffmpeg is not installed, the backend failed or sent something unusable, or a file appeared at one of its output paths after the job was queued (`the output file '<path>' already exists`; that file is left as it is).
 
 ## Files
 
