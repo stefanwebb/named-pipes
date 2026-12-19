@@ -321,9 +321,11 @@ def test_a_reader_cannot_write(path):
         r.write(np.zeros(10, np.float32))
 
 
-def test_ring_path_sits_beside_the_tool_pipes_but_is_not_a_fifo():
-    assert ring_path("tts") == "/tmp/tool-tts.playback.ring"
-    assert ring_path("voice", "mic") == "/tmp/tool-voice.mic.ring"
+def test_ring_path_sits_beside_the_tool_pipes_but_is_not_a_fifo(tmp_path, monkeypatch):
+    d = str(tmp_path)
+    monkeypatch.setenv("NAMED_PIPES_DIR", d)
+    assert ring_path("tts") == os.path.join(d, "tool-tts.playback.ring")
+    assert ring_path("voice", "mic") == os.path.join(d, "tool-voice.mic.ring")
 
 
 def test_stream_clock_ignores_late_callbacks():

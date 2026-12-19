@@ -13,8 +13,17 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from named_pipes.paths import client_pipe_path, tool_pipe_path
 from named_pipes.pipes import text as text_named_pipe
 from named_pipes.tools.server import ToolServer
+
+
+@pytest.fixture
+def pipe_dir(tmp_path, monkeypatch):
+    """A private pipe directory for the tests that create real FIFOs."""
+    monkeypatch.setenv("NAMED_PIPES_DIR", str(tmp_path))
+    return tmp_path
+
 
 # ---------------------------------------------------------------------------
 # Helper
@@ -177,7 +186,7 @@ class TestInterfaces:
 # ---------------------------------------------------------------------------
 
 
-def test_broadcasting_while_clients_come_and_go():
+def test_broadcasting_while_clients_come_and_go(pipe_dir):
     """A worker thread broadcasts while the listener (un)subscribes clients."""
     import os
     import threading
@@ -207,7 +216,7 @@ def test_broadcasting_while_clients_come_and_go():
             i = 0
             while worker.is_alive() or i < 50:
                 pid = 900_000 + i
-                paths.append(f"/tmp/tool-{name}-{pid}")
+                paths.append(client_pipe_path(tool_pipe_path(name), pid))
                 os.mkfifo(paths[-1])  # the client creates its own pipe
                 server.subscribe(pid)
                 if i >= 3:
@@ -241,7 +250,9 @@ def test_scanning_survives_a_pipe_removed_meanwhile(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_a_client_that_stops_reading_does_not_block_the_server(monkeypatch, caplog):
+def test_a_client_that_stops_reading_does_not_block_the_server(
+    pipe_dir, monkeypatch, caplog
+):
     """Killed, hung or suspended: its pipe fills, and the server must go on."""
     import os
     import threading
@@ -252,9 +263,10 @@ def test_a_client_that_stops_reading_does_not_block_the_server(monkeypatch, capl
     monkeypatch.setattr(ToolServer, "SEND_TIMEOUT_S", 0.3)
     name = f"t{os.getpid()}dead"
     dead = 900_500  # subscribed, then gone: nobody reads its pipe
+    dead_path = client_pipe_path(tool_pipe_path(name), dead)
     with ToolServer(name, description="stub", help_text="stub") as server:
         server.listen()
-        os.mkfifo(f"/tmp/tool-{name}-{dead}")  # left behind by the dead client
+        os.mkfifo(dead_path)  # left behind by the dead client
         server.subscribe(dead)
         try:
             with ToolClient(name) as live:
@@ -282,11 +294,11 @@ def test_a_client_that_stops_reading_does_not_block_the_server(monkeypatch, capl
                 live.send_command("ping")
                 assert ponged.wait(5)
         finally:
-            os.remove(f"/tmp/tool-{name}-{dead}")
+            os.remove(dead_path)
     assert f"dropped subscriber {dead}" in caplog.text
 
 
-def test_a_slow_reader_still_gets_a_long_message_whole():
+def test_a_slow_reader_still_gets_a_long_message_whole(pipe_dir):
     """Slow is not dead: the send waits for it, up to the timeout."""
     import os
     import threading
@@ -294,7 +306,7 @@ def test_a_slow_reader_still_gets_a_long_message_whole():
 
     name = f"t{os.getpid()}slow"
     pid = 900_600
-    path = f"/tmp/tool-{name}-{pid}"
+    path = client_pipe_path(tool_pipe_path(name), pid)
     message = json.dumps({"event": "big", "data": "y" * 300_000})
     received: list[bytes] = []
     with ToolServer(name, description="stub", help_text="stub") as server:
@@ -317,13 +329,14 @@ def test_a_slow_reader_still_gets_a_long_message_whole():
             os.remove(path)
 
 
-def test_subscribing_twice_and_stray_unsubscribes_are_harmless():
+def test_subscribing_twice_and_stray_unsubscribes_are_harmless(pipe_dir):
     import os
 
     name = f"t{os.getpid()}twice"
     pid = 900_700
+    path = client_pipe_path(tool_pipe_path(name), pid)
     with ToolServer(name, description="stub", help_text="stub") as server:
-        os.mkfifo(f"/tmp/tool-{name}-{pid}")  # the client creates its own pipe
+        os.mkfifo(path)  # the client creates its own pipe
         try:
             server.subscribe(pid)
             first = server._subscribers[pid][1]
@@ -338,4 +351,4 @@ def test_subscribing_twice_and_stray_unsubscribes_are_harmless():
             # raise on the listener thread, which would stop the server.
             server.msg_handler_fn({"cmd": "unsubscribe", "pid": 424242}, 424242)
         finally:
-            os.remove(f"/tmp/tool-{name}-{pid}")
+            os.remove(path)

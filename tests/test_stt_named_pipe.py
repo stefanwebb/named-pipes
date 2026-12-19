@@ -12,6 +12,7 @@ import time
 import pytest
 
 import named_pipes.stt.server as stt_mod
+from named_pipes.paths import tool_pipe_path
 from named_pipes.pipes.text import Role, TextNamedPipe
 from named_pipes.stt import STTConfig, STTServer
 
@@ -45,7 +46,8 @@ class _StubRunSession:
 
 
 @pytest.fixture
-def stub(monkeypatch):
+def stub(tmp_path, monkeypatch):
+    monkeypatch.setenv("NAMED_PIPES_DIR", str(tmp_path))  # a private pipe directory
     stub = _StubRunSession()
     monkeypatch.setattr(stt_mod, "run_session", stub)
     return stub
@@ -105,7 +107,7 @@ def test_on_token_broadcasts_token_and_speech(stub):
         done = threading.Event()
 
         def run():
-            collected.extend(_collect_messages("/tmp/tool-stt-test", count=2))
+            collected.extend(_collect_messages(tool_pipe_path("stt-test"), count=2))
             done.set()
 
         reader = threading.Thread(target=run, daemon=True)
@@ -129,7 +131,7 @@ def test_on_speaking_events_broadcast_speech_start_end(stub):
         done = threading.Event()
 
         def run():
-            collected.extend(_collect_messages("/tmp/tool-stt-test", count=4))
+            collected.extend(_collect_messages(tool_pipe_path("stt-test"), count=4))
             done.set()
 
         reader = threading.Thread(target=run, daemon=True)
@@ -165,7 +167,7 @@ def test_speech_end_carries_the_final_text(stub):
         done = threading.Event()
 
         def run():
-            collected.extend(_collect_messages("/tmp/tool-stt-test", count=5))
+            collected.extend(_collect_messages(tool_pipe_path("stt-test"), count=5))
             done.set()
 
         threading.Thread(target=run, daemon=True).start()
