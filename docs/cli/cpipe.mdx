@@ -63,10 +63,18 @@ A server also broadcasts to every subscriber: `state_changed` when it gets busy,
 |---|---|
 | In a bundled interface (`chat`, `tts`, `stt`, `ardy`, `playback`, and the built-ins) | The event its interface declares as the [reply](/reference/interfaces#commandspec); everything else is ignored. `cpipe chat chat_blocking` prints the `reply`, not the `inferring` state before it |
 | Declared as not answered (`tts text`, `tts flush`) | Nothing; it returns at once |
-| Starts a job (`amt transcribe`; the command [declares](/reference/interfaces#commandspec) `ends_with`) | The job's last event (`transcribed`, `error` or `cancelled`), with no time limit once the job is queued; that event alone is printed. Events of other jobs and broadcasts are ignored, and `-v` shows the job's other events on stderr. Ctrl-C, `--no-wait` or `--no-subscribe` drop the job, or keep its events from arriving |
+| Starts a job (`amt transcribe`: its reply is [`job_queued`](/reference/interfaces#jobs), or the command [declares](/reference/interfaces#commandspec) `ends_with`) | The job's last event (`job_done`, `error` or `cancelled`), with no time limit once the job is queued; that event alone is printed. Events of other jobs and broadcasts are ignored, and `-v` shows the job's other events on stderr. The job outlives `cpipe`: `--no-wait` returns at once and the job still runs, and Ctrl-C leaves it running and prints the command that stops it (below). With `--no-subscribe` its events can't arrive |
 | Any other command (your own server) | The first event that is not `state_changed`. If only state changes arrive before the timeout, the last one is printed |
 
 An `error` event always ends the wait and is printed; once a job is queued, only that job's `error` does.
+
+Ctrl-C while waiting for a queued job exits with status 130 and leaves the job running, printing how to stop it:
+
+```text
+cpipe: job 9f2c… is still running; to stop it: cpipe amt cancel -j '{"job_id": "9f2c…"}'
+```
+
+`cpipe amt list_jobs` and `cpipe amt get_job -j '{"job_id": "9f2c…"}'` find the job's result later; the server remembers the last 100 finished jobs until it restarts.
 
 ## Options
 

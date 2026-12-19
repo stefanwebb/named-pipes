@@ -151,7 +151,7 @@ class ToolServer(TextNamedPipe):
 
     # --- sending helpers ---
 
-    def send_event(self, event: str, pid: int | None = None, **kwargs):
+    def send_event(self, event: str, pid: int | None = None, /, **kwargs):
         """Send ``{"event": event, ...kwargs}`` to *pid* (or broadcast if *pid* is None).
 
         Prefer :meth:`reply` and :meth:`broadcast`, which say which is meant.
@@ -167,7 +167,7 @@ class ToolServer(TextNamedPipe):
             payload.setdefault("req_id", req_id)
         self.send_message(json.dumps(payload), pid)
 
-    def reply(self, pid: int | None, event: str, **fields) -> None:
+    def reply(self, pid: int | None, event: str, /, **fields) -> None:
         """Send *event* to the client that sent the command being handled.
 
         Dropped when *pid* is ``None`` (the command named no sender): an

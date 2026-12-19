@@ -13,17 +13,18 @@ AMT = Interface(
     name="amt",
     description=(
         "Automatic music transcription — queues audio files and turns each into a "
-        "MIDI file, one job at a time. A job's events go to the client that sent it "
-        "and carry its job_id (and the request's req_id, if it had one)."
+        "MIDI file, one job at a time. The queue, its commands and the job events "
+        "are the jobs interface's; this one adds transcribe and the tracks and "
+        "notes a job sends."
     ),
     commands=[
         CommandSpec(
             name="transcribe",
             reply="job_queued",
-            ends_with=["transcribed", "error", "cancelled"],
             description=(
-                "Queue an audio file for transcription. Answered at once; the job's "
-                "events follow, ending with transcribed, error or cancelled."
+                "Queue an audio file for transcription. Answered at once with "
+                "job_queued; the job's events follow, ending with job_done "
+                "(files.midi, result.n_notes), error or cancelled."
             ),
             args=[
                 ArgSpec(
@@ -48,70 +49,12 @@ AMT = Interface(
             ],
         ),
         CommandSpec(
-            name="cancel",
-            reply="cancelled",
-            description="Cancel one of your queued or running jobs.",
-            args=[_JOB_ID],
-        ),
-        CommandSpec(
-            name="list_jobs",
-            reply="jobs",
-            description="List every queued and running job, in queue order.",
-        ),
-        CommandSpec(
             name="list_components",
             reply="components",
             description="List the transcription backends and what each can do.",
         ),
     ],
     events=[
-        EventSpec(
-            name="job_queued",
-            description="Response to transcribe.",
-            fields=[
-                _JOB_ID,
-                ArgSpec(
-                    name="position",
-                    description="Jobs ahead of this one, the running job included.",
-                    type="int",
-                ),
-                ArgSpec(
-                    name="warnings",
-                    description="Parts of the request that were ignored.",
-                    type="list",
-                ),
-            ],
-        ),
-        EventSpec(
-            name="job_started",
-            description="The job has started.",
-            fields=[
-                _JOB_ID,
-                ArgSpec(name="backend", description="Backend running the job."),
-                ArgSpec(
-                    name="duration_s",
-                    description="Length of the audio in seconds; null if unknown.",
-                    type="float",
-                    required=False,
-                ),
-            ],
-        ),
-        EventSpec(
-            name="progress",
-            description="How much of the audio has been transcribed.",
-            fields=[
-                _JOB_ID,
-                ArgSpec(
-                    name="done_s", description="Seconds transcribed.", type="float"
-                ),
-                ArgSpec(
-                    name="total_s",
-                    description="Seconds in all; null if unknown.",
-                    type="float",
-                    required=False,
-                ),
-            ],
-        ),
         EventSpec(
             name="tracks",
             description="The tracks of the piece, before any notes.",
@@ -146,43 +89,6 @@ AMT = Interface(
             ],
         ),
         EventSpec(
-            name="transcribed",
-            description="The job has finished and its MIDI file is written.",
-            fields=[
-                _JOB_ID,
-                ArgSpec(name="midi", description="Absolute path of the MIDI file."),
-                ArgSpec(name="n_notes", description="Number of notes.", type="int"),
-                ArgSpec(
-                    name="seconds",
-                    description="Wall time from job start to the file being written.",
-                    type="float",
-                ),
-                ArgSpec(
-                    name="rtf",
-                    description="seconds / duration_s; null without a duration.",
-                    type="float",
-                    required=False,
-                ),
-            ],
-        ),
-        EventSpec(
-            name="cancelled",
-            description="Response to cancel; the job's last event.",
-            fields=[_JOB_ID],
-        ),
-        EventSpec(
-            name="jobs",
-            description="Response to list_jobs.",
-            fields=[
-                ArgSpec(
-                    name="jobs",
-                    description="[{job_id, pid, path, state, position}]; state is "
-                    "running or queued.",
-                    type="list",
-                )
-            ],
-        ),
-        EventSpec(
             name="components",
             description="Response to list_components.",
             fields=[
@@ -192,21 +98,6 @@ AMT = Interface(
                     description="{backend: {name: {description, license, runtime, "
                     "default_model, capabilities, instruments}}}.",
                 )
-            ],
-        ),
-        EventSpec(
-            name="error",
-            description=(
-                "A command was refused (no job_id), or a job failed after it was "
-                "queued (with its job_id)."
-            ),
-            fields=[
-                ArgSpec(name="message", description="Error message."),
-                ArgSpec(
-                    name="job_id",
-                    description="The job that failed.",
-                    required=False,
-                ),
             ],
         ),
     ],

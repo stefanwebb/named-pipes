@@ -5,8 +5,9 @@ Except where otherwise noted, this work is licensed under a
 Creative Commons Attribution-ShareAlike 4.0 International License
 https://creativecommons.org/licenses/by-sa/4.0/deed.en
 
-`cpipe amt transcribe` waits for the job it starts and prints how it ended,
-not just `job_queued`: the server drops the jobs of a client that leaves.
+`cpipe amt transcribe` waits for the job it starts and prints how it ended
+(`job_done`, `error` or `cancelled`), not just `job_queued`. The job
+outlives cpipe: `--no-wait` and Ctrl-C leave it running.
 
 The tests run the real CLI against a real AMT server (stub backend) or a
 scripted ToolServer, over real FIFOs.
@@ -27,8 +28,10 @@ from named_pipes.amt.backends import (
     TranscribeOptions,
 )
 from named_pipes.app import cli
-from named_pipes.paths import amt_output_dir
+from named_pipes.interfaces.jobs import JOB_END_EVENTS, JOBS
+from named_pipes.paths import job_output_dir
 from named_pipes.registry import INTERFACES
+from named_pipes.tools.client import ToolClient
 from named_pipes.tools.server import ToolServer
 
 mido = pytest.importorskip("mido")
@@ -104,11 +107,17 @@ class ScriptedServer(ToolServer):
         @self.handler("transcribe")
         def _(msg, pid):
             self.send_event("job_queued", pid, job_id="A", position=0, warnings=[])
-            self.send_event("transcribed", pid, job_id="B", midi="/b.mid", n_notes=1)
+            self.send_event("job_done", pid, job_id="B", files={}, result={})
             self.send_event("error", pid, job_id="B", message="B failed")
             self.send_event("error", pid, message="not about A")
             self.send_event("state_changed", state="idle")
-            self.send_event("transcribed", pid, job_id="A", midi="/a.mid", n_notes=2)
+            self.send_event(
+                "job_done",
+                pid,
+                job_id="A",
+                files={"midi": "/a.mid"},
+                result={"n_notes": 2},
+            )
 
 
 def transcribe(name: str, capsys, *argv, **fields) -> tuple[list[str], str]:
@@ -123,9 +132,12 @@ def test_transcribe_waits_for_the_midi_file(amt, song, capsys):
     out, _ = transcribe(server.name, capsys, path=song)
     assert len(out) == 1
     done = json.loads(out[0])
-    assert set(done) == {"job_id", "midi", "n_notes", "seconds", "rtf"}
-    assert os.path.isfile(done["midi"])
-    assert len(mido.MidiFile(done["midi"]).tracks) > 0
+    assert set(done) == {"job_id", "files", "result", "seconds", "rtf"}
+    assert os.path.isfile(done["files"]["midi"])
+    assert len(mido.MidiFile(done["files"]["midi"]).tracks) > 0
+    assert done["result"]["n_notes"] > 0
+    assert isinstance(done["seconds"], float)
+    assert done["rtf"] == pytest.approx(done["seconds"] / 4.0)
 
 
 def test_a_job_that_fails_prints_its_error(amt, song, capsys):
@@ -135,7 +147,7 @@ def test_a_job_that_fails_prints_its_error(amt, song, capsys):
     error = json.loads(out[0])
     assert isinstance(error["job_id"], str)
     assert error["message"]
-    folder = amt_output_dir(server.name, error["job_id"])
+    folder = job_output_dir(server.name, error["job_id"])
     assert not os.path.isdir(folder) or not [
         f for f in os.listdir(folder) if f.endswith(".mid")
     ]
@@ -155,7 +167,7 @@ def test_events_of_another_job_do_not_end_the_wait(pipes, capsys):
         server.listen()
         out, _ = transcribe(server._tool_name, capsys, path="/x.wav")
     assert [json.loads(line) for line in out] == [
-        {"job_id": "A", "midi": "/a.mid", "n_notes": 2}
+        {"job_id": "A", "files": {"midi": "/a.mid"}, "result": {"n_notes": 2}}
     ]
 
 
@@ -163,14 +175,14 @@ def test_the_timeout_bounds_only_the_wait_for_job_queued(amt, song, capsys):
     server = amt(step_delay_s=0.3)
     out, _ = transcribe(server.name, capsys, "--timeout", "0.5", path=song)
     assert len(out) == 1
-    assert "midi" in json.loads(out[0])
+    assert "midi" in json.loads(out[0])["files"]
 
 
 def test_verbose_logs_job_events_without_note_rows(amt, song, capsys):
     server = amt()
     out, err = transcribe(server.name, capsys, "-v", path=song)
     assert len(out) == 1
-    assert "midi" in json.loads(out[0])
+    assert "midi" in json.loads(out[0])["files"]
     lines = err.splitlines()
     assert any(line.startswith("[cpipe] <- job_started ") for line in lines)
     notes = [line for line in lines if line.startswith("[cpipe] <- notes ")]
@@ -186,26 +198,76 @@ def test_job_queued_warnings_go_to_stderr(amt, song, capsys):
     assert "instrument hint" in err
     assert "[cpipe]" not in err  # not verbose
     assert len(out) == 1
-    assert "midi" in json.loads(out[0])
+    assert "midi" in json.loads(out[0])["files"]
+
+
+def test_no_wait_leaves_the_job_running(amt, song, tmp_path, capsys):
+    server = amt(step_delay_s=0.2)
+    out_dir = tmp_path / "midi"
+    start = time.monotonic()
+    out, _ = transcribe(
+        server.name, capsys, "--no-wait", path=song, out_dir=str(out_dir)
+    )
+    assert time.monotonic() - start < 1
+    assert out == []
+    midi = out_dir / "song.mid"
+    deadline = time.monotonic() + 5
+    while not midi.is_file() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert midi.is_file()
+
+
+def test_ctrl_c_tells_how_to_cancel_the_job_it_leaves_running(
+    amt, song, capsys, monkeypatch
+):
+    server = amt(step_delay_s=0.2)
+
+    def interrupted(self, timeout):
+        assert self.queued.wait(timeout)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli._CpipeClient, "wait_for_job", interrupted)
+    with pytest.raises(SystemExit) as exit_info:
+        transcribe(server.name, capsys, path=song)
+    assert exit_info.value.code == 130
+    err = capsys.readouterr().err
+    job_ids = [line.split()[2] for line in err.splitlines() if "still running" in line]
+    assert len(job_ids) == 1
+    job_id = job_ids[0]
+    cancel = json.dumps({"job_id": job_id})
+    assert (
+        f"cpipe: job {job_id} is still running; to stop it: "
+        f"cpipe {server.name} cancel -j '{cancel}'"
+    ) in err
+    assert "cpipe: interrupted" in err
+    assert server.wait_idle(5)
+    with ToolClient(server.name) as client:
+        job = client.request("get_job", job_id=job_id)
+    assert job["state"] == "done"
+    assert os.path.isfile(job["files"]["midi"])
 
 
 def test_job_end_lookup():
-    ends = {"transcribed", "error", "cancelled"}
-    assert cli._job_end_events("transcribe") == ends
-    assert cli._job_end_events("TRANSCRIBE") == ends
+    assert cli._job_end_events("transcribe") == set(JOB_END_EVENTS)
+    assert cli._job_end_events("TRANSCRIBE") == set(JOB_END_EVENTS)
+    assert set(JOB_END_EVENTS) == {"job_done", "error", "cancelled"}
     for cmd in ("ping", "greet", "chat_blocking"):
         assert cli._job_end_events(cmd) == frozenset()
 
 
-def test_declared_job_ends_are_events_of_the_interface():
+def test_job_commands_end_with_events_of_the_jobs_interface():
+    jobs = {event.name for event in JOBS.events}
+    assert set(JOB_END_EVENTS) <= jobs
+    assert "job_id" in {
+        f.name for e in JOBS.events if e.name == "job_queued" for f in e.fields
+    }
     found = False
     for interface in INTERFACES.values():
-        events = {event.name: event for event in interface.events}
+        events = {event.name for event in interface.events}
         for spec in interface.commands:
-            if not spec.ends_with:
-                continue
-            found = True
-            assert set(spec.ends_with) <= set(events), spec.name
-            assert spec.reply in events, spec.name
-            assert "job_id" in {f.name for f in events[spec.reply].fields}
+            if spec.reply == "job_queued":
+                found = True
+                assert cli._job_end_events(spec.name) == set(JOB_END_EVENTS), spec.name
+            if spec.ends_with:
+                assert set(spec.ends_with) <= events | jobs, spec.name
     assert found

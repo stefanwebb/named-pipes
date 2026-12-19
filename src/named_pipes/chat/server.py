@@ -144,7 +144,7 @@ class ChatServer(ModelServer):
         self._trace(">>", msg.get("cmd"), msg)
         super().msg_handler_fn(msg, pid)
 
-    def send_event(self, event: str, pid: int | None = None, **kwargs):
+    def send_event(self, event: str, pid: int | None = None, /, **kwargs):
         self._trace("<<", event, {"event": event, **kwargs})
         super().send_event(event, pid, **kwargs)
 

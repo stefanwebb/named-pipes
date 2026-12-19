@@ -8,15 +8,16 @@ Pipe: `/tmp/tool-amt`
 
 ### `AMTServer`
 
-`ModelServer` subclass. Implements the `AMT` interface on top of the base `ToolServer` commands.
+`ModelServer` subclass. Implements the `jobs` and `AMT` interfaces on top of the base `ToolServer` commands. The queue is the shared `JobQueue` (`named_pipes.tools.jobs`), `server.jobs`; the server adds checking `transcribe`, running the backend, writing the MIDI file and checking and slicing `tracks` and `notes`.
 
 **Supported commands**
 
 | Command | Description |
 |---|---|
-| `transcribe` | Queue an audio file — answered at once with `job_queued`, then `job_started`, `progress`, `tracks`, `notes`, `transcribed` |
-| `cancel` | Cancel one of the caller's queued or running jobs — `cancelled` is the job's last event |
-| `list_jobs` | Every queued and running job, in queue order |
+| `transcribe` | Queue an audio file — answered at once with `job_queued`, then `job_started`, `progress`, `tracks`, `notes`, `job_done` (`files.midi`, `result.n_notes`) |
+| `cancel` | Cancel any queued or running job, from any client — `cancelled` is the job's last event, for the canceller and the job's sender alike |
+| `list_jobs` | Every queued and running job, in queue order, then the last 100 finished jobs, newest first |
+| `get_job` | One queued, running or remembered finished job: its state, progress, files, result or error |
 | `list_components` | The backends, with their licence, runtime and capabilities |
 
 One `ModelWorker` thread loads the model (after checking that `mido` is installed) and runs every job, in the order they arrive. A job sent while the model loads waits for it.
@@ -28,7 +29,7 @@ LOADING → IDLE ⇄ TRANSCRIBING
 
 If the model cannot be loaded, the server prints the reason, goes to `ERROR` and stops; `load_error` holds the reason, and `cpipe --serve amt` exits with status 1.
 
-Each job has a lock that is held while its events are sent and while it is cancelled, so nothing follows `cancelled`. A client that unsubscribes, or whose pipe is gone, has its queued jobs dropped and its running job cancelled without any event.
+Each job has a lock that is held while its events are sent and while it is cancelled, so nothing follows `cancelled`. Jobs outlive their client: when the client that sent a job unsubscribes or its pipe is gone, the job's events are skipped and the job runs on to the end and writes its file. Only `cancel` or stopping the server ends a job early; `close()` quietly cancels every queued and running job so that it stops promptly. Finished jobs live in memory only (the last 100), so a result can be found later with `list_jobs` or `get_job` until the server restarts.
 
 ---
 
@@ -40,7 +41,7 @@ Each job has a lock that is held while its events are sent and while it is cance
 | `backend` | `str` | `"dettato"` | Transcription backend (see `backends.BACKENDS`) |
 | `model` | `str \| None` | `None` | Model id; `None` for the backend's default |
 | `backend_kwargs` | `dict` | `{}` | Options for the backend |
-| `out_dir` | `str \| None` | `None` | Absolute folder for MIDI files; `None` for `tool-{name}.out/<job_id>/` beside the pipe |
+| `out_dir` | `str \| None` | `None` | Absolute folder for MIDI files; `None` for `tool-{name}.out/<job_id>/` beside the pipe (`paths.job_output_dir`), in `/tmp` by default: set it for anything worth keeping |
 | `description` | `str` | `"🎼 Audio-to-MIDI transcription server over a named pipe."` | Returned by `get_description` |
 | `help_text` | `str \| None` | `None` | Overrides `HELP.md` for `get_help` |
 | `verbose` | `bool` | `True` | Log commands and events to stdout |
@@ -76,7 +77,7 @@ cpipe --serve amt
 cpipe amt transcribe -j '{"path": "/abs/song.wav"}'
 ```
 
-`cpipe amt transcribe` waits until the job ends and prints the `transcribed` payload (`job_id`, `midi`, `n_notes`, `seconds`, `rtf`) as one JSON line, or the job's `error` or `cancelled`. `-t` limits only the wait for `job_queued`; `-v` shows the job's other events on stderr, without the note rows. The server drops the jobs of a client that leaves, so Ctrl-C or `--no-wait` drops the job, and with `--no-subscribe` its events can't reach `cpipe`.
+`cpipe amt transcribe` waits until the job ends and prints the `job_done` payload (`job_id`, `files`, `result`, `seconds`, `rtf`) as one JSON line, or the job's `error` or `cancelled`. `-t` limits only the wait for `job_queued`; `-v` shows the job's other events on stderr, without the note rows. The job outlives `cpipe`: `--no-wait` returns at once and the file is still written, and Ctrl-C prints the job's id and the `cpipe amt cancel -j '{"job_id": "…"}'` command that stops it. `cpipe amt list_jobs` and `cpipe amt get_job -j '{"job_id": "…"}'` find the result later. With `--no-subscribe` the job's events can't reach `cpipe`.
 
 ### Via `launch.py`
 
@@ -88,9 +89,9 @@ cpipe amt transcribe -j '{"path": "/abs/song.wav"}'
 → {"pid": 1234, "cmd": "transcribe", "path": "/abs/song.wav", "req_id": 1}
 ← {"event": "job_queued", "job_id": "9f…", "position": 0, "warnings": [], "req_id": 1}
 ← {"event": "job_started", "job_id": "9f…", "backend": "stub", "duration_s": 4.0, "req_id": 1}
-← {"event": "progress", "job_id": "9f…", "done_s": 0.0, "total_s": 4.0, "req_id": 1}
+← {"event": "progress", "job_id": "9f…", "stage": "transcribing", "done_s": 0.0, "total_s": 4.0, "req_id": 1}
 ← {"event": "tracks", "job_id": "9f…", "tracks": [{"id": 0, "name": "Piano", "program": 0, "is_drum": false}, …], "req_id": 1}
 ← {"event": "notes", "job_id": "9f…", "t0": 0.0, "t1": 2.0, "columns": ["onset", "offset", "pitch", "velocity", "track", "conf"], "rows": [[0.0, 0.1, 36, 100, 1, 0.9], …], "req_id": 1}
 ← …
-← {"event": "transcribed", "job_id": "9f…", "midi": "/tmp/tool-amt.out/9f…/song.mid", "n_notes": 8, "seconds": 0.01, "rtf": 0.0025, "req_id": 1}
+← {"event": "job_done", "job_id": "9f…", "files": {"midi": "/tmp/tool-amt.out/9f…/song.mid"}, "result": {"n_notes": 8}, "seconds": 0.01, "rtf": 0.0025, "req_id": 1}
 ```
