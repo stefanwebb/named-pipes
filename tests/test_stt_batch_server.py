@@ -376,6 +376,7 @@ def test_a_failed_load_refuses_jobs(tmp_path, monkeypatch, talk):
     monkeypatch.setenv("NAMED_PIPES_DIR", str(tmp_path))
     config = STTBatchConfig(
         name=f"t{os.getpid()}sttbfail",
+        backend="stub",
         backend_kwargs={"fail_load": "weights missing"},
         verbose=False,
     )

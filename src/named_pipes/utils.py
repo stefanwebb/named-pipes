@@ -457,7 +457,16 @@ _EXTRA_MODULES: dict[str, dict[str, tuple[str, ...]]] = {
         "align": ("torch", "transformers", "uroman", "num2words"),
     },
     "amt": {"amt": ("mido", "dettato", "torch"), "muscriptor": ("muscriptor",)},
-    "stt-batch": {"stt-batch": ("numpy", "soundfile")},
+    "stt-batch": {
+        "stt-batch": (
+            "numpy",
+            "soundfile",
+            "parakeet_mlx",
+            "mlx",
+            "silero_vad",
+            "onnxruntime",
+        )
+    },
 }
 
 

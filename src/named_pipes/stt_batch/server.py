@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -68,9 +69,14 @@ class STTBatchState(Enum):
     ERROR = "error"
 
 
+def _default_backend() -> str:
+    """Parakeet on macOS, the stub elsewhere."""
+    return "parakeet" if sys.platform == "darwin" else "stub"
+
+
 class STTBatchConfig(BaseModel):
     name: str = "stt-batch"
-    backend: str = "stub"
+    backend: str = Field(default_factory=_default_backend)
     model: str | None = None
     backend_kwargs: dict = Field(default_factory=dict)
     #: Where files go when a request names no ``out_dir``. Unset: a folder

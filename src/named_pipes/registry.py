@@ -55,6 +55,7 @@ class Backend(str, Enum):
     STUB = "stub"
     DETTATO = "dettato"
     MUSCRIPTOR = "muscriptor"
+    PARAKEET = "parakeet"
 
 
 @dataclass
@@ -124,6 +125,11 @@ BACKENDS: dict[Backend, BackendEntry] = {
         name="muscriptor",
         servers=[ServerType.AMT],
         platforms=["Darwin", "Linux"],
+    ),
+    Backend.PARAKEET: BackendEntry(
+        name="parakeet_mlx",
+        servers=[ServerType.STT_BATCH],
+        platforms=["Darwin"],
     ),
 }
 
@@ -198,6 +204,19 @@ REGISTRY: list[ModelEntry] = [
         servers=[ServerType.AMT],
         backends=[Backend.MUSCRIPTOR],
         description="MuScriptor large (1.4B), model 'large' [MIT code, CC BY-NC 4.0 weights]",
+    ),
+    ModelEntry(
+        hub_id="mlx-community/parakeet-tdt-0.6b-v3",
+        servers=[ServerType.STT_BATCH],
+        backends=[Backend.PARAKEET],
+        default=True,
+        description="Parakeet TDT 0.6B v3: 25 European languages, default STT-batch model on macOS [CC-BY-4.0, credit NVIDIA]",
+    ),
+    ModelEntry(
+        hub_id="mlx-community/parakeet-tdt-0.6b-v2",
+        servers=[ServerType.STT_BATCH],
+        backends=[Backend.PARAKEET],
+        description="Parakeet TDT 0.6B v2: English only [CC-BY-4.0, credit NVIDIA]",
     ),
 ]
 
