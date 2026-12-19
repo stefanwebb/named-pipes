@@ -584,10 +584,10 @@ def amt(tmp_path, monkeypatch):
 
 
 def _check_progressive_job(events: Events, job_id: str) -> None:
-    """At least two ``notes`` events before ``transcribed``, with ``progress``
+    """At least two ``notes`` events before ``job_done``, with ``progress``
     between them, and no velocities."""
     names = [m["event"] for m in events.of(job_id)]
-    assert names[-1] == "transcribed", names
+    assert names[-1] == "job_done", names
     first = names.index("notes")
     second = names.index("notes", first + 1)
     assert "progress" in names[first:second]
@@ -605,11 +605,11 @@ def test_a_job_over_the_pipes_sends_notes_as_it_goes(fake_muscriptor, amt, song)
         events = Events(client)
         queued = client.request("transcribe", path=song)
         assert queued["event"] == "job_queued", queued
-        done = events.wait_for("transcribed", queued["job_id"])
+        done = events.wait_for("job_done", queued["job_id"])
     _check_progressive_job(events, queued["job_id"])
     velocities = [
         m.velocity
-        for track in mido.MidiFile(done["midi"]).tracks
+        for track in mido.MidiFile(done["files"]["midi"]).tracks
         for m in track
         if m.type == "note_on" and m.velocity > 0
     ]
@@ -627,10 +627,10 @@ def test_a_job_with_a_dropped_note_is_transcribed_over_the_pipes(
         events = Events(client)
         queued = client.request("transcribe", path=song)
         assert queued["event"] == "job_queued", queued
-        done = events.wait_for("transcribed", queued["job_id"])
+        done = events.wait_for("job_done", queued["job_id"])
     notes = [
         m
-        for track in mido.MidiFile(done["midi"]).tracks
+        for track in mido.MidiFile(done["files"]["midi"]).tracks
         for m in track
         if m.type == "note_on" and m.velocity > 0
     ]
@@ -766,7 +766,7 @@ def test_muscriptor_sends_notes_during_a_long_job(muscriptor_server):
         events = Events(client)
         queued = client.request("transcribe", path=song)
         assert queued["event"] == "job_queued", queued
-        events.wait_for("transcribed", queued["job_id"], timeout=600)
+        events.wait_for("job_done", queued["job_id"], timeout=600)
     _check_progressive_job(events, queued["job_id"])
 
 
@@ -776,7 +776,7 @@ def test_muscriptor_takes_an_instrument_hint(muscriptor_server):
         events = Events(client)
         queued = client.request("transcribe", path=song, instruments=["acoustic_piano"])
         assert queued["event"] == "job_queued", queued
-        events.wait_for("transcribed", queued["job_id"], timeout=600)
+        events.wait_for("job_done", queued["job_id"], timeout=600)
     tracks = next(m for m in events.of(queued["job_id"]) if m["event"] == "tracks")
     assert tracks["tracks"] == [
         {"id": 0, "name": "Acoustic Piano", "program": 0, "is_drum": False}

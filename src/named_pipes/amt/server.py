@@ -12,30 +12,27 @@ Commands
 transcribe
     Queue the audio file at an absolute ``path``. Answered at once with
     ``job_queued``; the job's events (``job_started``, ``progress``,
-    ``tracks``, ``notes``, ``transcribed``) follow, to that client alone.
+    ``tracks``, ``notes``, ``job_done``) follow, to that client alone.
 
-cancel
-    Cancel one of the caller's queued or running jobs. ``cancelled`` is the
-    job's last event.
+list_components
+    The backends and what each can do.
 
-list_jobs, list_components
-    The queued and running jobs; the backends and what each can do.
+cancel, list_jobs, get_job
+    The job queue's commands (``named_pipes.tools.jobs``): any client may
+    cancel any job, and finished jobs are remembered.
 
 Jobs run one at a time, in the order they arrive, on the single worker thread
-that loaded the model. A job that fails is answered with ``error`` carrying
-its ``job_id``; the next job runs as usual.
+that loaded the model. A job keeps running when its client leaves. A job that
+fails is answered with ``error`` carrying its ``job_id``; the next job runs as
+usual.
 """
 
-import contextlib
 import importlib
 import logging
 import os
-import threading
 import time
 import uuid
-from collections import OrderedDict
-from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 
@@ -51,7 +48,8 @@ from named_pipes.amt.backends import (
     create_backend,
 )
 from named_pipes.amt.midi import write_midi
-from named_pipes.paths import amt_output_dir
+from named_pipes.paths import job_output_dir
+from named_pipes.tools.jobs import Job, JobFailed, JobQueue
 from named_pipes.tools.model_server import ModelServer, ModelWorker
 
 log = logging.getLogger(__name__)
@@ -77,7 +75,7 @@ class AMTConfig(BaseModel):
     model: str | None = None
     backend_kwargs: dict = Field(default_factory=dict)
     #: Where MIDI files go when a request names no ``out_dir``. Unset: a
-    #: folder per job beside the server's pipe (``paths.amt_output_dir``).
+    #: folder per job beside the server's pipe (``paths.job_output_dir``).
     out_dir: str | None = None
     description: str = "🎼 Audio-to-MIDI transcription server over a named pipe."
     help_text: str | None = None
@@ -105,24 +103,15 @@ class AMTConfig(BaseModel):
         return self
 
 
-class _JobFailed(Exception):
+class _JobFailed(JobFailed):
     """The backend sent something the server cannot use."""
 
 
 @dataclass(eq=False)
-class _Job:
-    job_id: str
-    pid: int
-    path: str
-    output: str
-    instruments: list[str] | None
-    tag: dict
-    state: str = "queued"
-    #: Held while sending the job's events and while cancelling it.
-    lock: threading.Lock = field(default_factory=threading.Lock)
-    cancel_event: threading.Event = field(default_factory=threading.Event)
-    cancelled: bool = False
-    created_file: bool = False
+class _AMTJob(Job):
+    #: Absolute path of the MIDI file to write.
+    output: str = ""
+    instruments: list[str] | None = None
 
 
 class AMTServer(ModelServer):
@@ -137,8 +126,10 @@ class AMTServer(ModelServer):
         {"pid": ..., "cmd": "transcribe", "path": "/abs/song.wav"}
 
     Replies with ``job_queued {job_id, position, warnings}``, then sends the
-    job's events to the caller alone, ending with ``transcribed {job_id,
-    midi, ...}`` or ``error {job_id, message}``.
+    job's events to the caller alone, ending with ``job_done {job_id, files:
+    {midi}, result: {n_notes}, ...}`` or ``error {job_id, message}``. The
+    queue itself, with ``cancel``, ``list_jobs`` and ``get_job``, is
+    :attr:`jobs`.
     """
 
     kind = "amt"
@@ -160,18 +151,6 @@ class AMTServer(ModelServer):
         self.backend = backend or create_backend(
             config.backend, config.model, config.backend_kwargs
         )
-        #: Queued and running jobs, oldest first: a job's position is its index.
-        self._jobs: OrderedDict[str, _Job] = OrderedDict()
-        self._jobs_lock = threading.Lock()
-
-        # Registered before the model is there, so a job sent while it loads
-        # waits its turn behind the load instead of being refused.
-        self.handler("transcribe")(self._handle_transcribe)
-        self.handler("cancel")(self._handle_cancel)
-        self.handler("list_jobs")(self._handle_list_jobs)
-        self.handler("list_components")(self._handle_list_components)
-
-        self.set_state(AMTState.LOADING)
         # One thread loads the model and runs every job, one at a time.
         self._worker = ModelWorker(
             f"{config.name}-model",
@@ -179,6 +158,15 @@ class AMTServer(ModelServer):
             self._load_succeeded,
             self._load_failed,
         )
+        self.jobs = JobQueue(self, self._worker)
+
+        # Registered before the model is there, so a job sent while it loads
+        # waits its turn behind the load instead of being refused.
+        self.jobs.register()
+        self.handler("transcribe")(self._handle_transcribe)
+        self.handler("list_components")(self._handle_list_components)
+
+        self.set_state(AMTState.LOADING)
         self._worker.start()
 
     def _load(self) -> None:
@@ -188,7 +176,7 @@ class AMTServer(ModelServer):
         self.backend.load()
 
     def _list_interfaces(self) -> list[str]:
-        return [*super()._list_interfaces(), "amt"]
+        return [*super()._list_interfaces(), "jobs", "amt"]
 
     def _get_config(self) -> dict:
         return {
@@ -210,7 +198,7 @@ class AMTServer(ModelServer):
         self._trace(">>", msg.get("cmd"), msg)
         super().msg_handler_fn(msg, pid)
 
-    def send_event(self, event: str, pid: int | None = None, **kwargs):
+    def send_event(self, event: str, pid: int | None = None, /, **kwargs):
         self._trace("<<", event, {"event": event, **kwargs})
         super().send_event(event, pid, **kwargs)
 
@@ -271,17 +259,21 @@ class AMTServer(ModelServer):
                 instruments = None
 
         job_id = uuid.uuid4().hex
-        folder = out_dir or self.config.out_dir or amt_output_dir(self.name, job_id)
+        folder = out_dir or self.config.out_dir or job_output_dir(self.name, job_id)
         output = os.path.abspath(os.path.join(folder, f"{Path(path).stem}.mid"))
-        job = _Job(job_id, pid, path, output, instruments, tag)
-        with self._jobs_lock:
+        job = _AMTJob(job_id, pid, path, tag, output=output, instruments=instruments)
+
+        def free(active: list[Job]) -> str | None:
             if os.path.exists(output) or any(
-                j.output == output for j in self._jobs.values()
+                isinstance(j, _AMTJob) and j.output == output for j in active
             ):
-                refuse(f"the output file '{output}' already exists or is in use")
-                return
-            position = len(self._jobs)
-            self._jobs[job_id] = job
+                return f"the output file '{output}' already exists or is in use"
+            return None
+
+        position = self.jobs.add(job, free)
+        if isinstance(position, str):
+            refuse(position)
+            return
         self.reply(
             pid,
             "job_queued",
@@ -290,40 +282,7 @@ class AMTServer(ModelServer):
             warnings=warnings,
             **tag,
         )
-        self._worker.submit(lambda: self._run_job(job))
-
-    def _handle_cancel(self, msg: dict, pid: int | None):
-        job_id = msg.get("job_id")
-        with self._jobs_lock:
-            job = self._jobs.get(job_id) if isinstance(job_id, str) else None
-        if job is not None and job.pid != pid:
-            self.reply(
-                pid, "error", message=f"job '{job_id}' belongs to another client"
-            )
-            return
-        with job.lock if job is not None else contextlib.nullcontext():
-            # A job that has sent its last event can no longer be cancelled.
-            if job is None or job.cancelled or job.state == "finished":
-                self.reply(pid, "error", message=f"no queued or running job '{job_id}'")
-                return
-            job.cancelled = True
-            job.cancel_event.set()
-            self.reply(pid, "cancelled", job_id=job.job_id, **self.request_tag(msg))
-        self._forget(job)
-
-    def _handle_list_jobs(self, msg: dict, pid: int | None):
-        with self._jobs_lock:
-            jobs = [
-                {
-                    "job_id": job.job_id,
-                    "pid": job.pid,
-                    "path": job.path,
-                    "state": job.state,
-                    "position": position,
-                }
-                for position, job in enumerate(self._jobs.values())
-            ]
-        self.reply(pid, "jobs", jobs=jobs)
+        self.jobs.submit(job, self._run_job)
 
     def _handle_list_components(self, msg: dict, pid: int | None):
         # The loaded backend's runtime can name its device, e.g. "torch/mps".
@@ -345,65 +304,14 @@ class AMTServer(ModelServer):
         self.reply(pid, "components", components={"backend": backends})
 
     # -----------------------------------------------------------------------
-    # Clients that leave
-    # -----------------------------------------------------------------------
-
-    def unsubscribe(self, pid: int):
-        super().unsubscribe(pid)
-        with self._jobs_lock:
-            jobs = [job for job in self._jobs.values() if job.pid == pid]
-        for job in jobs:
-            self._abandon(job)
-
-    def _abandon(self, job: _Job) -> None:
-        """Cancel *job* without telling anyone: its client has gone."""
-        with self._jobs_lock:
-            self._jobs.pop(job.job_id, None)
-        with job.lock:
-            if job.state != "finished":
-                job.cancelled = True
-                job.cancel_event.set()
-
-    # -----------------------------------------------------------------------
     # Jobs (worker thread)
     # -----------------------------------------------------------------------
 
-    def _send(self, job: _Job, send: Callable[[], None], last: bool = False) -> bool:
-        """Call *send* unless *job* is cancelled; True if it was called.
-
-        Holding the job's lock, so that nothing follows ``cancelled``. Once
-        the *last* event is sent, the job can no longer be cancelled.
-        """
-        with job.lock:
-            if job.cancelled:
-                return False
-            if last:
-                job.state = "finished"
-            send()
-            return True
-
-    def _run_job(self, job: _Job) -> None:
-        if job.cancelled:
-            return
-        if not self.has_subscriber(job.pid):
-            self._abandon(job)
-            return
+    def _run_job(self, job: Job) -> None:
+        assert isinstance(job, _AMTJob)
         if self._load_error is not None:
-            self._send(
-                job,
-                lambda: self.reply(
-                    job.pid,
-                    "error",
-                    job_id=job.job_id,
-                    message=f"model failed to load: {self._load_error}",
-                    **job.tag,
-                ),
-                last=True,
-            )
-            self._forget(job)
+            self.jobs.fail(job, f"model failed to load: {self._load_error}")
             return
-        with self._jobs_lock:
-            job.state = "running"
         self.set_state(AMTState.TRANSCRIBING)
         started = time.monotonic()
         ctx = _JobContext(self, job)
@@ -411,68 +319,33 @@ class AMTServer(ModelServer):
             self.backend.transcribe(
                 job.path, TranscribeOptions(instruments=job.instruments), ctx
             )
-            if not job.cancelled:
-                ctx.finish()
-                os.makedirs(os.path.dirname(job.output), exist_ok=True)
-                write_midi(job.output, ctx.track_list, ctx.all_notes)
-                job.created_file = True
-                seconds = time.monotonic() - started
-                duration = ctx.duration_s
-                self._send(
-                    job,
-                    lambda: self.reply(
-                        job.pid,
-                        "transcribed",
-                        job_id=job.job_id,
-                        midi=job.output,
-                        n_notes=len(ctx.all_notes),
-                        seconds=seconds,
-                        rtf=seconds / duration if duration else None,
-                        **job.tag,
-                    ),
-                    last=True,
-                )
-        except Exception as exc:
-            log.exception("%s: job %s failed", self._tool_name, job.job_id)
-            self._remove_output(job)
-            message = (
-                str(exc)
-                if isinstance(exc, _JobFailed)
-                else f"{type(exc).__name__}: {exc}"
-            )
-            self._send(
+            if job.cancelled:
+                return
+            ctx.finish()
+            os.makedirs(os.path.dirname(job.output), exist_ok=True)
+            write_midi(job.output, ctx.track_list, ctx.all_notes)
+            job.outputs.append(job.output)
+            seconds = time.monotonic() - started
+            duration = ctx.duration_s
+            self.jobs.done(
                 job,
-                lambda: self.reply(
-                    job.pid, "error", job_id=job.job_id, message=message, **job.tag
-                ),
-                last=True,
+                {"midi": job.output},
+                {"n_notes": len(ctx.all_notes)},
+                seconds=seconds,
+                rtf=seconds / duration if duration else None,
             )
         finally:
-            if job.cancelled:
-                self._remove_output(job)
-            self._forget(job)
             if self._load_error is None:
                 self.set_state(AMTState.IDLE)
-
-    def _forget(self, job: _Job) -> None:
-        with self._jobs_lock:
-            self._jobs.pop(job.job_id, None)
-
-    @staticmethod
-    def _remove_output(job: _Job) -> None:
-        """Delete the file *job* wrote, if it wrote one."""
-        if job.created_file:
-            job.created_file = False
-            try:
-                os.remove(job.output)
-            except OSError:
-                pass
 
     # -----------------------------------------------------------------------
     # Cleanup
     # -----------------------------------------------------------------------
 
     def close(self):
+        jobs = getattr(self, "jobs", None)
+        if jobs is not None:
+            jobs.cancel_all()  # quietly, so that a long job stops promptly
         worker = getattr(self, "_worker", None)
         if worker is not None:
             worker.stop()
@@ -487,7 +360,7 @@ class _JobContext(JobContext):
     case the backend caught it.
     """
 
-    def __init__(self, server: AMTServer, job: _Job):
+    def __init__(self, server: AMTServer, job: _AMTJob):
         self.cancel_event = job.cancel_event
         self._server = server
         self._job = job
@@ -545,13 +418,7 @@ class _JobContext(JobContext):
             }
             for t in tracks
         ]
-        server, job = self._server, self._job
-        server._send(
-            job,
-            lambda: server.reply(
-                job.pid, "tracks", job_id=job.job_id, tracks=rows, **job.tag
-            ),
-        )
+        self._server.jobs.send(self._job, "tracks", tracks=rows)
 
     def notes(self, t0: float, t1: float, notes: list[Note]) -> None:
         if not self._accepting():
@@ -573,7 +440,7 @@ class _JobContext(JobContext):
     # --- what the server adds ---
 
     def finish(self) -> None:
-        """Send what the backend left out before ``transcribed``.
+        """Send what the backend left out before ``job_done``.
 
         Raises the failure the backend was told about, if any.
         """
@@ -591,15 +458,8 @@ class _JobContext(JobContext):
             self._send_progress(total, total)
 
     def _accepting(self) -> bool:
-        """False once the job is cancelled or has failed; cancels it if its
-        client has gone."""
-        job = self._job
-        if job.cancelled or self._failure is not None:
-            return False
-        if not self._server.has_subscriber(job.pid):
-            self._server._abandon(job)
-            return False
-        return True
+        """False once the job is cancelled or has failed."""
+        return not self._job.cancelled and self._failure is None
 
     def _fail(self, message: str) -> None:
         self._failure = _JobFailed(f"the backend sent invalid output: {message}")
@@ -645,34 +505,18 @@ class _JobContext(JobContext):
     def _send_started(self, duration_s: float | None) -> None:
         self._started = True
         self.duration_s = duration_s
-        server, job = self._server, self._job
-        server._send(
-            job,
-            lambda: server.reply(
-                job.pid,
-                "job_started",
-                job_id=job.job_id,
-                backend=server.backend.name,
-                duration_s=duration_s,
-                **job.tag,
-            ),
+        server = self._server
+        server.jobs.send(
+            self._job,
+            "job_started",
+            backend=server.backend.name,
+            duration_s=duration_s,
         )
 
     def _send_progress(self, done_s: float, total_s: float | None) -> None:
         self._progress_sent = True
         self._last_progress = (done_s, total_s)
-        server, job = self._server, self._job
-        server._send(
-            job,
-            lambda: server.reply(
-                job.pid,
-                "progress",
-                job_id=job.job_id,
-                done_s=done_s,
-                total_s=total_s,
-                **job.tag,
-            ),
-        )
+        self._server.jobs.progress(self._job, "transcribing", done_s, total_s)
 
     def _send_notes(self, t0: float, t1: float, notes: list[Note]) -> None:
         """One ``notes`` event, or several of at most ``MAX_ROWS`` rows.
@@ -699,17 +543,6 @@ class _JobContext(JobContext):
         rows = [
             [n.onset, n.offset, n.pitch, n.velocity, n.track, n.conf] for n in notes
         ]
-        server, job = self._server, self._job
-        server._send(
-            job,
-            lambda: server.reply(
-                job.pid,
-                "notes",
-                job_id=job.job_id,
-                t0=t0,
-                t1=t1,
-                columns=COLUMNS,
-                rows=rows,
-                **job.tag,
-            ),
+        self._server.jobs.send(
+            self._job, "notes", t0=t0, t1=t1, columns=COLUMNS, rows=rows
         )

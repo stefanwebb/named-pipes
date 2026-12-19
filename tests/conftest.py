@@ -21,6 +21,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "transport": (
         "test_tool_*.py",
         "test_transport_*.py",
+        "test_jobs_*.py",
         "test_data_named_pipe.py",
         "test_shared_ring.py",
         "test_interface_conformance.py",

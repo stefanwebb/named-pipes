@@ -2,6 +2,8 @@
 
 Turns audio files into MIDI files. A client sends the absolute path of an audio file; the server queues a job, answers at once, then sends the job's progress, tracks and notes to that client alone, writes a `.mid` file and says where. Jobs run one at a time, in the order they arrive, on the thread that loaded the model. `get_config` reports the backend.
 
+The queue is the shared `jobs` interface (`cancel`, `list_jobs`, `get_job` and the job events). A job keeps running when the client that sent it leaves: only `cancel`, from any client, or stopping the server ends it early. A client that comes back, or any other, finds the result with `list_jobs` and `get_job`; the last 100 finished jobs are remembered until the server stops.
+
 Pipe: `/tmp/tool-amt`
 
 ## Built-in commands
@@ -9,10 +11,10 @@ Pipe: `/tmp/tool-amt`
 | Command | Request | Response event |
 |---|---|---|
 | `subscribe` | `{"pid": <int>, "cmd": "subscribe"}` | `{"event": "subscribed"}` |
-| `unsubscribe` | `{"pid": <int>, "cmd": "unsubscribe"}` | *(none)*; drops the client's queued jobs and cancels its running one |
+| `unsubscribe` | `{"pid": <int>, "cmd": "unsubscribe"}` | *(none)*; the client's jobs run on, and their events are no longer sent |
 | `ping` | `{"pid": <int>, "cmd": "ping"}` | `{"event": "pong"}` |
 | `get_state` | `{"pid": <int>, "cmd": "get_state"}` | `{"event": "state", "state": "<value>"}` — `loading`, `idle`, `transcribing` or `error` |
-| `list_interfaces` | `{"pid": <int>, "cmd": "list_interfaces"}` | `{"event": "interfaces", "interfaces": ["base", "amt"]}` |
+| `list_interfaces` | `{"pid": <int>, "cmd": "list_interfaces"}` | `{"event": "interfaces", "interfaces": ["base", "jobs", "amt"]}` |
 | `get_interface` | `{"pid": <int>, "cmd": "get_interface", "name": "amt"}` | `{"event": "interface", "interface": {...}}` |
 | `get_description` | `{"pid": <int>, "cmd": "get_description"}` | `{"event": "description", "description": "<one-line description>"}` |
 | `get_help` | `{"pid": <int>, "cmd": "get_help"}` | `{"event": "help", "help": "<this text>"}` |
@@ -41,22 +43,6 @@ Answered at once:
 
 A request that cannot be served gets `{"event": "error", "message": "..."}` with no `job_id`, and no job is made: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `instruments` is not a list of strings or names an instrument the backend does not know; or the output file already exists or another queued or running job will write it.
 
-### `cancel` — cancel one of your jobs
-
-```json
-{"pid": 12345, "cmd": "cancel", "job_id": "<hex>"}
-```
-
-Answered with `{"event": "cancelled", "job_id": "<hex>"}`, the job's last event: a queued job never starts, and a running one stops, sends nothing more and leaves no file. A job that is not queued or running (unknown or finished), or that another client sent, gets `error`.
-
-### `list_jobs` — the queue
-
-```json
-{"event": "jobs", "jobs": [{"job_id": "<hex>", "pid": 12345, "path": "/abs/song.wav", "state": "running", "position": 0}]}
-```
-
-Every queued and running job, of every client, in queue order. `state` is `running` or `queued`.
-
 ### `list_components` — the backends
 
 ```json
@@ -65,19 +51,53 @@ Every queued and running job, of every client, in queue order. `state` is `runni
 
 `instruments` is `null` for a backend that takes no instrument hint.
 
+## Job commands (the `jobs` interface)
+
+### `cancel` — cancel any job
+
+```json
+{"pid": 12345, "cmd": "cancel", "job_id": "<hex>"}
+```
+
+Any client may cancel any queued or running job. The canceller is answered with `{"event": "cancelled", "job_id": "<hex>"}`. If another client sent the job and is still connected, it gets `cancelled` too, with its `transcribe` request's `req_id`. That is the job's last event: a queued job never starts, and a running one stops, sends nothing more and leaves no file. A job that is not queued or running (unknown or finished) gets `{"event": "error", "message": "no queued or running job '<hex>'"}`.
+
+### `list_jobs` — the queue and the finished jobs
+
+```json
+{"event": "jobs", "jobs": [{"job_id": "<hex>", "pid": 12345, "path": "/abs/song.wav", "state": "running", "position": 0, "stage": "transcribing", "done_s": 2.0, "total_s": 4.0, "files": null, "result": null, "message": null}]}
+```
+
+Every queued and running job, of every client, in queue order (the running one first), then the remembered finished jobs, newest first.
+
+### `get_job` — one job
+
+```json
+{"pid": 12345, "cmd": "get_job", "job_id": "<hex>"}
+```
+
+Answered with `{"event": "job", ...}` and the same fields as a `list_jobs` entry, or `{"event": "error", "message": "no job '<hex>'"}` for a job it does not know. Every field is always there:
+
+- `job_id`, `pid` (the client that sent it), `path` (the input) and `state`: `queued`, `running`, `done`, `failed` or `cancelled`.
+- `position`: the index in the queue; `null` once finished.
+- `stage`, `done_s`, `total_s`: from the latest `progress`; `null` before it.
+- `files`, `result`: as in `job_done`, for a `done` job; otherwise `null`.
+- `message`: why a `failed` job failed; otherwise `null`.
+
+Finished jobs are kept in memory only: the last 100 are remembered, and all are forgotten when the server stops. The files they wrote stay.
+
 ## Job events
 
-Sent only to the client that sent the job, each with its `job_id` and the request's `req_id` if it had one, in this order:
+Sent only to the client that sent the job, each with its `job_id` and the request's `req_id` if it had one, in this order. If that client has gone, they are skipped and the job runs on.
 
 | Event | Fields | When |
 |---|---|---|
 | `job_started` | `job_id`, `backend`, `duration_s` (`null` if unknown) | The job begins |
-| `progress` | `job_id`, `done_s`, `total_s` (`null` if unknown) | At the start (`done_s: 0`), as the backend goes, and at the end (`done_s` = `total_s`) |
+| `progress` | `job_id`, `stage` (always `transcribing`), `done_s`, `total_s` (`null` if unknown) | At the start (`done_s: 0`), as the backend goes, and at the end (`done_s` = `total_s`) |
 | `tracks` | `job_id`, `tracks: [{id, name, program, is_drum}]` | Once, before any notes |
 | `notes` | `job_id`, `t0`, `t1`, `columns`, `rows` | One or more, in time order; `progress` may come in between |
-| `transcribed` | `job_id`, `midi`, `n_notes`, `seconds`, `rtf` | The MIDI file is written |
+| `job_done` | `job_id`, `files: {midi}`, `result: {n_notes}`, `seconds`, `rtf` | The MIDI file is written |
 
-A job that fails after it was queued (the backend raised or sent something unusable, the file appeared meanwhile, an I/O error) ends with `{"event": "error", "job_id": "<hex>", "message": "..."}` instead of `transcribed`, and leaves no file. The next job runs as usual.
+A job that fails after it was queued (the backend raised or sent something unusable, the file appeared meanwhile, an I/O error) ends with `{"event": "error", "job_id": "<hex>", "message": "..."}` instead of `job_done`, and leaves no file. The next job runs as usual.
 
 ### `notes`
 
@@ -90,16 +110,20 @@ A job that fails after it was queued (the backend raised or sent something unusa
 - Every row's onset is within `[t0, t1]`, **both ends included**.
 - A batch of more than 1000 notes is split into events of at most 1000 rows, sorted by onset. The first event keeps the batch's `t0`, each later one starts at its first onset, and each ends where the next one starts (the last at the batch's `t1`).
 
-### `transcribed`
+### `job_done`
 
-- `midi`: the MIDI file's absolute path.
-- `n_notes`: how many notes it holds.
+```json
+{"event": "job_done", "job_id": "<hex>", "files": {"midi": "/tmp/tool-amt.out/<hex>/song.mid"}, "result": {"n_notes": 8}, "seconds": 0.01, "rtf": 0.0025}
+```
+
+- `files.midi`: the MIDI file's absolute path.
+- `result.n_notes`: how many notes it holds.
 - `seconds`: wall time from the start of the job to the file being written.
 - `rtf`: `seconds / duration_s`, or `null` if the duration is unknown.
 
 ## Where the MIDI file goes
 
-The folder is the request's `out_dir`, else the server's `AMTConfig.out_dir`, else `<pipe dir>/tool-<name>.out/<job_id>/` (`/tmp/tool-amt.out/<job_id>/` by default). The file is the input's name with `.mid` (`/a/song.mp3` → `song.mid`). The folder is made when the job writes its file. An existing file is never overwritten.
+The folder is the request's `out_dir`, else the server's `AMTConfig.out_dir`, else `<pipe dir>/tool-<name>.out/<job_id>/` (`/tmp/tool-amt.out/<job_id>/` by default). That default sits beside the pipes in `/tmp`, which the system may clear, so give `out_dir` for anything worth keeping. The file is the input's name with `.mid` (`/a/song.mp3` → `song.mid`). The folder is made when the job writes its file. An existing file is never overwritten.
 
 The file is type 1, with one MIDI track per transcribed track, each named and with its program. Times use 480 ticks per beat at 120 bpm (MIDI's default tempo, so no tempo message). Drums are on MIDI channel 10; the other tracks take channels 1, 2, 3, … in order, skipping 10. A note without a velocity is written at 80.
 

@@ -234,7 +234,7 @@ def test_dettato_transcribes_a_recording_to_midi_with_velocities(dettato_server)
         events = Events(client)
         queued = client.request("transcribe", path=song)
         assert queued["event"] == "job_queued", queued
-        done = events.wait_for("transcribed", queued["job_id"])
+        done = events.wait_for("job_done", queued["job_id"])
         rows = [
             row
             for m in events.of(queued["job_id"])
@@ -245,7 +245,7 @@ def test_dettato_transcribes_a_recording_to_midi_with_velocities(dettato_server)
     assert all(row[3] is not None for row in rows)
     note_ons = [
         m
-        for track in mido.MidiFile(done["midi"]).tracks
+        for track in mido.MidiFile(done["files"]["midi"]).tracks
         for m in track
         if m.type == "note_on" and m.velocity > 0
     ]
@@ -274,4 +274,4 @@ def test_an_instrument_hint_is_ignored_with_a_warning(dettato_server):
         assert queued["event"] == "job_queued", queued
         assert len(queued["warnings"]) == 1
         assert "dettato" in queued["warnings"][0]
-        events.wait_for("transcribed", queued["job_id"])
+        events.wait_for("job_done", queued["job_id"])

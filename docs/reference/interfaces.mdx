@@ -33,7 +33,7 @@ All four are Pydantic models in `named_pipes.interfaces`.
   The event that answers the command, sent to the caller alone. A client waiting for the answer uses it to tell the answer from broadcasts such as `state_changed`. Use `"state_changed"` for a command answered only by a change of state, `NO_REPLY` (`""`) for a command that is not answered, and leave it `None` when undeclared. A failed command is answered with `error` instead. Every command in the bundled interfaces declares it, and [`cpipe`](/cli/cpipe#which-event-is-the-answer) relies on it.
 </ParamField>
 <ParamField body="ends_with" type="list[str]" default="[]">
-  The events that end the job the command starts; empty for a command that starts none. The `reply` then carries the job's `job_id`, and the job's last event to the caller is one of these, with that `job_id`. `amt`'s `transcribe` declares `["transcribed", "error", "cancelled"]`, and [`cpipe`](/cli/cpipe#which-event-is-the-answer) waits for one of them.
+  The events that end the job the command starts, for a job that ends some other way than the [`jobs`](#jobs) interface's; empty otherwise, and no bundled command sets it. A command whose `reply` is `job_queued` needs none: its job ends with one of `JOB_END_EVENTS` (`job_done`, `error` or `cancelled`). When `ends_with` is set, [`cpipe`](/cli/cpipe#which-event-is-the-answer) waits for those events instead.
 </ParamField>
 
 ### `EventSpec`
@@ -58,11 +58,34 @@ All four are Pydantic models in `named_pipes.interfaces`.
 | `chat` | `named_pipes.interfaces.CHAT` | [`ChatServer`](/servers/chat) |
 | `tts` | `named_pipes.interfaces.TTS` | [`TTSServer`](/servers/tts) |
 | `stt` | `named_pipes.interfaces.STT` | [`STTServer`](/servers/stt) |
+| `jobs` | `named_pipes.interfaces.JOBS` | [`AMTServer`](/servers/amt), and any server built on `named_pipes.tools.jobs.JobQueue`: the [job queue](#jobs) |
 | `amt` | `named_pipes.interfaces.AMT` | [`AMTServer`](/servers/amt) |
 | `playback` | `named_pipes.interfaces.PLAYBACK` | [`TTSServer`](/servers/tts#playback-ring): where its [shared-memory playback ring](/concepts/shared-memory) is |
 | `motion` | `named_pipes.interfaces.MOTION` | [`MotionStubServer`](/servers/motion), and any server that calls `add_motion_handlers` |
 
 `named_pipes.registry.INTERFACES` maps names to these objects, and `get_interface` looks names up there.
+
+## Jobs
+
+`jobs` is the job queue that every job server shares (`named_pipes.tools.jobs.JobQueue`), so clients learn one protocol for long work. A command whose `reply` is `job_queued` starts a job, such as `amt`'s `transcribe`. The reply carries the `job_id`. The job's events then go to the client that sent it, each with that `job_id` and the request's `req_id`, and the last is one of `JOB_END_EVENTS` (in `named_pipes.interfaces.jobs`): `job_done`, `error` or `cancelled`. [`cpipe`](/cli/cpipe#which-event-is-the-answer) uses this rule to wait for any job, without knowing the server.
+
+| Command | Reply | What it does |
+|---|---|---|
+| `cancel` | `cancelled` | Cancels any queued or running job (`job_id`), whoever sent it. The job's sender gets `cancelled` too, with its own `req_id` |
+| `list_jobs` | `jobs` | Queued and running jobs in queue order, then the remembered finished jobs, newest first |
+| `get_job` | `job` | One queued, running or remembered finished job (`job_id`) |
+
+| Event | Fields |
+|---|---|
+| `job_queued` | `job_id`, `position`, `warnings` |
+| `job_started` | `job_id`, `backend`, `duration_s` |
+| `progress` | `job_id`, `stage`, `done_s`, `total_s` |
+| `job_done` | `job_id`, `files` (paths by kind), `result` (what the server says about it), `seconds`, `rtf` |
+| `cancelled` | `job_id` |
+| `error` | `message`, and `job_id` for a job that failed after it was queued |
+| `jobs` / `job` | One entry per job, or one entry: `job_id`, `pid`, `path`, `state`, `position`, `stage`, `done_s`, `total_s`, `files`, `result`, `message`, always all of them, `null` where one does not apply |
+
+A job outlives its client: when the client that sent it leaves, its events are skipped and the job runs on. Only `cancel` or stopping the server ends a job early. The server remembers the last 100 finished jobs, in memory, until it restarts, so a client can find a result later with `list_jobs` and `get_job`. A job's default output folder is `tool-NAME.out/JOB_ID/` beside the pipes, in `/tmp` by default, so a request's `out_dir` is the place for anything worth keeping. For `amt`, `files` is `{"midi": ...}` and `result` is `{"n_notes": ...}`.
 
 ## Defining your own
 

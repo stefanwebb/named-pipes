@@ -35,7 +35,9 @@ class CommandSpec(BaseModel):
 
 `reply` names the event that answers the command, sent to the caller alone, so a client can tell the answer from broadcasts such as `state_changed`. Use `"state_changed"` for a command answered only by a change of state, `NO_REPLY` (`""`) for one that is not answered, and leave it `None` when undeclared. Every command in the bundled interfaces declares it; `cpipe` waits for that event.
 
-`ends_with` lists the events that end the job a command starts, and is empty for a command that starts none. The `reply` then carries the job's `job_id`, and the job's last event to the caller is one of these, with that `job_id`. `amt`'s `transcribe` declares `["transcribed", "error", "cancelled"]`; `cpipe` waits for one of them.
+A command whose `reply` is `job_queued` starts a job of the [`jobs`](#jobs) interface: the reply carries the job's `job_id`, and the job's last event to the caller is one of `JOB_END_EVENTS` (`job_done`, `error` or `cancelled`), with that `job_id`. `cpipe` waits for one of them.
+
+`ends_with` lists the events that end the job a command starts, for a job that ends some other way; it is empty otherwise, and no bundled command sets it. When it is set, `cpipe` waits for those events instead.
 
 ### `EventSpec`
 
@@ -204,3 +206,41 @@ One motion interface for every motion model (`named_pipes.motion`). A pose is a 
 | `synthesize` | `synthesized` | Next frames from optional context poses, prompt and `pose` constraints |
 
 A request the model cannot honour is answered with `error` (`cmd`, `message`) and generates nothing.
+
+---
+
+### `JOBS`
+
+The shared job queue (`named_pipes.tools.jobs`), for any server that runs long jobs one at a time (`amt`). A command answered with `job_queued` starts a job. The job's events go to the client that sent it, with its `job_id` and the request's `req_id`, and end with one of `JOB_END_EVENTS`: `job_done`, `error` or `cancelled`. A job outlives its client: events for a client that has gone are skipped and the job runs on. Only `cancel`, from any client, or stopping the server ends it early. The last 100 finished jobs are remembered, in memory, until the server stops. A job's default output folder is `tool-NAME.out/JOB_ID/` beside the pipes (`paths.job_output_dir`), in `/tmp` by default, so a request's `out_dir` is the place for anything worth keeping.
+
+| Command | Reply event | Description |
+|---|---|---|
+| `cancel` | `cancelled` | Cancel any queued or running job (arg: `job_id`); the job's sender gets `cancelled` too, with its own `req_id` |
+| `list_jobs` | `jobs` | Queued and running jobs in queue order, then finished jobs, newest first |
+| `get_job` | `job` | One queued, running or remembered finished job (arg: `job_id`) |
+
+| Event | Fields | Description |
+|---|---|---|
+| `job_queued` | `job_id`, `position`, `warnings` | The answer to a job-starting command |
+| `job_started` | `job_id`, `backend`, `duration_s?` | The job has started |
+| `progress` | `job_id`, `stage`, `done_s`, `total_s?` | How far it has got |
+| `job_done` | `job_id`, `files`, `result`, `seconds`, `rtf?` | Its files are written; its last event |
+| `cancelled` | `job_id` | Response to `cancel`; its last event |
+| `error` | `message`, `job_id?` | A refused command (no `job_id`), or a job that failed (its last event) |
+| `jobs` / `job` | `jobs` / the fields of one entry | Responses to `list_jobs` / `get_job`. An entry always has `job_id`, `pid`, `path`, `state`, `position`, `stage`, `done_s`, `total_s`, `files`, `result` and `message`, with `null` where one does not apply |
+
+---
+
+### `AMT`
+
+Audio-to-MIDI transcription (`named_pipes.amt`), on top of `jobs`. See [`amt/HELP.md`](../amt/HELP.md).
+
+| Command | Reply event | Description |
+|---|---|---|
+| `transcribe` | `job_queued` | Queue an audio file (`path`, `out_dir?`, `instruments?`); ends with `job_done` (`files.midi`, `result.n_notes`), `error` or `cancelled` |
+| `list_components` | `components` | The backends and what each can do |
+
+| Event | Fields | Description |
+|---|---|---|
+| `tracks` | `job_id`, `tracks` | The piece's tracks, before any notes |
+| `notes` | `job_id`, `t0`, `t1`, `columns`, `rows` | Notes with an onset in `[t0, t1]` |
