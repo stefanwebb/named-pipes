@@ -23,6 +23,8 @@ with AMTServer(AMTConfig(out_dir="/abs/midi")) as server:
 ```
 </CodeGroup>
 
+`cpipe amt transcribe` waits until the job ends, however long that takes, and prints the `transcribed` payload as one JSON line: `{"job_id": ..., "midi": ..., "n_notes": ..., "seconds": ..., "rtf": ...}`, where `midi` is the path of the MIDI file. A job that fails or is cancelled prints its `error` or `cancelled` instead. `-t` limits only the wait for `job_queued`; `-v` shows the job's other events on stderr, without the note rows. The server drops the jobs of a client that leaves, so Ctrl-C drops the job, `--no-wait` drops it as soon as it is sent, and with `--no-subscribe` its events can't reach `cpipe` at all.
+
 ## Commands
 
 ### `transcribe` — queue an audio file

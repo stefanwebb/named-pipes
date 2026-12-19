@@ -30,9 +30,12 @@ class CommandSpec(BaseModel):
     description: str
     args: list[ArgSpec] = []
     reply: str | None = None
+    ends_with: list[str] = []
 ```
 
 `reply` names the event that answers the command, sent to the caller alone, so a client can tell the answer from broadcasts such as `state_changed`. Use `"state_changed"` for a command answered only by a change of state, `NO_REPLY` (`""`) for one that is not answered, and leave it `None` when undeclared. Every command in the bundled interfaces declares it; `cpipe` waits for that event.
+
+`ends_with` lists the events that end the job a command starts, and is empty for a command that starts none. The `reply` then carries the job's `job_id`, and the job's last event to the caller is one of these, with that `job_id`. `amt`'s `transcribe` declares `["transcribed", "error", "cancelled"]`; `cpipe` waits for one of them.
 
 ### `EventSpec`
 
