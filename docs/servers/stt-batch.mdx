@@ -1,0 +1,143 @@
+---
+title: "Batch transcription server"
+description: "Queue audio and video files and get transcripts back: JSON, a Premiere Pro transcript, SRT, WebVTT and plain text."
+icon: "file-audio"
+---
+
+`STTBatchServer` transcribes recordings: a client sends the absolute path of an audio or video file, and the server queues a job, answers at once, then streams the transcript's segments to that client alone, writes the transcript files and says where. Jobs run one at a time, in the order they arrive. It is a separate server from the live [`stt`](/servers/stt) server, so an hour-long file never holds up dictation.
+
+The files are our own `json` (everything; every other format is rendered from it), an Adobe Premiere Pro static transcript (`premiere`), `srt` and `vtt` captions, and plain text (`txt`). For now the only backend is `stub`, which returns a fixed transcript without a model, so you can build and test a client, and check the files in Premiere and on YouTube, before a real model arrives.
+
+<CodeGroup>
+```bash cpipe
+pip install "named-pipes[stt-batch]"      # and ffmpeg, for video and compressed audio
+cpipe --serve stt-batch
+cpipe stt-batch transcribe -j '{"path": "/abs/talk.mp4", "outputs": ["premiere", "srt"], "out_dir": "/abs/captions"}'
+```
+
+```python Python
+from named_pipes.stt_batch import STTBatchConfig, STTBatchServer
+
+with STTBatchServer(STTBatchConfig(out_dir="/abs/captions")) as server:
+    server.listen().wait()
+```
+</CodeGroup>
+
+`cpipe stt-batch transcribe` waits until the job ends and prints the `job_done` payload as one JSON line, with the path of each file in `files`. As on every [job server](/reference/interfaces#jobs), the job outlives `cpipe`: `--no-wait` returns at once, Ctrl-C prints the `cancel` command, and `list_jobs` and `get_job` find the result later.
+
+<Note>
+  Install [ffmpeg](https://ffmpeg.org) (`brew install ffmpeg`, `apt install ffmpeg`) to read video and compressed audio. Without it, only what `soundfile` opens (WAV, FLAC, Ogg, …) works, and any other file fails with a message saying to install ffmpeg.
+</Note>
+
+## Commands
+
+### `transcribe` — queue a file
+
+<ParamField body="path" type="str" required>
+  Absolute path of the audio or video file. A relative path is refused: the server's working directory is not the client's.
+</ParamField>
+<ParamField body="language" type="str">
+  A code such as `en` or `pt-BR`. It must be one the backend lists in `list_components`, or a regional form of one (`en-GB` for `en`). Default: the backend detects it.
+</ParamField>
+<ParamField body="diarize" type="bool" default="false">
+  Label who speaks when. Refused by a backend without diarization.
+</ParamField>
+<ParamField body="num_speakers" type="int">
+  How many speakers there are, if known. Ignored, with a warning, without `diarize: true`.
+</ParamField>
+<ParamField body="vocabulary" type="list[str]">
+  Words and names to expect. Ignored, with a warning, by a backend that takes no vocabulary.
+</ParamField>
+<ParamField body="outputs" type="list[str]" default="all">
+  Any of `json`, `premiere`, `srt`, `vtt` and `txt`. `json` is always written.
+</ParamField>
+<ParamField body="out_dir" type="str">
+  Absolute folder for the files. Default: the server's `out_dir`, else `tool-NAME.out/JOB_ID/` beside its pipe, in `/tmp`.
+</ParamField>
+
+Answered at once with `job_queued {job_id, position, warnings}`. A request that can't be served gets `error {message}` and makes no job: a bad path or `out_dir`, a malformed or unsupported language, `diarize` with a backend that can't, a `num_speakers` below 1, an unknown output, or an output file that exists or that another queued job will write.
+
+### `list_components` — the backends
+
+`components {components: {backend: {NAME: {description, license, runtime, default_model, capabilities, languages}}}}`, where `capabilities` holds `diarization`, `vocabulary`, `confidence` and `language_detection`, and an empty `languages` list means any language.
+
+## Job events
+
+| Event | Fields | When |
+|---|---|---|
+| `job_started` | `job_id`, `backend`, `duration_s` | The job begins; `duration_s` is the file's length, `null` if unknown |
+| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `decoding`, then `transcribing`, then `writing` |
+| `segment` | `job_id`, `id`, `start`, `end`, `text`, `language`, `speaker`, `words` | One per segment, in time order |
+| `job_done` | `job_id`, `files`, `result`, `seconds`, `rtf` | The files are written |
+
+```json
+{"event": "segment", "job_id": "9f2c…", "id": 0, "start": 0.0, "end": 1.4, "text": "Hello and welcome.", "language": "en", "speaker": "S1", "words": [{"word": "Hello", "start": 0.0, "end": 0.47, "confidence": 0.9}]}
+```
+
+- Times are seconds from the start of the file, as a player or Premiere shows them. If a video's audio track starts later than its picture, that gap is kept as silence, so captions are never off by it.
+- `speaker` is an id such as `S1`, or `null` without `diarize`. `confidence` is `null` when the backend gives none; it is never made up.
+- `job_done`'s `result` holds `duration_s`, `n_segments`, `language`, `speakers` (`[{id, name}]`), `failed` (`[{start, end, message}]`, spans that could not be transcribed) and `warnings` (e.g. a file with several audio tracks).
+- A file without speech ends with `job_done`, only the `json` file, and a warning. If every span fails, the job ends with `error`. A job that fails or is cancelled leaves no files.
+
+## Files
+
+For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `talk.txt`, all UTF-8. An existing file is never overwritten.
+
+| Format | What it holds |
+|---|---|
+| `json` | `{"format": "named-pipes/stt-batch", "version": 1, "source", "duration_s", "backend", "model", "language", "speakers", "segments", "failed"}`, with every word's times and confidence |
+| `premiere` | Premiere Pro's static transcript. Languages map to Premiere's list (`en` → `en-us`, `pt` → `pt-br`, `zh` → `cmn-hans`); anything else is `??-??`. A null confidence is written as 1.0. Without diarization, every segment belongs to one `Speaker 1` |
+| `srt`, `vtt` | Captions of at most 42 characters and 5 s, breaking at sentence ends, pauses and speaker changes. No speaker names or styling |
+| `txt` | Paragraphs headed `[H:MM:SS]`, and the speaker's name when diarized. Without speakers, a 2 s pause starts a new paragraph |
+
+### In Premiere Pro
+
+1. Import the video into your project and open it, or a sequence made from it.
+2. Transcribe it with `"outputs": ["premiere"]` and the video's absolute path.
+3. In the **Text** panel, open the **Transcript** tab, choose **⋯ → Import** (or **Import Static Transcript**), and pick `talk.premiere.json`. Import it on the **source clip**, so the times match the clip from its first frame.
+4. The transcript appears with its speakers. Use it for text-based editing, or choose **Create captions** to make captions from it.
+
+### On YouTube
+
+1. Transcribe the video with `"outputs": ["srt"]`.
+2. In YouTube Studio, open the video, choose **Subtitles**, pick the language, then **Add** → **Upload file** → **With timing**, and select `talk.srt`.
+3. Check the captions in the preview and **Publish**.
+
+## Config — `STTBatchConfig`
+
+<ParamField body="name" type="str" default="stt-batch">
+  Tool name. The pipe is `/tmp/tool-NAME`.
+</ParamField>
+<ParamField body="backend" type="str" default="stub">
+  Recognition backend. `cpipe --serve stt-batch --stt-batch-backend NAME` sets it.
+</ParamField>
+<ParamField body="model" type="str | None" default="None">
+  Model id; `None` for the backend's default.
+</ParamField>
+<ParamField body="backend_kwargs" type="dict" default="{}">
+  Options for the backend.
+</ParamField>
+<ParamField body="out_dir" type="str | None" default="None">
+  Absolute folder for the files when a request names none.
+</ParamField>
+<ParamField body="description" type="str">
+  One-line description returned by `get_description`.
+</ParamField>
+<ParamField body="help_text" type="str | None">
+  Overrides the bundled `HELP.md`.
+</ParamField>
+<ParamField body="verbose" type="bool" default="true">
+  Log commands and events to stdout.
+</ParamField>
+
+## Backends
+
+| Backend | Licence | Notes |
+|---|---|---|
+| `stub` | Apache-2.0 | For tests and client development. Ignores the audio (which is still decoded) and returns a fixed 6 s conversation, four segments with two speakers, scaled to fit a shorter file. Declares every capability and the languages `en`, `de`, `fr` and `es` |
+
+The stub's options, in `backend_kwargs`: `step_delay_s` (seconds between segments), `fail_load` (the load fails with this message), `capabilities` (overrides such as `{"diarization": false}`), `fail_span` (the second segment's span fails), `no_speech` (nothing is found) and `fail_all` (every span fails).
+
+## States
+
+`loading` → `idle` ⇄ `transcribing`, with `error` on failure. See [Server state](/concepts/state).
