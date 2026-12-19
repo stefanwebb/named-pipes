@@ -57,6 +57,30 @@ with STTBatchServer(STTBatchConfig(out_dir="/abs/captions")) as server:
 
 Answered at once with `job_queued {job_id, position, warnings}`. A request that can't be served gets `error {message}` and makes no job: a bad path or `out_dir`, a malformed or unsupported language, `diarize` with a backend that can't, a `num_speakers` below 1, an unknown output, or an output file that exists or that another queued job will write.
 
+### `render` — write the files again from an edited transcript
+
+<ParamField body="transcript" type="str" required>
+  Absolute path of a JSON transcript this server wrote (`"format": "named-pipes/stt-batch"`, `"version": 1`).
+</ParamField>
+<ParamField body="outputs" type="list[str]" required>
+  At least one of `json`, `premiere`, `srt`, `vtt` and `txt`.
+</ParamField>
+<ParamField body="speaker_names" type="dict[str, str]">
+  New names by speaker id, e.g. `{"S1": "Ada"}`. Every id must be one of the transcript's `speakers`.
+</ParamField>
+<ParamField body="out_dir" type="str">
+  Absolute folder for the files. Default: the transcript's folder. The files are named after the transcript: `talk.json` gives `talk.srt`, `talk.premiere.json`, and so on.
+</ParamField>
+<ParamField body="overwrite" type="bool" default="false">
+  Replace existing files, and save the new speaker names and rebuilt words in the transcript itself. Without it, an existing output file is refused and the transcript is never changed.
+</ParamField>
+
+Answered at once with `rendered {files, warnings}`: `files` holds the absolute path of each file written, by output name. No model is used and no job is queued, so `render` answers while a job runs, while the model loads and after it failed to load. A request that can't be served gets `error {message}` and nothing is written: a bad path, a file that isn't a version 1 stt-batch transcript (the message names the first malformed field), an unknown output or speaker id, an output file that exists without `overwrite`, or one that a queued or running job will write.
+
+Edit only a segment's `text`; its `words` are rebuilt from it when they no longer spell it. Words still there keep their times. A changed word takes the time of the word it replaces, an added word fills the gap between its neighbours, and a removed word is dropped. New words have a `null` confidence. A segment whose text is emptied is left out of every file but the JSON. Each file is written to a temporary file beside it, then moved into place.
+
+Without `overwrite`, new speaker names are only in the files written, and `warnings` says they were not saved in the transcript.
+
 ### `list_components` — the backends
 
 `components {components: {backend: {NAME: {description, license, runtime, default_model, capabilities, languages}}}}`, where `capabilities` holds `diarization`, `vocabulary`, `confidence` and `language_detection`, and an empty `languages` list means any language.
@@ -81,7 +105,7 @@ Answered at once with `job_queued {job_id, position, warnings}`. A request that 
 
 ## Files
 
-For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `talk.txt`, all UTF-8. An existing file is never overwritten.
+For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `talk.txt`, all UTF-8. A job never overwrites an existing file; only `render` with `overwrite` does (see [Correcting a transcript](#correcting-a-transcript)).
 
 | Format | What it holds |
 |---|---|
@@ -96,6 +120,18 @@ For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `t
 2. Transcribe it with `"outputs": ["premiere"]` and the video's absolute path.
 3. In the **Text** panel, open the **Transcript** tab, choose **⋯ → Import** (or **Import Static Transcript**), and pick `talk.premiere.json`. Import it on the **source clip**, so the times match the clip from its first frame.
 4. The transcript appears with its speakers. Use it for text-based editing, or choose **Create captions** to make captions from it.
+
+### Correcting a transcript
+
+1. Transcribe the file. Keep its `json`; the other files are made from it.
+   ```bash
+   cpipe stt-batch transcribe -j '{"path": "/abs/talk.mp4", "diarize": true, "out_dir": "/abs/captions"}'
+   ```
+2. Open `/abs/captions/talk.json` and fix a misheard word in a segment's `text`, e.g. `"Hello and welcome."` to `"Hello and goodbye."`. Leave `words` as it is.
+3. Render the files again, giving `Speaker 1` its real name. With `overwrite`, the files and the transcript are replaced.
+   ```bash
+   cpipe stt-batch render -j '{"transcript": "/abs/captions/talk.json", "outputs": ["premiere", "srt", "txt"], "speaker_names": {"S1": "Ada"}, "overwrite": true}'
+   ```
 
 ### On YouTube
 

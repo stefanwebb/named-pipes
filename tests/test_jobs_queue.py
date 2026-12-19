@@ -415,6 +415,26 @@ def test_list_jobs_order_and_entries(jobs):
     assert listed[4]["message"] is None
 
 
+def test_active_is_a_snapshot_of_queued_and_running_jobs(jobs):
+    server = jobs()
+    with ToolClient(server.name) as client:
+        events = Events(client)
+        finished = _run(client)["job_id"]
+        events.wait_for("job_done", finished)
+        running = _run(client, delay=5)["job_id"]
+        queued = _run(client)["job_id"]
+        events.wait_for("progress", running)
+        active = server.jobs.active()
+        assert [(j.job_id, j.state) for j in active] == [
+            (running, "running"),
+            (queued, "queued"),
+        ]
+        assert client.request("cancel", job_id=running)["event"] == "cancelled"
+        assert [j.job_id for j in active] == [running, queued]  # not a live view
+        events.wait_for("job_done", queued)
+    assert server.jobs.active() == []
+
+
 # ---------------------------------------------------------------------------
 # The cap on active jobs per client
 # ---------------------------------------------------------------------------

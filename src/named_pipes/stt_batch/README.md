@@ -15,6 +15,7 @@ Pipe: `/tmp/tool-stt-batch`
 | Command | Description |
 |---|---|
 | `transcribe` | Queue a file — answered at once with `job_queued`, then `job_started`, `progress` (`decoding`, `transcribing`, `writing`), `segment`, `job_done` (`files.{json,premiere,srt,vtt,txt}`, `result.{duration_s,n_segments,language,speakers,failed,warnings}`) |
+| `render` | Write the files again from an edited JSON transcript, with new speaker names if asked — answered at once with `rendered {files, warnings}`, without the queue or the model |
 | `cancel` | Cancel any queued or running job, from any client |
 | `list_jobs` | Every queued and running job, then the last 100 finished jobs |
 | `get_job` | One queued, running or remembered finished job |
@@ -54,7 +55,11 @@ An unknown `backend` or a relative `out_dir` fails validation.
 
 ### Formats (`formats.py`)
 
-`build_document(...)` makes the JSON document; `to_json`, `to_premiere`, `to_srt`, `to_vtt` and `to_txt` each take only that document, so an edited JSON file can be rendered again. SRT and VTT use `cues(..., speakers=...)` and `subtitles` from `named_pipes.stt.align.batch`, so captions also break where the speaker changes.
+`build_document(...)` makes the JSON document; `to_json`, `to_premiere`, `to_srt`, `to_vtt` and `to_txt` each take only that document, so an edited JSON file can be rendered again. `render(doc, output)` gives the contents of one output file; jobs and `render` both write through it. SRT and VTT use `cues(..., speakers=...)` and `subtitles` from `named_pipes.stt.align.batch`, so captions also break where the speaker changes.
+
+### Rendering again (`render.py`)
+
+What `render` does, with no server imports: `load_transcript` reads and checks a transcript (format, version 1, the shape of every field); `rebuild_words` rebuilds a segment's words from its edited `text` by matching normalised words with `difflib` (matched words keep their times, replaced words share the span of those they replace, added words fill the gap, removed words are dropped); `reconcile` does that for a whole copy of the document; `apply_speaker_names` renames speakers; `render_files` renders the files in memory with `formats.render`, leaving segments without words out of all but `json`; and `write_atomic` writes each file through a temporary file in its folder, moved into place with `os.replace` (`overwrite`) or `os.link` (never replacing a file).
 
 ### Backends (`backends.py`)
 
