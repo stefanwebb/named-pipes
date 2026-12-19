@@ -16,11 +16,24 @@ segments, numbers them, maps speakers and writes the files.
 
 import dataclasses
 import logging
+import math
+import platform
+import sys
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
+
+from named_pipes.stt.pipeline.base import (
+    SAMPLE_RATE,
+    VAD,
+    TokenTiming,
+    WordTiming,
+    tokens_to_words,
+)
+from named_pipes.stt_batch.pieces import plan_pieces
 
 log = logging.getLogger(__name__)
 
@@ -243,8 +256,217 @@ class StubBackend(STTBatchBackend):
             ctx.progress(end, duration_s)
 
 
+# ---------------------------------------------------------------------------
+# Parakeet: NVIDIA Parakeet TDT 0.6B through parakeet-mlx, on Apple silicon
+# ---------------------------------------------------------------------------
+
+#: Parakeet TDT 0.6B v3's languages.
+_PARAKEET_LANGUAGES = (
+    "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it",
+    "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk",
+)  # fmt: skip
+#: Silence appended to each piece: Parakeet emits nothing for audio that ends
+#: mid-word.
+_PAD_S = 0.2
+
+
+class ParakeetBackend(STTBatchBackend):
+    """Parakeet TDT, one offline pass per piece of the file.
+
+    The file is cut at silences into pieces of at most ``max_piece_s``
+    (:mod:`named_pipes.stt_batch.pieces`); pieces without speech are skipped.
+    Times are counted from the start of the file. A word's confidence is the
+    geometric mean of its tokens' confidences. The model reports no language.
+
+    Options (``STTBatchConfig.backend_kwargs``):
+
+    - ``max_piece_s``: the longest piece sent to the model (default 120).
+    - ``vad``: the VAD that finds silences, any name in
+      ``named_pipes.stt.pipeline.registry`` (default ``"silero"``).
+    - ``dtype``: ``"bfloat16"`` (default), ``"float16"`` or ``"float32"``.
+    """
+
+    name = "parakeet"
+    capabilities = Capabilities(
+        diarization=False,
+        vocabulary=False,
+        confidence=True,
+        language_detection=False,
+    )
+    license = "CC-BY-4.0 weights (credit NVIDIA); parakeet-mlx Apache-2.0"
+    runtime = "mlx"
+    description = (
+        "NVIDIA Parakeet TDT 0.6B through parakeet-mlx: offline, the file cut "
+        "at silences."
+    )
+    default_model = "mlx-community/parakeet-tdt-0.6b-v3"
+    languages = _PARAKEET_LANGUAGES
+
+    def __init__(self, model: str | None, options: dict):
+        super().__init__(model, options)
+        self.max_piece_s = float(options.get("max_piece_s", 120.0))
+        if not self.max_piece_s > 0:
+            raise ValueError(f"max_piece_s must be above 0, not {self.max_piece_s}")
+        self._vad_name = str(options.get("vad", "silero"))
+        self._dtype = str(options.get("dtype", "bfloat16"))
+        self._pad = np.zeros(int(_PAD_S * SAMPLE_RATE), np.float32)
+        self._vad: VAD | None = None
+        # parakeet-mlx's model, mlx.core and get_logmel, once loaded.
+        self._m: Any = None
+        self._mx: Any = None
+        self._get_logmel: Any = None
+
+    def load(self) -> None:
+        if sys.platform != "darwin" or platform.machine() != "arm64":
+            raise RuntimeError(
+                "the parakeet backend needs macOS on Apple silicon (parakeet-mlx "
+                f"runs on MLX); this is {sys.platform} on {platform.machine()}"
+            )
+        import mlx.core as mx
+        from parakeet_mlx import from_pretrained
+        from parakeet_mlx.audio import get_logmel
+
+        from named_pipes.stt.pipeline import registry
+
+        m = from_pretrained(self.model, dtype=getattr(mx, self._dtype))
+        sr = m.preprocessor_config.sample_rate
+        if sr != SAMPLE_RATE:
+            raise ValueError(f"{self.model}: expected a 16 kHz model, got {sr} Hz")
+        vad = registry.build("vad", self._vad_name)
+        vad.load()
+        self._mx, self._get_logmel, self._m, self._vad = mx, get_logmel, m, vad
+
+    def transcribe(
+        self,
+        audio: np.ndarray,
+        duration_s: float,
+        options: TranscribeOptions,
+        ctx: JobContext,
+    ) -> None:
+        if audio.size == 0:
+            ctx.progress(duration_s, duration_s)
+            return
+        assert self._vad is not None, "load() first"
+        last_start: float | None = None
+        for piece in plan_pieces(audio, self._vad, self.max_piece_s):
+            if ctx.cancel_event.is_set():
+                return
+            start_s, end_s = piece.start / SAMPLE_RATE, piece.end / SAMPLE_RATE
+            if piece.speech:
+                samples = np.concatenate([audio[piece.start : piece.end], self._pad])
+                try:
+                    sentences = self._recognize(samples)
+                except Exception as exc:
+                    if ctx.cancel_event.is_set():
+                        return
+                    ctx.failed(start_s, end_s, str(exc) or type(exc).__name__)
+                else:
+                    if ctx.cancel_event.is_set():
+                        return
+                    for seg in self._segments(
+                        sentences, start_s, end_s, duration_s, options.language
+                    ):
+                        if last_start is not None and seg.start < last_start:
+                            seg = _not_before(seg, last_start)
+                        last_start = seg.start
+                        ctx.segment(seg)
+            ctx.progress(end_s, duration_s)
+
+    def _recognize(self, samples: np.ndarray) -> list:
+        """One model pass over *samples*; the sentences parakeet-mlx found."""
+        assert self._m is not None and self._mx is not None
+        mx = self._mx
+        try:
+            mel = self._get_logmel(mx.array(samples), self._m.preprocessor_config)
+            return self._m.generate(mel)[0].sentences
+        finally:
+            mx.clear_cache()
+
+    @staticmethod
+    def _segments(
+        sentences: list,
+        piece_start_s: float,
+        piece_end_s: float,
+        duration_s: float,
+        language: str | None,
+    ) -> list[Segment]:
+        """One segment per sentence with words, its times counted from the
+        start of the file and kept inside the piece."""
+        hi = max(piece_start_s, min(piece_end_s, duration_s))
+
+        def clamp(t: float) -> float:
+            return min(max(t + piece_start_s, piece_start_s), hi)
+
+        out = []
+        for sentence in sentences:
+            text = sentence.text.strip()
+            if not text:
+                continue
+            tokens = []
+            for t in sentence.tokens:
+                start, end = clamp(t.start), clamp(t.end)
+                tokens.append(TokenTiming(t.text, start, max(end, start)))
+            words = tokens_to_words(tokens)
+            if not words:
+                continue
+            confidences = _word_confidences(sentence.tokens, words)
+            out.append(
+                Segment(
+                    start=words[0].start,
+                    end=words[-1].end,
+                    text=text,
+                    words=[
+                        Word(w.word, w.start, w.end, c)
+                        for w, c in zip(words, confidences, strict=True)
+                    ],
+                    speaker=None,
+                    language=language,
+                )
+            )
+        return out
+
+
+def _word_confidences(tokens: list, words: list[WordTiming]) -> list[float | None]:
+    """The geometric mean of the confidences of each word's tokens.
+
+    Walks the non-blank tokens as :func:`tokens_to_words` does, adding them to
+    the current word until their joined text is the word. ``None`` for a word
+    with a token that has no confidence.
+    """
+    rest = iter(t for t in tokens if t.text.strip())
+    out: list[float | None] = []
+    for word in words:
+        text = ""
+        confs: list[float | None] = []
+        for t in rest:
+            text += t.text
+            confs.append(getattr(t, "confidence", None))
+            if text.strip() == word.word:
+                break
+        if not confs or any(c is None for c in confs):
+            out.append(None)
+            continue
+        clamped = [min(max(float(c), 0.0), 1.0) for c in confs if c is not None]
+        out.append(math.prod(clamped) ** (1 / len(clamped)))
+    return out
+
+
+def _not_before(seg: Segment, t: float) -> Segment:
+    """*seg* with every time below *t* raised to *t*."""
+    return dataclasses.replace(
+        seg,
+        start=max(seg.start, t),
+        end=max(seg.end, t),
+        words=[
+            dataclasses.replace(w, start=max(w.start, t), end=max(w.end, t))
+            for w in seg.words
+        ],
+    )
+
+
 BACKENDS: dict[str, type[STTBatchBackend]] = {
     StubBackend.name: StubBackend,
+    ParakeetBackend.name: ParakeetBackend,
 }
 
 

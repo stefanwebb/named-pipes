@@ -6,7 +6,7 @@ icon: "file-audio"
 
 `STTBatchServer` transcribes recordings: a client sends the absolute path of an audio or video file, and the server queues a job, answers at once, then streams the transcript's segments to that client alone, writes the transcript files and says where. Jobs run one at a time, in the order they arrive. It is a separate server from the live [`stt`](/servers/stt) server, so an hour-long file never holds up dictation.
 
-The files are our own `json` (everything; every other format is rendered from it), an Adobe Premiere Pro static transcript (`premiere`), `srt` and `vtt` captions, and plain text (`txt`). For now the only backend is `stub`, which returns a fixed transcript without a model, so you can build and test a client, and check the files in Premiere and on YouTube, before a real model arrives.
+The files are our own `json` (everything; every other format is rendered from it), an Adobe Premiere Pro static transcript (`premiere`), `srt` and `vtt` captions, and plain text (`txt`). On macOS the default backend is [`parakeet`](#parakeet), NVIDIA Parakeet TDT 0.6B v3 on Apple silicon. Elsewhere it is `stub`, which returns a fixed transcript without a model, so you can build and test a client.
 
 <CodeGroup>
 ```bash cpipe
@@ -108,7 +108,7 @@ For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `t
 <ParamField body="name" type="str" default="stt-batch">
   Tool name. The pipe is `/tmp/tool-NAME`.
 </ParamField>
-<ParamField body="backend" type="str" default="stub">
+<ParamField body="backend" type="str" default="parakeet on macOS, stub elsewhere">
   Recognition backend. `cpipe --serve stt-batch --stt-batch-backend NAME` sets it.
 </ParamField>
 <ParamField body="model" type="str | None" default="None">
@@ -134,7 +134,26 @@ For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `t
 
 | Backend | Licence | Notes |
 |---|---|---|
-| `stub` | Apache-2.0 | For tests and client development. Ignores the audio (which is still decoded) and returns a fixed 6 s conversation, four segments with two speakers, scaled to fit a shorter file. Declares every capability and the languages `en`, `de`, `fr` and `es` |
+| `parakeet` | CC-BY-4.0 weights (credit NVIDIA); parakeet-mlx Apache-2.0 | The default on macOS. NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx`, on Apple silicon only. 25 European languages, word confidences, no diarization or vocabulary |
+| `stub` | Apache-2.0 | The default off macOS. For tests and client development. Ignores the audio (which is still decoded) and returns a fixed 6 s conversation, four segments with two speakers, scaled to fit a shorter file. Declares every capability and the languages `en`, `de`, `fr` and `es` |
+
+### `parakeet`
+
+`pip install "named-pipes[stt-batch]"` installs it; it needs macOS on Apple silicon, and the load fails with a clear message anywhere else. The first run downloads the weights, about 2.5 GB, from Hugging Face (`mlx-community/parakeet-tdt-0.6b-v3`). `model` may name another parakeet-mlx model, such as the English-only `mlx-community/parakeet-tdt-0.6b-v2`.
+
+The file is cut at silences into pieces of at most 120 s. Each piece with speech gets one offline pass; pieces with no speech are skipped, and a piece the model fails on goes into `result.failed` while the job goes on. Every word's confidence is the geometric mean of its tokens' confidences.
+
+Languages: `bg`, `cs`, `da`, `de`, `el`, `en`, `es`, `et`, `fi`, `fr`, `hr`, `hu`, `it`, `lt`, `lv`, `mt`, `nl`, `pl`, `pt`, `ro`, `ru`, `sk`, `sl`, `sv` and `uk`.
+
+<Tip>
+  Pass `language` in the request. The model does not report the language it heard, so without it the job's `language` is `null` and Premiere shows an unknown language.
+</Tip>
+
+Licences: the weights are CC-BY-4.0, with credit to NVIDIA; parakeet-mlx is Apache-2.0.
+
+Its options, in `backend_kwargs`: `max_piece_s` (the longest piece sent to the model, default 120), `vad` (the VAD that finds silences, any VAD of the [`stt`](/servers/stt) server's components, default `silero`; `energy` needs no model) and `dtype` (`bfloat16`, the default, `float16` or `float32`).
+
+### `stub`
 
 The stub's options, in `backend_kwargs`: `step_delay_s` (seconds between segments), `fail_load` (the load fails with this message), `capabilities` (overrides such as `{"diarization": false}`), `fail_span` (the second segment's span fails), `no_speech` (nothing is found) and `fail_all` (every span fails).
 

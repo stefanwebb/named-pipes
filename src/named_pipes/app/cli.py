@@ -598,7 +598,8 @@ Examples:
                                                (files.midi); the job outlives Ctrl-C
   cpipe amt list_jobs                          list queued, running and finished jobs
   cpipe amt get_job -j '{"job_id": "ID"}'      one job: its state, files and result
-  cpipe --serve stt-batch                      start the file transcription server (stub backend)
+  cpipe --serve stt-batch                      start the file transcription server
+                                               (Parakeet on macOS, stub elsewhere)
   cpipe stt-batch transcribe -j '{"path": "/abs/talk.mp4", "outputs": ["premiere", "srt"]}'
                                                transcribe a file; waits, prints job_done
                                                (files.json, files.premiere, files.srt)
@@ -758,7 +759,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--stt-batch-backend",
         metavar="NAME",
-        help="with --serve stt-batch: transcription backend (default stub)",
+        help=(
+            "with --serve stt-batch: transcription backend "
+            "(default: parakeet on macOS, stub elsewhere)"
+        ),
     )
 
     find = parser.add_argument_group("discovery and catalogues")
