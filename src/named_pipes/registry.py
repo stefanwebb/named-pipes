@@ -127,7 +127,7 @@ BACKENDS: dict[Backend, BackendEntry] = {
         platforms=["Darwin", "Linux"],
     ),
     Backend.PARAKEET: BackendEntry(
-        name="parakeet_mlx",
+        name="parakeet",
         servers=[ServerType.STT_BATCH],
         platforms=["Darwin"],
     ),
