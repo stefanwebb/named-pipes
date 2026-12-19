@@ -205,25 +205,32 @@ class JobQueue:
         return self.send(job, "progress", stage=stage, done_s=done_s, total_s=total_s)
 
     def done(self, job: Job, files: dict, result: dict, **fields) -> bool:
-        """End *job* with ``job_done``; False if it had already ended."""
+        """End *job* with ``job_done``; False if it had already ended.
+
+        The job is retired before the event is sent, so a client that hears
+        ``job_done`` finds the job's slot free.
+        """
         with job.lock:
             if job.cancelled or job.finished:
                 return False
-            self._write(job, "job_done", {"files": files, "result": result, **fields})
             with self._lock:
                 job.files, job.result = files, result
                 self._retire(job, "done")
+            self._write(job, "job_done", {"files": files, "result": result, **fields})
             return True
 
     def fail(self, job: Job, message: str) -> bool:
-        """End *job* with ``error``; False if it had already ended."""
+        """End *job* with ``error``; False if it had already ended.
+
+        Retired before the event is sent, as in :meth:`done`.
+        """
         with job.lock:
             if job.cancelled or job.finished:
                 return False
-            self._write(job, "error", {"message": message})
             with self._lock:
                 job.message = message
                 self._retire(job, "failed")
+            self._write(job, "error", {"message": message})
             return True
 
     def _write(self, job: Job, event: str, fields: dict) -> None:
