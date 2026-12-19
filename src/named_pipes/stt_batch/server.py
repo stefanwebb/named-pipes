@@ -26,6 +26,11 @@ that loaded the model. Each job decodes its file to 16 kHz mono
 (:mod:`named_pipes.stt_batch.decode`), has the backend transcribe it, and
 writes the files :mod:`named_pipes.stt_batch.formats` renders. A job that
 fails or is cancelled leaves no files.
+
+A job with ``diarize`` on a backend that cannot tell speakers apart is
+diarized between decoding and transcribing (stage ``diarizing``), in a child
+process (:mod:`named_pipes.stt_batch.diarize`); each segment the backend
+sends is then labelled and split where the speaker changes.
 """
 
 import json
@@ -50,6 +55,12 @@ from named_pipes.stt_batch.backends import (
     STTBatchBackend,
     TranscribeOptions,
     create_backend,
+)
+from named_pipes.stt_batch.diarize import (
+    DIARIZERS,
+    Turn,
+    assign_speakers,
+    run_diarization,
 )
 from named_pipes.tools.jobs import Job, JobFailed, JobQueue
 from named_pipes.tools.model_server import ModelServer, ModelWorker
@@ -79,6 +90,9 @@ class STTBatchConfig(BaseModel):
     backend: str = Field(default_factory=_default_backend)
     model: str | None = None
     backend_kwargs: dict = Field(default_factory=dict)
+    #: Labels speakers for a backend without diarization (``diarize.DIARIZERS``).
+    diarizer: str = "pyannote"
+    diarizer_kwargs: dict = Field(default_factory=dict)
     #: Where files go when a request names no ``out_dir``. Unset: a folder
     #: per job beside the server's pipe (``paths.job_output_dir``).
     out_dir: str | None = None
@@ -96,6 +110,16 @@ class STTBatchConfig(BaseModel):
             raise ValueError(
                 f"unknown STT-batch backend {value!r}; "
                 f"known backends: {', '.join(BACKENDS)}"
+            )
+        return value
+
+    @field_validator("diarizer")
+    @classmethod
+    def _known_diarizer(cls, value: str) -> str:
+        if value not in DIARIZERS:
+            raise ValueError(
+                f"unknown STT-batch diarizer {value!r}; "
+                f"known diarizers: {', '.join(DIARIZERS)}"
             )
         return value
 
@@ -192,6 +216,8 @@ class STTBatchServer(ModelServer):
             "backend": self.config.backend,
             "model": self.config.model,
             "backend_kwargs": self.config.backend_kwargs,
+            "diarizer": self.config.diarizer,
+            "diarizer_kwargs": self.config.diarizer_kwargs,
             "out_dir": self.config.out_dir,
         }
 
@@ -262,8 +288,14 @@ class STTBatchServer(ModelServer):
             refuse("'diarize' must be true or false")
             return
         if diarize and not backend.capabilities.diarization:
-            refuse(f"backend '{backend.name}' cannot tell speakers apart (diarize)")
-            return
+            diarizer = DIARIZERS[self.config.diarizer]
+            if not diarizer.available():
+                refuse(
+                    f"backend '{backend.name}' cannot tell speakers apart, and the "
+                    f"'{diarizer.name}' diarizer that labels them needs "
+                    f'{diarizer.package}: pip install "named-pipes[diarize]"'
+                )
+                return
 
         num_speakers = msg.get("num_speakers")
         if num_speakers is not None:
@@ -368,7 +400,20 @@ class STTBatchServer(ModelServer):
             }
             for name, cls in BACKENDS.items()
         }
-        self.reply(pid, "components", components={"backend": backends})
+        diarizers = {
+            name: {
+                "description": cls.description,
+                "license": cls.license,
+                "runtime": cls.runtime,
+                "default_model": cls.default_model,
+            }
+            for name, cls in DIARIZERS.items()
+        }
+        self.reply(
+            pid,
+            "components",
+            components={"backend": backends, "diarizer": diarizers},
+        )
 
     # -----------------------------------------------------------------------
     # Jobs (worker thread)
@@ -398,7 +443,27 @@ class STTBatchServer(ModelServer):
             if audio is None or job.cancelled:
                 return
             duration = audio.duration_s
+            warnings = list(audio.warnings)
             ctx = _JobContext(self, job)
+            backend_ctx: JobContext = ctx
+            if job.diarize and not self.backend.capabilities.diarization:
+                self.jobs.progress(job, "diarizing", 0.0, duration)
+                turns = run_diarization(
+                    self.config.diarizer,
+                    self.config.diarizer_kwargs,
+                    audio.samples,
+                    job.num_speakers,
+                    job.cancel_event,
+                )
+                if turns is None or job.cancelled:
+                    return
+                self.jobs.progress(job, "diarizing", duration, duration)
+                if not turns:
+                    warnings.append(
+                        "no speakers were found by the diarizer; "
+                        "segments have no speaker"
+                    )
+                backend_ctx = _DiarizedContext(ctx, turns)
             self.jobs.progress(job, "transcribing", 0.0, duration)
             self.backend.transcribe(
                 audio.samples,
@@ -409,13 +474,12 @@ class STTBatchServer(ModelServer):
                     num_speakers=job.num_speakers,
                     vocabulary=job.vocabulary,
                 ),
-                ctx,
+                backend_ctx,
             )
             if job.cancelled:
                 return
             ctx.finish()
             self.jobs.progress(job, "writing", duration, duration)
-            warnings = list(audio.warnings)
             if ctx.segments:
                 paths = job.paths
             else:
@@ -636,3 +700,29 @@ class _JobContext(JobContext):
             self._speaker_ids[label] = f"S{n}"
             self.speakers.append({"id": f"S{n}", "name": f"Speaker {n}"})
         return self._speaker_ids[label]
+
+
+class _DiarizedContext(JobContext):
+    """Gives each segment the diarizer's speakers, then hands it on.
+
+    A segment is split where the speaker changes
+    (:func:`~named_pipes.stt_batch.diarize.assign_speakers`).
+    """
+
+    def __init__(self, inner: _JobContext, turns: list[Turn]):
+        self.cancel_event = inner.cancel_event
+        self._inner = inner
+        self._turns = turns
+
+    def progress(self, done_s: float, total_s: float | None) -> None:
+        self._inner.progress(done_s, total_s)
+
+    def segment(self, seg: Segment) -> None:
+        for piece in assign_speakers(seg, self._turns):
+            self._inner.segment(piece)
+
+    def failed(self, start: float, end: float, message: str) -> None:
+        self._inner.failed(start, end, message)
+
+    def language(self, code: str) -> None:
+        self._inner.language(code)

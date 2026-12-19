@@ -25,7 +25,8 @@ STT_BATCH = Interface(
             description=(
                 "Queue an audio or video file for transcription. Answered at once "
                 "with job_queued; the job's events follow (job_started, progress "
-                "with stages decoding, transcribing and writing, then segment "
+                "with stages decoding, diarizing (only when the server labels "
+                "speakers itself), transcribing and writing, then segment "
                 "events in time order), ending with job_done, error or cancelled. "
                 "job_done carries files.{json,premiere,srt,vtt,txt} (the absolute "
                 "path of each file written) and result.{duration_s, n_segments, "
@@ -46,8 +47,10 @@ STT_BATCH = Interface(
                 ),
                 ArgSpec(
                     name="diarize",
-                    description="Label who speaks when; refused by a backend "
-                    "without diarization.",
+                    description="Label who speaks when. A backend without "
+                    "diarization uses the server's diarizer (list_components "
+                    "diarizer), run before transcribing; refused only when that "
+                    "diarizer is not installed.",
                     type="bool",
                     required=False,
                 ),
@@ -131,8 +134,10 @@ STT_BATCH = Interface(
                     name="components",
                     type="dict",
                     description="{backend: {name: {description, license, runtime, "
-                    "default_model, capabilities, languages}}}; an empty languages "
-                    "list means any language.",
+                    "default_model, capabilities, languages}}, diarizer: {name: "
+                    "{description, license, runtime, default_model}}}; an empty "
+                    "languages list means any language. The diarizer labels "
+                    "speakers for a backend without diarization.",
                 )
             ],
         ),

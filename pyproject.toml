@@ -94,6 +94,10 @@ stt-batch = [
     "onnxruntime",
     "parakeet-mlx>=0.8.2; sys_platform == 'darwin'",
 ]
+# Speaker labels for stt-batch backends without diarization (Parakeet):
+# pyannote speaker-diarization-community-1. Kept out of `stt-batch` and `all`
+# because it brings PyTorch.
+diarize = ["pyannote.audio>=4", "numpy"]
 # soundfile: the align CLI tests write WAV files; mido: the AMT tests.
 dev = ["pytest", "ruff", "mypy", "numpy", "soundfile", "mido"]
 # The three bundled servers (chat, TTS, STT) with their default backends.
