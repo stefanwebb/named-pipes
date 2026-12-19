@@ -117,6 +117,12 @@ with ToolClient("myservice") as client:  # listen() + subscribe() on enter
 
 ---
 
+### `JobQueue` (`jobs.py`)
+
+The job queue any job server shares (the `jobs` interface): `add` and `submit` a `Job` to run on the server's `ModelWorker`, `send`/`progress`/`done`/`fail` its events, and `register()` the `cancel`, `list_jobs` and `get_job` handlers. Jobs outlive their client, any client may cancel any job, the last 100 finished jobs are remembered, and the files of a failed or cancelled job are removed.
+
+---
+
 ### `ToolState`
 
 ```python
