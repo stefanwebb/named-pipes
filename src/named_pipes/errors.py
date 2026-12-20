@@ -54,3 +54,7 @@ class UnlistedModelError(NamedPipesError, ValueError):
 
 class RegistryError(NamedPipesError, ValueError):
     """The model registry file is malformed."""
+
+
+class ChecksumError(NamedPipesError, RuntimeError):
+    """A downloaded file is not the one the model registry pins."""

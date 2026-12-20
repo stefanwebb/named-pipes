@@ -149,16 +149,12 @@ def _list_tts_models() -> None:
 def _print_models(server: str) -> int:
     """Print the model registry, or one server's part of it. Exit status."""
     from named_pipes import models
+    from named_pipes.installed import installed
 
-    known = models.servers()
-    if server and server not in known:
-        print(
-            f"cpipe: the model registry has no server {server!r} "
-            f"(it lists: {', '.join(known)})",
-            file=sys.stderr,
-        )
+    if not _known_registry_server(server):
         return 1
-    rows = [("SERVER", "SLOT", "NAME", "STATUS", "REVISION", "MODEL", "LICENCE")]
+    header = ("SERVER", "SLOT", "NAME", "STATUS", "INSTALLED", "REVISION", "MODEL")
+    rows: list[tuple] = [(*header, "LICENCE")]
     for e in models.entries(server or None):
         pins = e.pinned
         revision = e.revision or (next(iter(pins.values())) if pins else "")
@@ -168,21 +164,104 @@ def _print_models(server: str) -> int:
                 e.slot,
                 e.alias + (" *" if e.default else ""),
                 e.status,
+                _INSTALLED_WORDS[installed(e).state],
                 revision[:10] or "-",
                 e.model or "-",
                 e.license or "-",
             )
         )
-    widths = [max(len(r[i]) for r in rows) for i in range(6)]
-    for r in rows:
-        print("  ".join(c.ljust(w) for c, w in zip(r[:6], widths)) + "  " + r[6])
+    _print_table(rows)
     print(
         "\n* default. A server loads only what is listed here, unless started "
         "with --allow-unvetted\n(the chat server only warns). vetted: the vetting "
         "suite ran on the pinned revision;\nexperimental: listed, not vetted; "
-        "builtin: no weights."
+        "builtin: no weights.\nINSTALLED: yes, the pinned weights are on this "
+        "machine; other rev, another revision is and\nthe pinned one would be "
+        "downloaded; ?, cannot tell. `cpipe --installed` lists what is here."
     )
     return 0
+
+
+#: How ``--models`` words each ``named_pipes.installed`` state.
+_INSTALLED_WORDS = {
+    "yes": "yes",
+    "other revision": "other rev",
+    "no": "no",
+    "unknown": "?",
+    "none": "-",
+}
+
+
+def _print_table(rows: list[tuple]) -> None:
+    """Print *rows* in columns; the last column is not padded."""
+    last = len(rows[0]) - 1
+    widths = [max(len(r[i]) for r in rows) for i in range(last)]
+    for r in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(r[:last], widths)) + "  " + r[last])
+
+
+def _print_installed(server: str) -> int:
+    """Print the listed models whose weights are on this machine. Exit status."""
+    from named_pipes import installed as on_disk
+    from named_pipes import models
+    from named_pipes.paths import downloads_dir
+
+    if not _known_registry_server(server):
+        return 1
+    rows = [("SERVER", "SLOT", "NAME", "STATUS", "SIZE", "IN", "MODEL")]
+    found = []
+    other_revision = False
+    for e in models.entries(server or None):
+        state = on_disk.installed(e)
+        if not state.on_disk:
+            continue
+        found.append(state)
+        size = on_disk.human_size(state.size)
+        if state.state == "other revision":
+            size, other_revision = "other rev", True
+        model = e.model or "-"
+        if state.where == "package":
+            model = state.detail  # the packages and their versions
+        rows.append((e.server, e.slot, e.alias, e.status, size, state.where, model))
+    if not found:
+        where = f" for the {server} server" if server else ""
+        print(f"No model the registry lists{where} is on this machine.")
+    else:
+        _print_table(rows)
+        here = [f for f in found if f.state == "yes"]
+        elsewhere = len(found) - len(here)
+        total = on_disk.human_size(on_disk.total_size(here))
+        print(
+            f"\n{len(here)} installed"
+            + (f", {elsewhere} at another revision" if elsewhere else "")
+            + f"; {total} on disk (a shared file counted once)."
+        )
+    if other_revision:
+        print(
+            "other rev: the repository is cached, but not at the revision the "
+            "registry pins; a server\nwould download the pinned one first."
+        )
+    print(
+        f"hub: the Hugging Face cache, {on_disk.hub_cache()}\n"
+        f"downloads: {downloads_dir()}\n"
+        f"package: inside a pip package of this Python environment ({sys.prefix})"
+    )
+    return 0
+
+
+def _known_registry_server(server: str) -> bool:
+    """Whether the model registry has *server* (or none was named); say so if not."""
+    from named_pipes import models
+
+    known = models.servers()
+    if not server or server in known:
+        return True
+    print(
+        f"cpipe: the model registry has no server {server!r} "
+        f"(it lists: {', '.join(known)})",
+        file=sys.stderr,
+    )
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -660,6 +739,8 @@ Examples:
   cpipe --models                               list the model registry: what each server
                                                may load, pinned revisions, vetted or not
   cpipe --models stt-batch                     ... for one server
+  cpipe --installed                            list the models that are on this machine,
+                                               with their size and where they are kept
   cpipe --serve tts --tts-model ORG/NAME --allow-unvetted
                                                load a model the registry does not list
   cpipe tts speak -d "Hello there."            speak a sentence
@@ -882,6 +963,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="delete orphaned tool pipes (tool-*) in DIR",
     )
     find.add_argument(
+        "--installed",
+        metavar="SERVER",
+        nargs="?",
+        const="",
+        help="list the models of the registry whose weights are on this "
+        "machine, with their size and where they are kept; SERVER lists one "
+        "server's",
+    )
+    find.add_argument(
         "--stt-components",
         action="store_true",
         help="list STT pipeline components (recognizers, VADs, turn detectors, denoisers, isolators, echo cancellers)",
@@ -897,7 +987,8 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         const="",
         help="list the model registry: every model and component a server may "
-        "load, with its pinned revision, licence and whether it is vetted; "
+        "load, with its pinned revision, licence, whether it is vetted and "
+        "whether it is installed; "
         "SERVER (chat, tts, stt, stt-batch, amt, ardy) lists one server's",
     )
     return parser
@@ -915,6 +1006,10 @@ def main(argv=None):
         _list_tts_models()
     elif args.models is not None:
         status = _print_models(args.models)
+        if status:
+            sys.exit(status)
+    elif args.installed is not None:
+        status = _print_installed(args.installed)
         if status:
             sys.exit(status)
     elif args.list is not None:

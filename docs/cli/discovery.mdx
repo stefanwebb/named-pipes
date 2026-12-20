@@ -53,4 +53,27 @@ cpipe --models              # every server
 cpipe --models tts          # one server: chat, tts, stt, stt-batch, amt or ardy
 ```
 
-Lists what each server may load: the name to choose it by, its status (`vetted`, `experimental`, `builtin` or `deprecated`), the pinned revision, the model and its licence. No server needs to be running. See the [model registry](/servers/models).
+Lists what each server may load: the name to choose it by, its status (`vetted`, `experimental`, `builtin` or `deprecated`), whether it is installed, the pinned revision, the model and its licence. No server needs to be running. See the [model registry](/servers/models).
+
+The `INSTALLED` column reads `yes` when the pinned weights are on this machine, `no` when they are not, `other rev` when the repository is cached at another revision (a server would download the pinned one first), `?` when it cannot tell, and `-` for an entry with no weights.
+
+## `--installed` — the models on this machine
+
+```bash
+cpipe --installed           # every server
+cpipe --installed stt       # one server
+```
+
+```text
+SERVER     SLOT   NAME         STATUS  SIZE    IN       MODEL
+tts        model  kokoro       vetted  339 MB  hub      mlx-community/Kokoro-82M-bf16
+stt        vad    silero       vetted  -       package  silero-vad 6.3, onnxruntime 1.32.0
+stt-batch  model  parakeet-v3  vetted  2.3 GB  hub      mlx-community/parakeet-tdt-0.6b-v3
+
+3 installed; 2.6 GB on disk (a shared file counted once).
+hub: the Hugging Face cache, /Users/you/.cache/huggingface/hub
+downloads: /Users/you/.cache/named_pipes/models
+package: inside a pip package of this Python environment (/path/to/.venv)
+```
+
+Lists only the registry's models whose weights are here, with their size and where they are kept. It looks at folders and package metadata: nothing is downloaded or loaded. [Where weights are kept](/servers/models#where-weights-are-kept) explains the three places.

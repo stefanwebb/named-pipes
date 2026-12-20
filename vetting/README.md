@@ -32,7 +32,7 @@ A failed run always keeps its working folder and prints where it is.
 
 ## What a run checks
 
-Every run confirms that the weights in the Hugging Face cache are the revision the registry pins. Then, by kind of entry:
+Every run confirms that the weights in the Hugging Face cache are the revision the registry pins. (A file from a URL is checked against the SHA-256 the registry gives whenever its server loads it, vetting or not.) Then, by kind of entry:
 
 | Entry | Check | Bar |
 |---|---|---|
@@ -79,7 +79,7 @@ The numbers are from one run on one machine. `peak_rss_gb` is the server process
 
 ## Add or update a model
 
-1. Add an `[server.slot.alias]` entry to `models.toml`, with `source = "hub"` and the full commit id of the repository as `revision` (a branch or a tag is refused: it can move).
+1. Add an `[server.slot.alias]` entry to `models.toml`, with `source = "hub"` and the full commit id of the repository as `revision` (a branch or a tag is refused: it can move). For weights at a plain address, use `source = "url"` and a `[[server.slot.alias.downloads]]` table per file, with its `url`, its `sha256` (`shasum -a 256 FILE`) and the `path` to save it at.
 2. For a TTS model, add a `ModelProfile` with the same alias to `named_pipes/tts/catalog.py`. For an STT component, give the entry its `target` class.
 3. Run `python vetting/vet.py <entry> --write`.
 4. Commit `models.toml` with the new block.

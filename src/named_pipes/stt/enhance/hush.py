@@ -30,48 +30,32 @@ Isolation Benchmark (unprocessed 23.21%, VoxLock 4.95%) and 33.00% on AMI
 (unprocessed 33.03%) — i.e. useful against quiet background voices, no help
 against close competing talkers.
 
-Weights and library are downloaded from the authors' repositories pinned to
-fixed revisions, and the native library's SHA-256 is checked before it is
-loaded. Only macOS arm64 is pinned here; pass ``lib_path=`` for a library you
-built from ``native/weya_nc_build`` (or for Linux/Windows) and ``model=`` for
-a local bundle. ``atten_lim_db`` (default 100 = unlimited) caps suppression.
+Weights and library are downloaded from the authors' repositories at the
+addresses the model registry gives (``[[stt.denoiser.hush.downloads]]`` in
+``models.toml``: fixed revisions, each with its SHA-256), and both are checked
+against their SHA-256 before they are loaded. Only macOS arm64 has a library
+listed; pass ``lib_path=`` for a library you built from
+``native/weya_nc_build`` (or for Linux/Windows) and ``model=`` for a local
+bundle. ``atten_lim_db`` (default 100 = unlimited) caps suppression.
 """
 
 from __future__ import annotations
 
 import contextlib
 import ctypes
-import hashlib
 import platform
 from pathlib import Path
 
 import numpy as np
 
-from named_pipes.stt.enhance._download import cache_root, download
+from named_pipes import models
+from named_pipes.stt.enhance._download import fetch
 from named_pipes.stt.pipeline.base import BufferedEnhancer, Denoiser
 
-HF_REVISION = "a55d932cbf6344d284ac985f21e7f6e5bc4d38a5"
-GH_COMMIT = "9f6414e91461a8f4bdf9840c0cdcdcb7da986339"
 BUNDLE = "advanced_dfnet16k_model_best_onnx.tar.gz"
-BUNDLE_URL = f"https://huggingface.co/weya-ai/hush/resolve/{HF_REVISION}/onnx/{BUNDLE}"
-BUNDLE_SHA256 = "45632ccaa82b71bb743d6caa7c78e983fe2f2790a3af7f6ec48e6ed7ba085df6"
-LIBS = {
-    # (system, machine): (file, sha256)
-    ("Darwin", "arm64"): (
-        "libweya_nc.dylib",
-        "4bcd38634000d456ad68db4b6ff97fe4a462542aa65ac5f910fbf374ca33fbaa",
-    ),
-}
-LIB_URL = f"https://raw.githubusercontent.com/pulp-vision/Hush/{GH_COMMIT}/deployment/lib/{{name}}"
+#: The folder of the download folder that holds the bundle and the library.
+FOLDER = "hush"
 FRAME = 160
-
-
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 class HushDenoiser(BufferedEnhancer, Denoiser):
@@ -96,15 +80,22 @@ class HushDenoiser(BufferedEnhancer, Denoiser):
         self._y = np.zeros(FRAME, dtype=np.float32)
 
     def _resolve(self) -> tuple[Path, Path]:
-        root = cache_root() / "hush"
+        """The model bundle and the native library, downloaded if needed.
+
+        Both come from the addresses the model registry lists for Hush and
+        are checked against the SHA-256 it gives, every time.
+        """
         p = Path(str(self.model)).expanduser()
         if p.is_file():
             bundle = p
         elif self.model == BUNDLE:
-            bundle = download(BUNDLE_URL, root / BUNDLE)
-            if _sha256(bundle) != BUNDLE_SHA256:
-                bundle.unlink()
-                raise RuntimeError("Hush model bundle failed its SHA-256 check")
+            listed = models.download(f"{FOLDER}/{BUNDLE}")
+            if listed is None:
+                raise RuntimeError(
+                    "the model registry lists no download for the Hush bundle; "
+                    "pass model= with a local bundle"
+                )
+            bundle = fetch(listed)
         else:
             raise FileNotFoundError(f"Hush model bundle not found: {self.model}")
         if self.lib_path:
@@ -112,19 +103,14 @@ class HushDenoiser(BufferedEnhancer, Denoiser):
             if not lib.is_file():
                 raise FileNotFoundError(f"libweya_nc not found: {lib}")
             return bundle, lib
-        key = (platform.system(), platform.machine())
-        if key not in LIBS:
+        # The library is the download listed for this system and machine.
+        libraries = [d for d in models.downloads_in(FOLDER) if d.platform is not None]
+        if not libraries:
+            key = (platform.system(), platform.machine())
             raise RuntimeError(
                 f"no pinned libweya_nc for {key}; build it from pulp-vision/Hush and pass lib_path="
             )
-        name, sha = LIBS[key]
-        lib = download(LIB_URL.format(name=name), root / name)
-        if _sha256(lib) != sha:
-            lib.unlink()
-            raise RuntimeError(
-                "libweya_nc failed its SHA-256 check; refusing to load it"
-            )
-        return bundle, lib
+        return bundle, fetch(libraries[0])
 
     def load(self) -> None:
         if self._sess is not None:

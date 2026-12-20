@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import platform
 import tomllib
 from collections.abc import Iterable
 from functools import lru_cache
@@ -89,6 +90,35 @@ class Vetted(BaseModel):
     machine: str
 
 
+class Download(BaseModel):
+    """One file a ``url`` entry downloads: where from, where to, and its checksum."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    url: str
+    #: The file's SHA-256: what is downloaded is checked against it, so the
+    #: entry is these exact bytes whatever the address serves later.
+    sha256: str
+    #: Where it is saved, as a path inside the download folder
+    #: (``named_pipes.paths.downloads_dir``).
+    path: str
+    #: An archive: the folder it is unpacked to, inside the download folder.
+    #: The archive is deleted once unpacked, so this is what stays on disk.
+    unpacked: str | None = None
+    #: Only for this system and machine, as ``Darwin-arm64``; ``None`` for any.
+    platform: str | None = None
+
+    def applies(self) -> bool:
+        """Whether this machine is one the file is for."""
+        here = f"{platform.system()}-{platform.machine()}"
+        return self.platform is None or self.platform == here
+
+    @property
+    def kept(self) -> str:
+        """What stays on disk: the unpacked folder of an archive, else the file."""
+        return self.unpacked or self.path
+
+
 class Entry(BaseModel):
     """One model or component a server may load."""
 
@@ -129,6 +159,10 @@ class Entry(BaseModel):
     #: Why not to use it, and what to use instead. Makes the entry deprecated.
     deprecated: str | None = None
     vetted: Vetted | None = None
+
+    #: A ``url`` source: the files it downloads, each with its address and
+    #: SHA-256. Empty for a component whose library downloads for itself.
+    downloads: tuple[Download, ...] = ()
 
     #: STT components: the class that implements it, ``module.path:ClassName``.
     target: str | None = None
@@ -266,6 +300,7 @@ def _check(entries: Iterable[Entry], where: str) -> None:
     """What must hold across entries, and for an entry's fields together."""
     pins: dict[str, tuple[str, str]] = {}
     defaults: dict[tuple, str] = {}
+    saved: dict[str, tuple[Download, str]] = {}
     for e in entries:
         if e.source == "hub":
             if not e.pinned:
@@ -276,6 +311,34 @@ def _check(entries: Iterable[Entry], where: str) -> None:
             raise RegistryError(
                 f"{where}: [{e.key}] pins a revision but its source is {e.source!r}"
             )
+        if e.downloads and e.source != "url":
+            raise RegistryError(
+                f"{where}: [{e.key}] lists downloads, which only a url source has"
+            )
+        for d in e.downloads:
+            if not d.url.startswith("https://"):
+                raise RegistryError(
+                    f"{where}: [{e.key}] downloads {d.url!r}, which is not https"
+                )
+            if len(d.sha256) != 64 or not _is_hex(d.sha256):
+                raise RegistryError(
+                    f"{where}: [{e.key}] gives {d.path} a sha256 that is not "
+                    "64 hex digits"
+                )
+            for inside in (d.path, d.unpacked):
+                if inside is not None and (
+                    os.path.isabs(inside) or ".." in inside.split("/")
+                ):
+                    raise RegistryError(
+                        f"{where}: [{e.key}] saves to {inside!r}, which is not "
+                        "a path inside the download folder"
+                    )
+            other_file = saved.setdefault(d.path, (d, e.key))
+            if other_file[0] != d:
+                raise RegistryError(
+                    f"{where}: [{other_file[1]}] and [{e.key}] save different "
+                    f"files to {d.path}"
+                )
         if e.source == "none" and e.vetted is not None:
             raise RegistryError(f"{where}: [{e.key}] has no weights to vet")
         for repo, sha in e.pinned.items():
@@ -303,8 +366,12 @@ def _check(entries: Iterable[Entry], where: str) -> None:
                 defaults[seat] = e.key
 
 
+def _is_hex(text: str) -> bool:
+    return all(c in "0123456789abcdef" for c in text)
+
+
 def _is_commit(sha: str) -> bool:
-    return len(sha) == 40 and all(c in "0123456789abcdef" for c in sha)
+    return len(sha) == 40 and _is_hex(sha)
 
 
 @lru_cache(maxsize=4)
@@ -326,6 +393,7 @@ def reload() -> None:
     """Forget the registry that was read, so the next call reads the file again."""
     _load.cache_clear()
     _pins.cache_clear()
+    _saved.cache_clear()
 
 
 # ---------------------------------------------------------------------------
@@ -451,6 +519,34 @@ def revision_of(repo: Any) -> str | None:
     return _pins(registry_path()).get(repo.lower())
 
 
+@lru_cache(maxsize=4)
+def _saved(path: str) -> dict[str, Download]:
+    return {d.path: d for e in _load(path).values() for d in e.downloads}
+
+
+def download(path: str) -> Download | None:
+    """The download the registry lists for *path*, a path inside the download folder.
+
+    ``None`` when it lists none, or lists one for another system or machine.
+    A component asks this for the file it is about to fetch
+    (``models.download("ulunas/ulunas_stream_simple.onnx")``) and hands the
+    answer to ``named_pipes.stt.enhance._download.fetch``, which checks the
+    file against its SHA-256.
+    """
+    listed = _saved(registry_path()).get(path)
+    return listed if listed is not None and listed.applies() else None
+
+
+def downloads_in(folder: str) -> list[Download]:
+    """Every download for this machine that is saved under *folder* (``"hush"``)."""
+    prefix = folder.rstrip("/") + "/"
+    return [
+        d
+        for d in _saved(registry_path()).values()
+        if d.path.startswith(prefix) and d.applies()
+    ]
+
+
 def pin(repo: Any) -> dict[str, str]:
     """``{"revision": commit}`` for a repository the registry pins, else ``{}``.
 
@@ -525,6 +621,7 @@ def record_vetted(path: str, key: str, evidence: dict) -> None:
     header = "[" + ".".join(
         _toml_key(p) for p in (entry.server, entry.slot, entry.alias)
     )
+    own = header[1:] + "."
     lines = text.split("\n")
 
     def is_header(line: str) -> bool:
@@ -558,7 +655,8 @@ def record_vetted(path: str, key: str, evidence: dict) -> None:
         (
             i
             for i in range(start + 1, len(lines))
-            if is_header(lines[i]) and not lines[i].startswith(header + ".")
+            # [entry.repos] and [[entry.downloads]] are the entry's own.
+            if is_header(lines[i]) and not lines[i].lstrip("[").startswith(own)
         ),
         len(lines),
     )

@@ -37,7 +37,8 @@ from pathlib import Path
 
 import numpy as np
 
-from named_pipes.stt.enhance._download import cache_root, download
+from named_pipes import models
+from named_pipes.stt.enhance._download import cache_root, download, fetch
 from named_pipes.stt.pipeline.base import BufferedEnhancer, Denoiser
 
 COMMIT = "00f7c700da43d38347f30a6ccebd86fcbc798e07"
@@ -75,6 +76,11 @@ class ULUNASDenoiser(BufferedEnhancer, Denoiser):
             raise ValueError(
                 f"unknown UL-UNAS model {self.model!r}; use {FILES} or a local path"
             )
+        # A file the model registry lists comes from the address it gives and
+        # is checked against its SHA-256; the other export is not.
+        listed = models.download(f"ulunas/{self.model}")
+        if listed is not None:
+            return fetch(listed)
         return download(
             URL.format(name=self.model), cache_root() / "ulunas" / self.model
         )

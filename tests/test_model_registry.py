@@ -23,6 +23,7 @@ import types
 import pydantic
 import pytest
 
+from named_pipes import installed as on_disk
 from named_pipes import models
 from named_pipes.app import cli
 from named_pipes.errors import RegistryError, UnlistedModelError
@@ -30,6 +31,14 @@ from named_pipes.tools.client import ToolClient
 
 A = "a" * 40
 B = "b" * 40
+C = "c" * 64  # a SHA-256
+#: One file of the entry ``tts.model.x``, saved at ``{path}``.
+DOWNLOAD = (
+    "[[tts.model.x.downloads]]\n"
+    'url = "https://example.org/b.onnx"\n'
+    f'sha256 = "{C}"\n'
+    'path = "{path}"\n'
+)
 
 _names = itertools.count()
 
@@ -108,6 +117,37 @@ def test_an_entry_is_server_slot_alias():
         ),
         ('[tts.model.x]\nsource = "none"\nbackend = "a"\nbackends = ["b"]\n', "both"),
         ("[tts]\nmodel = 3\n", "must be a table"),
+        (
+            '[tts.model.x]\nsource = "none"\n' + DOWNLOAD.format(path="a/b.onnx"),
+            "only a url source",
+        ),
+        (
+            '[tts.model.x]\nsource = "url"\n'
+            + DOWNLOAD.format(path="a/b.onnx").replace("https://", "http://"),
+            "not https",
+        ),
+        (
+            '[tts.model.x]\nsource = "url"\n'
+            + DOWNLOAD.format(path="a/b.onnx").replace(C, "abc123"),
+            "not 64 hex digits",
+        ),
+        (
+            '[tts.model.x]\nsource = "url"\n' + DOWNLOAD.format(path="../b.onnx"),
+            "not a path inside the download folder",
+        ),
+        (
+            '[tts.model.x]\nsource = "url"\n' + DOWNLOAD.format(path="/abs/b.onnx"),
+            "not a path inside the download folder",
+        ),
+        (
+            '[tts.model.x]\nsource = "url"\n'
+            + DOWNLOAD.format(path="a/b.onnx")
+            + '[tts.model.y]\nsource = "url"\n'
+            + DOWNLOAD.format(path="a/b.onnx")
+            .replace("model.x", "model.y")
+            .replace("example.org", "example.com"),
+            "save different files",
+        ),
     ],
 )
 def test_a_malformed_registry_is_refused(body, complaint):
@@ -256,6 +296,23 @@ def test_an_entry_with_a_table_of_its_own_and_the_last_entry(registry_file):
         < text.index("[stt.vad.energy]")
     )
     assert text.endswith('[stt.vad.energy]\nsource = "none"\n')
+
+
+def test_the_block_goes_after_an_entrys_download_tables(tmp_path):
+    path = tmp_path / "models.toml"
+    path.write_text(
+        'schema = 1\n\n[stt.denoiser.d]\nmodel = "d.onnx"\nsource = "url"\n\n'
+        '[[stt.denoiser.d.downloads]]\nurl = "https://example.org/d.onnx"\n'
+        f'sha256 = "{C}"\npath = "den/d.onnx"\n\n[stt.vad.energy]\nsource = "none"\n'
+    )
+    models.record_vetted(str(path), "stt.denoiser.d", RUN)
+    text = path.read_text()
+    assert models.parse(text)["stt.denoiser.d"].status == "vetted"
+    assert (
+        text.index("[[stt.denoiser.d.downloads]]")
+        < text.index("[stt.denoiser.d.vetted]")
+        < text.index("[stt.vad.energy]")
+    )
 
 
 def test_evidence_that_would_break_the_registry_is_not_written(registry_file):
@@ -541,6 +598,229 @@ def test_a_loader_without_a_revision_is_handed_the_pinned_files(monkeypatch, tmp
 
 
 # ---------------------------------------------------------------------------
+# What is on this machine
+# ---------------------------------------------------------------------------
+
+ON_DISK = (
+    f'[tts.model.x]\nmodel = "org/x"\nsource = "hub"\nrevision = "{A}"\n'
+    '[stt.asr.variants]\nmodel = "y"\nsource = "hub"\n'
+    f'[stt.asr.variants.repos]\n"org/y-small" = "{A}"\n"org/y-large" = "{B}"\n'
+    '[stt.denoiser.d]\nmodel = "d.onnx"\nsource = "url"\n'
+    '[[stt.denoiser.d.downloads]]\nurl = "https://example.org/d.onnx"\n'
+    f'sha256 = "{C}"\npath = "den/d.onnx"\n'
+    '[[stt.denoiser.d.downloads]]\nurl = "https://example.org/d.dll"\n'
+    f'sha256 = "{C}"\npath = "den/d.dll"\nplatform = "Plan9-pdp11"\n'
+    '[stt.isolator.packed]\nmodel = "iso"\nsource = "url"\n'
+    '[[stt.isolator.packed.downloads]]\nurl = "https://example.org/iso.tar"\n'
+    f'sha256 = "{C}"\npath = "iso/iso.tar"\nunpacked = "iso/iso"\n'
+    '[stt.asr.own-cache]\nmodel = "medium"\nsource = "url"\n'
+    '[stt.vad.packaged]\nsource = "package"\nrequires = ["pkg-a", "pkg-b"]\n'
+    '[stt.vad.energy]\nsource = "none"\n'
+)
+
+
+@pytest.fixture
+def caches(tmp_path, monkeypatch, custom):
+    """Empty caches of our own, and the ``ON_DISK`` registry. The two folders."""
+    for name in ("HF_HOME", "HUGGINGFACE_HUB_CACHE", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    hub, downloads = tmp_path / "hub", tmp_path / "downloads"
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    monkeypatch.setenv("NAMED_PIPES_MODELS", str(downloads))
+    custom(ON_DISK)
+    return hub, downloads
+
+
+def cache_snapshot(hub, repo: str, sha: str, files: dict[str, bytes]) -> None:
+    """Lay *files* out as the Hugging Face cache does: blobs, and links to them."""
+    root = hub / ("models--" + repo.replace("/", "--"))
+    (root / "blobs").mkdir(parents=True, exist_ok=True)
+    (root / "snapshots" / sha).mkdir(parents=True)
+    for name, content in files.items():
+        blob = root / "blobs" / f"blob-{len(content)}-{name}"
+        blob.write_bytes(content)
+        (root / "snapshots" / sha / name).symlink_to(blob)
+
+
+def state(key: str) -> on_disk.Installed:
+    return on_disk.installed(models.registry()[key])
+
+
+def test_the_hub_cache_is_found_as_hugging_face_finds_it(monkeypatch, tmp_path):
+    for name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert on_disk.hub_cache() == tmp_path / ".cache" / "huggingface" / "hub"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    assert on_disk.hub_cache() == tmp_path / "xdg" / "huggingface" / "hub"
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    assert on_disk.hub_cache() == tmp_path / "hf" / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "elsewhere"))
+    assert on_disk.hub_cache() == tmp_path / "elsewhere"
+
+
+def test_a_hub_model_is_installed_when_its_pinned_revision_is_cached(caches):
+    hub, _ = caches
+    assert state("tts.model.x").state == "no"
+    cache_snapshot(hub, "org/x", A, {"config.json": b"12", "model.bin": b"12345678"})
+    found = state("tts.model.x")
+    assert (found.state, found.where, found.size) == ("yes", "hub", 10)
+    assert found.paths == (str(hub / "models--org--x" / "snapshots" / A),)
+
+
+def test_another_revision_in_the_cache_is_not_the_pinned_one(caches):
+    hub, _ = caches
+    cache_snapshot(hub, "org/x", B, {"model.bin": b"12345678"})
+    found = state("tts.model.x")
+    assert found.state == "other revision"
+    assert found.on_disk and found.size is None
+    assert f"org/x at {B[:10]}" in found.detail
+
+
+def test_an_entry_of_several_repositories_needs_any_one(caches):
+    hub, _ = caches
+    assert state("stt.asr.variants").state == "no"
+    cache_snapshot(hub, "org/y-large", B, {"encoder.onnx": b"1234"})
+    assert (state("stt.asr.variants").state, state("stt.asr.variants").size) == (
+        "yes",
+        4,
+    )
+
+
+def test_a_downloaded_file_is_looked_for_where_the_entry_says(caches):
+    _, downloads = caches
+    assert state("stt.denoiser.d").state == "no"
+    (downloads / "den").mkdir(parents=True)
+    (downloads / "den" / "d.onnx").write_bytes(b"123")
+    found = state("stt.denoiser.d")
+    assert (found.state, found.where, found.size) == ("yes", "downloads", 3)
+    # (The file listed for another system is not needed on this one.)
+    # A component whose library downloads for itself cannot be looked up.
+    assert state("stt.asr.own-cache").state == "unknown"
+
+
+def test_an_archive_is_installed_when_its_unpacked_folder_is_there(caches):
+    _, downloads = caches
+    (downloads / "iso").mkdir(parents=True)
+    (downloads / "iso" / "iso.tar").write_bytes(b"1")  # not yet unpacked
+    assert state("stt.isolator.packed").state == "no"
+    (downloads / "iso" / "iso").mkdir()
+    (downloads / "iso" / "iso" / "chunk.onnx").write_bytes(b"12345")
+    found = state("stt.isolator.packed")
+    assert (found.state, found.size) == ("yes", 5)
+
+
+def test_a_packaged_model_is_installed_with_its_packages(caches, monkeypatch):
+    versions = {"pkg-a": "1.0"}
+
+    def version(name):
+        if name not in versions:
+            raise on_disk.metadata.PackageNotFoundError(name)
+        return versions[name]
+
+    monkeypatch.setattr(on_disk.metadata, "version", version)
+    found = state("stt.vad.packaged")
+    assert (found.state, found.detail) == ("no", "not installed: pkg-b")
+    versions["pkg-b"] = "2.5"
+    found = state("stt.vad.packaged")
+    assert (found.state, found.where) == ("yes", "package")
+    assert found.detail == "pkg-a 1.0, pkg-b 2.5" and found.size is None
+
+
+def test_an_entry_without_weights_has_nothing_to_install(caches):
+    assert state("stt.vad.energy").state == "none"
+    assert not state("stt.vad.energy").on_disk
+
+
+def test_a_file_two_snapshots_share_is_counted_once(caches):
+    hub, _ = caches
+    cache_snapshot(hub, "org/x", A, {"model.bin": b"12345678"})
+    # A second repository's snapshot links to the same blob.
+    other = hub / "models--org--y-small" / "snapshots" / A
+    other.mkdir(parents=True)
+    (other / "model.bin").symlink_to(
+        hub / "models--org--x" / "blobs" / "blob-8-model.bin"
+    )
+    both = [state("tts.model.x"), state("stt.asr.variants")]
+    assert [b.size for b in both] == [8, 8]
+    assert on_disk.total_size(both) == 8
+
+
+def test_sizes_read_as_a_person_writes_them():
+    sizes = {None: "-", 0: "0 B", 523_000: "511 KB", 339 * 2**20: "339 MB"}
+    for size, text in sizes.items():
+        assert on_disk.human_size(size) == text
+    assert on_disk.human_size(int(2.3 * 2**30)) == "2.3 GB"
+
+
+# ---------------------------------------------------------------------------
+# A file from a url is the file the registry pins
+# ---------------------------------------------------------------------------
+
+
+def served(tmp_path, content: bytes) -> tuple[str, str]:
+    """A file to download: its ``file://`` address and its SHA-256."""
+    import hashlib
+
+    source = tmp_path / "served.bin"
+    source.write_bytes(content)
+    return source.as_uri(), hashlib.sha256(content).hexdigest()
+
+
+def test_a_listed_download_is_looked_up_by_where_it_is_saved(caches):
+    assert models.download("den/d.onnx").url == "https://example.org/d.onnx"
+    assert models.download("den/nope.onnx") is None
+    assert models.download("den/d.dll") is None  # for another system
+    assert [d.path for d in models.downloads_in("den")] == ["den/d.onnx"]
+    assert models.download("iso/iso.tar").kept == "iso/iso"
+
+
+def test_a_download_is_checked_against_its_sha256(caches, tmp_path):
+    from named_pipes.stt.enhance._download import fetch
+
+    _, downloads = caches
+    url, digest = served(tmp_path, b"the weights")
+    item = models.Download(url=url, sha256=digest, path="den/w.bin")
+    path = fetch(item)
+    assert path == downloads / "den" / "w.bin"
+    assert path.read_bytes() == b"the weights"
+    # Next time it is there and right: nothing is fetched.
+    (tmp_path / "served.bin").unlink()
+    assert fetch(item) == path
+
+
+def test_a_download_that_is_another_file_is_refused_and_not_kept(caches, tmp_path):
+    from named_pipes.errors import ChecksumError
+    from named_pipes.stt.enhance._download import fetch
+
+    _, downloads = caches
+    url, _ = served(tmp_path, b"something else")
+    with pytest.raises(ChecksumError) as info:
+        fetch(models.Download(url=url, sha256=C, path="den/w.bin"))
+    assert C in str(info.value) and "has changed" in str(info.value)
+    assert not (downloads / "den" / "w.bin").exists()
+
+
+def test_a_copy_on_disk_that_is_another_file_is_fetched_again(caches, tmp_path):
+    from named_pipes.stt.enhance._download import fetch
+
+    _, downloads = caches
+    (downloads / "den").mkdir(parents=True)
+    (downloads / "den" / "w.bin").write_bytes(b"an older file")
+    url, digest = served(tmp_path, b"the weights")
+    path = fetch(models.Download(url=url, sha256=digest, path="den/w.bin"))
+    assert path.read_bytes() == b"the weights"
+
+
+def test_every_listed_download_of_the_bundled_registry_is_complete():
+    listed = [(e, d) for e in models.registry().values() for d in e.downloads]
+    assert {e.key for e, _ in listed} >= {"stt.denoiser.hush", "stt.isolator.voxlock"}
+    for entry, d in listed:
+        assert entry.source == "url", entry.key
+        assert d.path.split("/")[0] == d.kept.split("/")[0], entry.key
+
+
+# ---------------------------------------------------------------------------
 # cpipe
 # ---------------------------------------------------------------------------
 
@@ -554,6 +834,7 @@ def test_cpipe_lists_the_registry(capsys):
         "SLOT",
         "NAME",
         "STATUS",
+        "INSTALLED",
         "REVISION",
         "MODEL",
         "LICENCE",
@@ -597,3 +878,54 @@ def test_cpipe_allow_unvetted_reaches_the_config(pipes):
         assert server.config.allow_unvetted is False
     finally:
         server.close()
+
+
+def test_cpipe_models_says_what_is_installed(caches, capsys):
+    hub, _ = caches
+    cache_snapshot(hub, "org/x", A, {"model.bin": b"12345678"})
+    cache_snapshot(hub, "org/y-small", B, {"encoder.onnx": b"1234"})  # not the pin
+    cli.main(["--models"])
+    rows = {
+        f"{r[0]}.{r[1]}.{r[2]}": r[4:6]
+        for r in (line.split() for line in capsys.readouterr().out.splitlines())
+        if len(r) > 5 and r[0] in ("tts", "stt")
+    }
+    assert rows["tts.model.x"][0] == "yes"
+    assert rows["stt.asr.variants"] == ["other", "rev"]
+    assert rows["stt.denoiser.d"][0] == "no"
+    assert rows["stt.asr.own-cache"][0] == "?"
+    assert rows["stt.vad.energy"][0] == "-"
+
+
+def test_cpipe_installed_lists_only_what_is_on_this_machine(caches, capsys):
+    hub, downloads = caches
+    cli.main(["--installed"])
+    out = capsys.readouterr().out
+    assert "No model the registry lists is on this machine." in out
+    assert str(hub) in out and str(downloads) in out  # where it looked
+
+    cache_snapshot(hub, "org/x", A, {"model.bin": b"x" * 2048})
+    cache_snapshot(hub, "org/y-small", B, {"encoder.onnx": b"1234"})  # not the pin
+    cli.main(["--installed"])
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert lines[0].split() == [
+        "SERVER",
+        "SLOT",
+        "NAME",
+        "STATUS",
+        "SIZE",
+        "IN",
+        "MODEL",
+    ]
+    listed = [line.split()[:3] for line in lines[1:] if line.startswith(("tts", "stt"))]
+    assert listed == [["tts", "model", "x"], ["stt", "asr", "variants"]]
+    assert "2 KB" in lines[1] and "other rev" in lines[2]
+    assert "1 installed, 1 at another revision; 2 KB on disk" in out
+
+    cli.main(["--installed", "tts"])
+    out = capsys.readouterr().out
+    assert "1 installed" in out and "variants" not in out
+    with pytest.raises(SystemExit) as info:
+        cli.main(["--installed", "nope"])
+    assert info.value.code == 1
