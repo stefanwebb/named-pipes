@@ -19,6 +19,7 @@ import inspect
 import threading
 from collections.abc import Iterator
 
+from named_pipes import models
 from named_pipes.tts.backends.base import (
     AudioChunk,
     SynthesisRequest,
@@ -46,7 +47,9 @@ class MlxAudioBackend(TTSBackend):
     def load(self) -> None:
         from mlx_audio.tts.utils import load_model
 
-        self._model = load_model(self.profile.hub_id)
+        # A model the registry lists is always the revision it pins.
+        hub_id = self.profile.hub_id
+        self._model = load_model(hub_id, **models.pin(hub_id))
         sr = getattr(self._model, "sample_rate", None)
         if isinstance(sr, int) and sr > 0:
             self.sample_rate = sr

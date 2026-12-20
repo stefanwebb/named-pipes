@@ -61,6 +61,7 @@ All four are Pydantic models in `named_pipes.interfaces`.
 | `jobs` | `named_pipes.interfaces.JOBS` | [`AMTServer`](/servers/amt), [`STTBatchServer`](/servers/stt-batch), and any server built on `named_pipes.tools.jobs.JobQueue`: the [job queue](#jobs) |
 | `amt` | `named_pipes.interfaces.AMT` | [`AMTServer`](/servers/amt) |
 | `stt-batch` | `named_pipes.interfaces.STT_BATCH` | [`STTBatchServer`](/servers/stt-batch): the [batch transcription](#stt-batch) commands |
+| `models` | `named_pipes.interfaces.MODELS` | Every bundled model server: `list_models`, the server's part of the [model registry](/servers/models) |
 | `playback` | `named_pipes.interfaces.PLAYBACK` | [`TTSServer`](/servers/tts#playback-ring): where its [shared-memory playback ring](/concepts/shared-memory) is |
 | `motion` | `named_pipes.interfaces.MOTION` | [`MotionStubServer`](/servers/motion), and any server that calls `add_motion_handlers` |
 

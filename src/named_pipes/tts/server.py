@@ -42,6 +42,7 @@ from enum import Enum
 import numpy as np
 from pydantic import BaseModel, field_validator, model_validator
 
+from named_pipes import models
 from named_pipes.pipes.ring import SharedAudioRing, ring_path
 from named_pipes.tools.model_server import ModelServer
 from named_pipes.tts.audio import NullPlayer, SpeakerPlayer
@@ -75,9 +76,13 @@ class TTSState(Enum):
 class TTSConfig(BaseModel):
     name: str = "tts"
     description: str = "💬 Real-time text-to-speech server over a named pipe."
-    # Catalogue alias ("kokoro", "phonon", "pocket", "qwen3-tts", …) or a
-    # Hugging Face id. Unknown ids run through mlx-audio's generic loader.
+    # Catalogue alias ("kokoro", "phonon", "pocket", "qwen3-tts", …) or the
+    # Hugging Face id of one. Only models the model registry lists
+    # (``cpipe --models tts``) are loaded.
     model: str = DEFAULT_MODEL
+    # Load a model the registry does not list: any other Hugging Face id runs
+    # through mlx-audio's generic loader.
+    allow_unvetted: bool = False
     # Deprecated: older configs set the Hugging Face id here.
     model_id: str | None = None
     voice: str | None = None  # None = the model's default voice
@@ -112,6 +117,13 @@ class TTSConfig(BaseModel):
     def _apply_legacy_model_id(self):
         if self.model_id:
             self.model = self.model_id
+        return self
+
+    @model_validator(mode="after")
+    def _listed_model(self):
+        models.resolve(
+            "tts", "model", self.model.strip(), allow_unvetted=self.allow_unvetted
+        )
         return self
 
 
@@ -198,6 +210,7 @@ class TTSServer(ModelServer):
     """
 
     kind = "tts"
+    registry_server = "tts"
     loading_state = TTSState.LOADING
     ready_state = TTSState.IDLE
     error_state = TTSState.ERROR
@@ -211,6 +224,8 @@ class TTSServer(ModelServer):
         )
         self.config = config
         self.profile = resolve_model(config.model)
+        #: The model's entry in the model registry; None for an unlisted one.
+        self._entry = models.find("tts", "model", config.model.strip())
         self._voice = config.voice
         self._lang = config.lang
         self._speed = config.speed
@@ -242,7 +257,6 @@ class TTSServer(ModelServer):
             "set_output": self._handle_set_output,
             "is_speaking": self._handle_is_speaking,
             "get_metrics": self._handle_get_metrics,
-            "list_models": self._handle_list_models,
             "get_playback_ring": self._handle_get_playback_ring,
         }.items():
             self.handler(cmd)(fn)
@@ -277,6 +291,7 @@ class TTSServer(ModelServer):
         )
 
         self._set_tts_state(TTSState.LOADING)
+        self._announce_models()
         self._log(f"Loading model {self.profile.hub_id!r} ({self._backend.name})…")
         self._worker = SynthesisWorker(
             self._backend,
@@ -304,7 +319,18 @@ class TTSServer(ModelServer):
             self.set_state(state)
 
     def _list_interfaces(self) -> list[str]:
-        return super()._list_interfaces() + ["tts", "playback"]
+        return super()._list_interfaces() + ["tts", "playback", "models"]
+
+    def _models_in_use(self) -> dict[str, models.Entry | None]:
+        return {"model": self._entry}
+
+    def _list_models(self) -> list[dict]:
+        # The registry entry, plus how the model is called (voices, languages).
+        profiles = {p.alias: p.to_dict() for p in list_models()}
+        return [
+            {**profiles.get(e.alias, {}), **e.to_dict()}
+            for e in models.entries("tts", "model")
+        ]
 
     def _get_config(self) -> dict:
         return {
@@ -322,6 +348,7 @@ class TTSServer(ModelServer):
             "isolate": self.config.isolate,
             "play_audio": self.config.play_audio,
             "playback_ring": self._ring.path if self._ring is not None else None,
+            "registry": self._registry_config(),
         }
 
     @property
@@ -732,14 +759,6 @@ class TTSServer(ModelServer):
             channels=ring.channels,
             capacity=ring.capacity,
             format="f32le",
-        )
-
-    def _handle_list_models(self, _msg: dict, pid: int | None) -> None:
-        self.reply(
-            pid,
-            "models",
-            models=[p.to_dict() for p in list_models()],
-            current=self.profile.alias,
         )
 
     # -----------------------------------------------------------------------

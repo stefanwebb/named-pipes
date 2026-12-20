@@ -37,8 +37,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
+from named_pipes import models
 from named_pipes.logs import enable_console_logging
 from named_pipes.pipes.ring import StreamClock
 from named_pipes.stt.pipeline import registry
@@ -58,6 +59,10 @@ from named_pipes.stt.pipeline.base import (
 )
 
 log = logging.getLogger(__name__)
+
+
+#: The config fields that name a component, in pipeline order.
+COMPONENT_FIELDS = ("aec", "isolator", "denoiser", "vad", "asr", "turn")
 
 
 class PipelineConfig(BaseModel):
@@ -111,6 +116,36 @@ class PipelineConfig(BaseModel):
     pre_roll_ms: int = 320
     #: Safety cap on one turn's length (0 disables).
     max_turn_s: float = 120.0
+
+    #: Let a component load a model the model registry does not list for it
+    #: (``asr_model="local/checkpoint"``). The components themselves are
+    #: always ones the registry lists.
+    allow_unvetted: bool = False
+
+    @model_validator(mode="after")
+    def _listed_models(self) -> PipelineConfig:
+        for kind in COMPONENT_FIELDS:
+            name = getattr(self, kind)
+            if name and name != "none":
+                registry.check_model(
+                    kind,  # type: ignore[arg-type]
+                    name,
+                    getattr(self, f"{kind}_model"),
+                    self.allow_unvetted,
+                )
+        return self
+
+    def registry_entries(self) -> dict[str, models.Entry | None]:
+        """The model registry's entry for each component this config loads.
+
+        ``None`` for a component the registry does not list (one registered
+        in code) and for a model it does not list for the component.
+        """
+        return {
+            kind: registry.entry(kind, name, getattr(self, f"{kind}_model"))  # type: ignore[arg-type]
+            for kind in COMPONENT_FIELDS
+            if (name := getattr(self, kind)) and name != "none"
+        }
 
     def resolved_max_silence_ms(self) -> int:
         if self.max_silence_ms is not None:

@@ -31,7 +31,7 @@ Pipe: `/tmp/tool-tts`
 | `set_output` | `{"cmd": "set_output", "pcm": true}` | `{"event": "output", "pcm": true, "speakers": true}` |
 | `is_speaking` | `{"cmd": "is_speaking"}` | `{"event": "is_speaking", "speaking": <bool>}` |
 | `get_metrics` | `{"cmd": "get_metrics"}` | `{"event": "metrics", "metrics": {...}}` |
-| `list_models` | `{"cmd": "list_models"}` | `{"event": "models", "models": [...], "current": "<alias>"}` |
+| `list_models` | `{"cmd": "list_models"}` | `{"event": "models", "models": [...], "current": "<alias>"}`; each model has its registry fields (`alias`, `model`, `revision`, `license`, `status`) and how it is called (`voices`, `languages`, ...) |
 | `get_playback_ring` | `{"cmd": "get_playback_ring"}` | `{"event": "playback_ring", "path": "/tmp/tool-tts.playback.ring", "sample_rate": 24000, "channels": 1, "capacity": 240000, "format": "f32le"}`; `"path": null` when not publishing |
 
 Every request also carries `"pid": <int>`.
@@ -58,3 +58,9 @@ Everything the speakers play (speech and the silence between) is also written to
 2. Send `text` commands as LLM tokens arrive, then `flush` after the last one. Or send one `speak`.
 3. Send `cancel` when the user starts talking (barge-in).
 4. Send `unsubscribe` when done.
+
+## The model registry
+
+The server loads only the models the model registry lists (`cpipe --models tts`): `model` is an alias (`kokoro`) or the repository of a listed model. Anything else is refused when the server starts, unless its config sets `allow_unvetted` (`cpipe --serve tts --allow-unvetted`), in which case the model runs through mlx-audio's generic loader. A listed model is downloaded at the revision the registry pins.
+
+A model's `status` in `list_models` is `vetted` (the vetting suite ran on the pinned revision), `experimental` (listed, not vetted; loads with a warning), `builtin` (no weights) or `deprecated`. `get_config` reports it for the loaded model, as `registry`.

@@ -63,6 +63,7 @@ import time
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.pipeline.base import SAMPLE_RATE, TurnDetector
 
 REPO = "pipecat-ai/smart-turn-v3"
@@ -308,7 +309,10 @@ class SmartTurn(_SmartTurnBase):
             from huggingface_hub import hf_hub_download
 
             fname = VARIANTS.get(self.variant, self.variant)
-            path = hf_hub_download(self.model or REPO, fname, revision=self.revision)
+            repo = self.model or REPO
+            # The revision option, else the one the model registry pins.
+            revision = self.revision or models.revision_of(repo)
+            path = hf_hub_download(repo, fname, revision=revision)
         so = ort.SessionOptions()
         so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         so.inter_op_num_threads = 1
@@ -371,7 +375,8 @@ class SmartTurnMLX(_SmartTurnBase):
         from mlx_audio.vad import load as load_vad
 
         self._mx = mx
-        m = load_vad(self.model or MLX_REPO, strict=True)
+        repo = self.model or MLX_REPO
+        m = load_vad(repo, strict=True, **models.pin(repo))
         if type(m).__module__.split(".")[-1] != "smart_turn":
             raise ValueError(
                 f"{self.model} did not load as a Smart Turn model (got {type(m).__name__})"

@@ -16,11 +16,11 @@ Pipe: `/tmp/tool-stt-batch`
 | `unsubscribe` | `{"pid": <int>, "cmd": "unsubscribe"}` | *(none)*; the client's jobs run on, and their events are no longer sent |
 | `ping` | `{"pid": <int>, "cmd": "ping"}` | `{"event": "pong"}` |
 | `get_state` | `{"pid": <int>, "cmd": "get_state"}` | `{"event": "state", "state": "<value>"}` — `loading`, `idle`, `transcribing` or `error` |
-| `list_interfaces` | `{"pid": <int>, "cmd": "list_interfaces"}` | `{"event": "interfaces", "interfaces": ["base", "jobs", "stt-batch"]}` |
+| `list_interfaces` | `{"pid": <int>, "cmd": "list_interfaces"}` | `{"event": "interfaces", "interfaces": ["base", "jobs", "models", "stt-batch"]}` |
 | `get_interface` | `{"pid": <int>, "cmd": "get_interface", "name": "stt-batch"}` | `{"event": "interface", "interface": {...}}` |
 | `get_description` | `{"pid": <int>, "cmd": "get_description"}` | `{"event": "description", "description": "<one-line description>"}` |
 | `get_help` | `{"pid": <int>, "cmd": "get_help"}` | `{"event": "help", "help": "<this text>"}` |
-| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "backend": ..., "model": ..., "backend_kwargs": ..., "diarizer": ..., "diarizer_kwargs": ..., "aligner": ..., "out_dir": ...}` |
+| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "backend": ..., "model": ..., "backend_kwargs": ..., "diarizer": ..., "diarizer_kwargs": ..., "aligner": ..., "out_dir": ..., "registry": ...}` |
 | `stop` | `{"pid": <int>, "cmd": "stop"}` | `{"event": "state_changed", "state": "stopping"}` broadcast to all subscribers, then server exits |
 
 ## STT-batch commands
@@ -177,7 +177,7 @@ The `backend` default is `parakeet` on macOS, `stub` elsewhere.
 
 ### `parakeet`
 
-NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx`, the default on macOS. It needs macOS on Apple silicon; install it with `pip install "named-pipes[stt-batch]"`. The first run downloads the weights (~2.5 GB) from Hugging Face (`mlx-community/parakeet-tdt-0.6b-v3`; `model` may name another parakeet-mlx model, such as the English-only `mlx-community/parakeet-tdt-0.6b-v2`).
+NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx`, the default on macOS. It needs macOS on Apple silicon; install it with `pip install "named-pipes[stt-batch]"`. The first run downloads the weights (~2.5 GB) from Hugging Face (`mlx-community/parakeet-tdt-0.6b-v3`; `model` may name the other listed model, the English-only `parakeet-v2`, `mlx-community/parakeet-tdt-0.6b-v2`; any other parakeet-mlx model needs `allow_unvetted`).
 
 The file is cut at silences into pieces of at most 120 s; each piece with speech gets one offline pass, and pieces with no speech are skipped. A piece the model fails on is reported in `result.failed` and the job goes on. Times count from the start of the file. Every word has a confidence (the geometric mean of its tokens' confidences). It has no diarization of its own (with `diarize: true` the server's diarizer labels speakers, see **Speaker labels**) and takes no vocabulary.
 
@@ -201,3 +201,13 @@ The default off macOS: for tests and for building clients without a model. It ig
 - `fail_span`: report the second segment's span as failed.
 - `no_speech`: return nothing, as for a silent file.
 - `fail_all`: report every span as failed.
+
+## The model registry
+
+The server loads only the models and diarizer models the model registry lists (`cpipe --models stt-batch`). A config that names anything else is refused when the server starts, unless it sets `allow_unvetted` (`cpipe --serve stt-batch --allow-unvetted`). A listed model is downloaded at the revision the registry pins. `model` may be the alias of a listed model (`parakeet-v2`) or its repository.
+
+| Command | Request | Response event |
+|---|---|---|
+| `list_models` | `{"pid": <int>, "cmd": "list_models"}` | `{"event": "models", "models": [{"slot", "alias", "model", "source", "revision", "license", "status", ...}], "current": {"model": "parakeet-v3", "diarizer": "pyannote", "aligner": "qwen3"}}` |
+
+`status` is `vetted` (the vetting suite ran on the pinned revision), `experimental` (listed, not vetted; loads with a warning), `builtin` (no weights) or `deprecated`. `get_config` reports the same for what is loaded, as `registry`: `{"<slot>": {"alias", "status", "revision"}}`, with `"status": "unlisted"` for a model loaded with `allow_unvetted`.

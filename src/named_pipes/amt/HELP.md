@@ -14,11 +14,11 @@ Pipe: `/tmp/tool-amt`
 | `unsubscribe` | `{"pid": <int>, "cmd": "unsubscribe"}` | *(none)*; the client's jobs run on, and their events are no longer sent |
 | `ping` | `{"pid": <int>, "cmd": "ping"}` | `{"event": "pong"}` |
 | `get_state` | `{"pid": <int>, "cmd": "get_state"}` | `{"event": "state", "state": "<value>"}` — `loading`, `idle`, `transcribing` or `error` |
-| `list_interfaces` | `{"pid": <int>, "cmd": "list_interfaces"}` | `{"event": "interfaces", "interfaces": ["base", "jobs", "amt"]}` |
+| `list_interfaces` | `{"pid": <int>, "cmd": "list_interfaces"}` | `{"event": "interfaces", "interfaces": ["base", "jobs", "models", "amt"]}` |
 | `get_interface` | `{"pid": <int>, "cmd": "get_interface", "name": "amt"}` | `{"event": "interface", "interface": {...}}` |
 | `get_description` | `{"pid": <int>, "cmd": "get_description"}` | `{"event": "description", "description": "<one-line description>"}` |
 | `get_help` | `{"pid": <int>, "cmd": "get_help"}` | `{"event": "help", "help": "<this text>"}` |
-| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "backend": ..., "model": ..., "backend_kwargs": ..., "out_dir": ..., "max_active_per_pid": ...}` |
+| `get_config` | `{"pid": <int>, "cmd": "get_config"}` | `{"event": "config", "backend": ..., "model": ..., "backend_kwargs": ..., "out_dir": ..., "max_active_per_pid": ..., "registry": ...}` |
 | `stop` | `{"pid": <int>, "cmd": "stop"}` | `{"event": "state_changed", "state": "stopping"}` broadcast to all subscribers, then server exits |
 
 ## AMT commands
@@ -158,3 +158,13 @@ For tests and for building clients without a model: `cpipe --serve amt --amt-bac
 - `step_delay_s` (default 0): seconds to wait between steps, to watch a job run or cancel it.
 - `fail_load`: a message; the load then fails with it.
 - `capabilities`: overrides, e.g. `{"velocity": false}` or `{"instrument_hint": false}`.
+
+## The model registry
+
+The server loads only the models the model registry lists (`cpipe --models amt`). A config that names anything else is refused when the server starts, unless it sets `allow_unvetted` (`cpipe --serve amt --allow-unvetted`). A listed model is downloaded at the revision the registry pins.
+
+| Command | Request | Response event |
+|---|---|---|
+| `list_models` | `{"pid": <int>, "cmd": "list_models"}` | `{"event": "models", "models": [{"slot", "alias", "model", "source", "revision", "license", "status", ...}], "current": "dettato"}` |
+
+`status` is `vetted` (the vetting suite ran on the pinned revision), `experimental` (listed, not vetted; loads with a warning), `builtin` (no weights) or `deprecated`. `get_config` reports the same for what is loaded, as `registry`: `{"<slot>": {"alias", "status", "revision"}}`, with `"status": "unlisted"` for a model loaded with `allow_unvetted`.

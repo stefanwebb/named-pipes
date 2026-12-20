@@ -145,7 +145,7 @@ cpipe stt list_components -j '{"kind": "asr"}'
 <ParamField body="isolator" type="str | None">Optional target-speaker isolator (`voxlock`).</ParamField>
 <ParamField body="aec" type="str | None">Optional echo canceller (`kalman`). `aec_options={"reference": NAME}` names the TTS server if it is not `tts`.</ParamField>
 <ParamField body="KIND_model / KIND_options" type="str | None / dict">
-  Override a component's default model, or pass extra constructor kwargs. For example `asr_model`, `asr_options` and `turn_options`.
+  Override a component's default model, or pass extra constructor kwargs. For example `asr_model`, `asr_options` and `turn_options`. A component loads only a model the [model registry](/servers/models) lists for it; another needs `allow_unvetted=True`.
 </ParamField>
 <ParamField body="denoise_asr" type="bool" default="false">Also feed denoised audio to the recognizer.</ParamField>
 <ParamField body="vad_threshold" type="float" default="0.5">Speech probability threshold.</ParamField>

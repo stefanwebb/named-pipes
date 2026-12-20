@@ -208,7 +208,8 @@ def test_stt_config_aligner_defaults_and_legacy_keys():
     # New keys win over legacy ones.
     both = STTConfig(
         aligner="mms",
-        aligner_model="x/y",
+        aligner_model="x/y",  # not in the model registry
+        allow_unvetted=True,
         aligner_options={"language": "ru"},
         align_model="ignored",
         align_language="ignored",

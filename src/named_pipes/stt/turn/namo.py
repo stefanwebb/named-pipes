@@ -51,6 +51,7 @@ import time
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.pipeline.base import TurnDetector
 
 REPO = "videosdk-live/Namo-Turn-Detector-v1-English"
@@ -98,7 +99,10 @@ class NamoTurn(TurnDetector):
             return os.path.join(self.model, name)
         from huggingface_hub import hf_hub_download
 
-        return hf_hub_download(self.model, name, revision=self.revision)
+        # The revision option, else the one the model registry pins.
+        return hf_hub_download(
+            self.model, name, revision=self.revision or models.revision_of(self.model)
+        )
 
     def load(self) -> None:
         if self._sess is not None:

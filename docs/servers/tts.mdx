@@ -48,7 +48,7 @@ flowchart LR
 
 ## Models
 
-`TTSConfig.model` takes a catalogue alias or any Hugging Face id; unknown ids go through mlx-audio's generic loader. `cpipe --tts-models` prints the live catalogue.
+`TTSConfig.model` takes a catalogue alias, or the Hugging Face id of a catalogue model. `cpipe --tts-models` prints the live catalogue. The catalogue is the TTS part of the [model registry](/servers/models), which pins each model's revision and says whether it is vetted; any other Hugging Face id is refused unless the config sets `allow_unvetted` (`cpipe --serve tts --allow-unvetted`), and then goes through mlx-audio's generic loader.
 
 | Alias | Backend | Licence | Notes |
 |---|---|---|---|
@@ -92,7 +92,7 @@ Several strong models have **restrictive licences** (`voxtral`, `breeze`, `phono
 | `set_output` | `pcm`: bool | `output` with `pcm` and `speakers` |
 | `is_speaking` | — | `is_speaking` with `speaking` |
 | `get_metrics` | — | `metrics` for the last utterance |
-| `list_models` | — | `models` and `current` |
+| `list_models` | — | `models` and `current` (the [`models` interface](/servers/models#from-a-running-server)) |
 | `get_playback_ring` | — | `playback_ring` with `path`, `sample_rate`, `channels`, `capacity`, `format`. `path` is `null` when not publishing |
 
 ```json Examples

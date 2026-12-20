@@ -17,6 +17,7 @@ from named_pipes.interfaces.interface import (
     Interface,
 )
 from named_pipes.interfaces.jobs import JOBS
+from named_pipes.interfaces.models import MODELS
 from named_pipes.interfaces.motion import MOTION
 from named_pipes.interfaces.playback import PLAYBACK
 from named_pipes.interfaces.stt import STT
@@ -29,6 +30,7 @@ __all__ = [
     "BASE",
     "CHAT",
     "JOBS",
+    "MODELS",
     "MOTION",
     "NO_REPLY",
     "PLAYBACK",

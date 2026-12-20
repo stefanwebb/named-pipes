@@ -46,3 +46,11 @@ class NotAPipeError(NamedPipesError, OSError):
 
 class FrameTooLargeError(NamedPipesError, ValueError):
     """A binary frame's length prefix is larger than the transport accepts."""
+
+
+class UnlistedModelError(NamedPipesError, ValueError):
+    """A model or component that the model registry does not list."""
+
+
+class RegistryError(NamedPipesError, ValueError):
+    """The model registry file is malformed."""

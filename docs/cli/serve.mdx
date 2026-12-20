@@ -63,6 +63,10 @@ If the server's packages aren't installed, it names the extra to install (for ex
   </Tab>
 </Tabs>
 
+<ParamField query="--allow-unvetted" type="flag">With any server: let it load a model the [model registry](/servers/models) does not list. The chat server needs no leave.</ParamField>
+
+A server refuses a model the registry does not list, and names the ones it does. `cpipe --models` prints the registry.
+
 <Note>
 The Ardy server isn't in `--serve`. Start it with `python -m named_pipes.ardy.launch`; see [Ardy](/servers/ardy).
 </Note>

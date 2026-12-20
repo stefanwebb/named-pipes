@@ -33,6 +33,7 @@ import unicodedata
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.align import postprocess as pp
 from named_pipes.stt.pipeline.base import SAMPLE_RATE, Aligner, WordTiming
 
@@ -248,10 +249,11 @@ class CTCAligner(Aligner):
             AutoTokenizer,
         )
 
-        config = AutoConfig.from_pretrained(self.model)
-        tok = AutoTokenizer.from_pretrained(self.model)
+        pin = models.pin(self.model)  # the registry's revision, if it lists the model
+        config = AutoConfig.from_pretrained(self.model, **pin)
+        tok = AutoTokenizer.from_pretrained(self.model, **pin)
         try:
-            fe = AutoFeatureExtractor.from_pretrained(self.model)
+            fe = AutoFeatureExtractor.from_pretrained(self.model, **pin)
             self._do_normalize = bool(getattr(fe, "do_normalize", True))
         except Exception:
             self._do_normalize = True
@@ -270,7 +272,7 @@ class CTCAligner(Aligner):
         letters = [k for k in vocab if len(k) == 1 and k.isalpha()]
         self._upper = bool(letters) and all(k.isupper() for k in letters)
         self._hop = int(np.prod(getattr(config, "conv_stride", [320])))
-        net = AutoModelForCTC.from_pretrained(self.model)
+        net = AutoModelForCTC.from_pretrained(self.model, **pin)
         net.eval()
         self._net = net.to(self.device)
 

@@ -12,7 +12,7 @@ Pipe: `/tmp/tool-chat`
 | `unsubscribe` | `{"pid": <int>, "cmd": "unsubscribe"}` | *(none)* |
 | `ping` | `{"pid": <int>, "cmd": "ping"}` | `{"event": "pong"}` |
 | `get_state` | `{"pid": <int>, "cmd": "get_state"}` | `{"event": "state", "state": "<value>"}` — `loading`, `idle`, `inferring` or `error` |
-| `list_interfaces` | `{"pid": <int>, "cmd": "list_interfaces"}` | `{"event": "interfaces", "interfaces": ["base", "chat"]}` |
+| `list_interfaces` | `{"pid": <int>, "cmd": "list_interfaces"}` | `{"event": "interfaces", "interfaces": ["base", "models", "chat"]}` |
 | `get_interface` | `{"pid": <int>, "cmd": "get_interface", "name": "chat"}` | `{"event": "interface", "interface": {...}}` |
 | `get_description` | `{"pid": <int>, "cmd": "get_description"}` | `{"event": "description", "description": "<one-line description>"}` |
 | `get_help` | `{"pid": <int>, "cmd": "get_help"}` | `{"event": "help", "help": "<this text>"}` |
@@ -49,3 +49,13 @@ Replies with a single event when generation is complete:
 ## Message format
 
 All messages are newline-delimited JSON sent over the named pipe. Each client must subscribe before sending chat commands. The `messages` array follows the OpenAI chat format: each entry is `{"role": "user"|"assistant"|"system", "content": "..."}`.
+
+## The model registry
+
+The chat server is the one server that is not restricted to the model registry (`cpipe --models chat`): any model loads. A listed model is downloaded at the revision the registry pins; one that is not listed is logged as unvetted.
+
+| Command | Request | Response event |
+|---|---|---|
+| `list_models` | `{"pid": <int>, "cmd": "list_models"}` | `{"event": "models", "models": [{"slot", "alias", "model", "source", "revision", "license", "status", ...}], "current": "qwen3.5-0.8b"}` |
+
+`current` is `null` for a model the registry does not list. `get_config` reports `registry`: `{"model": {"alias", "status", "revision"}}`, with `"status": "unlisted"` for such a model.

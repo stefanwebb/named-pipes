@@ -57,6 +57,7 @@ import json
 import os
 from pathlib import Path
 
+from named_pipes import models
 from named_pipes.stt.asr.mlx_audio import MLXAudioStreamingASR
 
 DEFAULT_MODEL = "nvidia/parakeet_realtime_eou_120m-v1"
@@ -182,7 +183,8 @@ class ParakeetEOUASR(MLXAudioStreamingASR):
         else:
             from huggingface_hub import HfApi, hf_hub_download
 
-            files = HfApi().list_repo_files(self.model)
+            pin = models.pin(self.model)  # the registry's revision, if listed
+            files = HfApi().list_repo_files(self.model, **pin)
             if "config.json" in files and "model.safetensors" in files:
                 self.mlx_path = self.model  # already an mlx-audio conversion
                 return self.mlx_path
@@ -193,7 +195,7 @@ class ParakeetEOUASR(MLXAudioStreamingASR):
         out = _cache_root(self.cache_dir) / f"{name}-{self.weights_dtype}"
         if not (out / "config.json").exists():
             if nemo is None:
-                nemo = hf_hub_download(self.model, nemos[0])
+                nemo = hf_hub_download(self.model, nemos[0], **models.pin(self.model))
             convert_nemo(nemo, out, self.weights_dtype)
         self.mlx_path = str(out)
         return self.mlx_path

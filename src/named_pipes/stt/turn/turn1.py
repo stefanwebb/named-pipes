@@ -90,6 +90,7 @@ import time
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.pipeline.base import TurnDetector
 
 REPO = "p99lab/turn-1-mini"
@@ -219,7 +220,10 @@ class Turn1Mini(TurnDetector):
             return p
         from huggingface_hub import hf_hub_download
 
-        return hf_hub_download(m, filename, revision=self.revision)
+        # The revision option, else the one the model registry pins.
+        return hf_hub_download(
+            m, filename, revision=self.revision or models.revision_of(m)
+        )
 
     def load(self) -> None:
         if self._onnx is not None or self._torch_model is not None:

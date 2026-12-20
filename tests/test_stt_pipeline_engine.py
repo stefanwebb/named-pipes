@@ -308,7 +308,13 @@ def test_bench_wer():
 def test_stt_config_maps_legacy_keys():
     from named_pipes.stt.server import STTConfig
 
-    c = STTConfig(model_path="local/vox", temperature=0.3, vad_onset=3, vad_offset=40)
+    c = STTConfig(
+        model_path="local/vox",  # not in the model registry
+        allow_unvetted=True,
+        temperature=0.3,
+        vad_onset=3,
+        vad_offset=40,
+    )
     assert c.asr_model == "local/vox"
     assert c.asr_options == {"temperature": 0.3}
     assert c.vad_onset_ms == 96

@@ -35,6 +35,7 @@ Call `cpipe` directly when it is on `PATH`. In a checkout of the named-pipes rep
 cpipe --list          # tool pipes in the pipe folder (fast)
 cpipe --pid           # the same, with the PIDs that hold each pipe open (slow)
 cpipe --clear         # delete pipes left behind by a crashed server
+cpipe --models        # what each server may load: status, pinned revision, licence (no server needed)
 ```
 
 Each takes an optional folder, e.g. `cpipe --list /var/tmp`.
@@ -57,7 +58,8 @@ cpipe <tool> get_state            # loading, idle, error, ... (each server has i
 cpipe <tool> get_description      # one line: when to use the tool
 cpipe <tool> get_help             # the full reference: every command, field and event
 cpipe <tool> get_config           # the running configuration (backend, model, ...)
-cpipe <tool> list_interfaces      # e.g. ["base", "jobs", "stt-batch"]
+cpipe <tool> list_interfaces      # e.g. ["base", "jobs", "models", "stt-batch"]
+cpipe <tool> list_models          # model servers: the models it may load, and the ones loaded
 cpipe <tool> get_interface -j '{"name": "stt-batch"}'   # machine-readable schema
 cpipe <tool> stop                 # shut the server down
 ```
@@ -97,6 +99,7 @@ cpipe --serve stt-batch > /tmp/stt-batch.log 2>&1 &
 
 - The model loads after the pipe appears. Poll `cpipe <tool> get_state` until it leaves `loading`. If the load fails, the server stops and its pipe disappears; the log says why.
 - One server per name: starting a name that is already served is refused.
+- A server loads only models the model registry lists. `cpipe --models [server]` prints them with their status (`vetted`, `experimental`, `builtin`); prefer a vetted one. See [servers.md](servers.md) for a model that is not listed.
 - Each server holds a model in memory. Start only the ones the task needs, one at a time, and stop the ones you started with `cpipe <tool> stop`.
 - `cpipe` with no arguments opens an interactive dashboard. Do not run it from a non-interactive shell.
 

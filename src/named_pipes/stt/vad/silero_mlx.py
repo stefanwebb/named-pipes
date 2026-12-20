@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.pipeline.base import VAD
 
 _FRAME = 512
@@ -95,7 +96,7 @@ class SileroMLXVAD(VAD):
                 raise ImportError(
                     "SileroMLXVAD needs mlx-audio: pip install mlx-audio"
                 ) from e
-            net = load_vad(self.model)
+            net = load_vad(self.model, **models.pin(self.model))
             if not hasattr(net, "vad_16k"):
                 raise ValueError(
                     f"{self.model!r} did not load as a Silero VAD model (got {type(net).__name__})"

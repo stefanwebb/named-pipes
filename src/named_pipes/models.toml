@@ -1,0 +1,949 @@
+# The model registry: every model and component a bundled server may load.
+#
+# An entry is [server.slot.alias]. A server refuses a model that is not listed
+# here unless its config sets allow_unvetted (the chat server only warns).
+# named_pipes/models.py reads this file and documents every field.
+#
+#   model       what the backend or component is given: a Hugging Face id, or
+#               a name of its own
+#   source      hub | package | url | external | none (no weights)
+#   revision    the pinned commit of `model`; a [....repos] table pins any
+#               other repository the entry downloads. Always a full commit id:
+#               a branch or a tag can move.
+#   default     true for the entry a config gets when it names none; a list
+#               of backends where that holds for some of them only
+#   deprecated  why not to use it, and what to use instead
+#
+# Status is worked out, never written here:
+#
+#   builtin       no weights
+#   vetted        the entry has a [....vetted] block for the revision it pins.
+#                 The vetting suite writes that block (vetting/ in the
+#                 repository); changing the pin makes the entry experimental
+#                 again until the suite has run on the new weights.
+#   experimental  listed and loadable, with a warning, but not vetted
+#   deprecated    has a `deprecated` reason
+#
+# `cpipe --models` prints this file as a table.
+
+schema = 1
+
+# ---------------------------------------------------------------------------
+# chat: language models
+#
+# The chat server warns about a model that is not listed here, and loads it:
+# it is the one server that is not restricted to the registry.
+# ---------------------------------------------------------------------------
+
+[chat.model."qwen3.5-2b-mlx"]
+model = "mlx-community/Qwen3.5-2B-OptiQ-4bit"
+source = "hub"
+revision = "1927cf4a4fe9376a1204bcd04172aeb02903e7c2"
+backend = "mlx_lm"
+license = "Apache-2.0"
+commercial = "yes"
+platforms = ["Darwin"]
+description = "Qwen3.5 2B, 4-bit, on MLX."
+default = true
+
+[chat.model."qwen3.5-0.8b"]
+model = "Qwen/Qwen3.5-0.8B"
+source = "hub"
+revision = "2fc06364715b967f1860aea9cf38778875588b17"
+backends = ["mlx_lm", "transformers", "vllm"]
+license = "Apache-2.0"
+commercial = "yes"
+description = "Qwen3.5 0.8B: what ChatConfig loads when no model is named."
+default = ["transformers", "vllm"]
+
+[chat.model."qwen3.5-0.8b".vetted]
+revision = "2fc06364715b967f1860aea9cf38778875588b17"
+date = "2026-12-19"
+version = "0.10.0-31-g0116907"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "answer a question, blocking and streamed (mlx_lm)"
+first_token_ms = 31
+chunks_per_s = 19.2
+load_s = 2.7
+peak_rss_gb = 1.97
+
+[chat.model."qwen3-0.6b"]
+model = "Qwen/Qwen3-0.6B"
+source = "hub"
+revision = "c1899de289a04d12100db370d81485cdf75e47ca"
+backends = ["transformers", "vllm"]
+license = "Apache-2.0"
+commercial = "yes"
+description = "Qwen3 0.6B."
+
+[chat.model.smollm-360m]
+model = "HuggingFaceTB/SmolLM-360M-Instruct"
+source = "hub"
+revision = "f208704b329bb362d3df06b0da251075b17ab7b0"
+backends = ["transformers", "vllm"]
+license = "Apache-2.0"
+commercial = "yes"
+description = "SmolLM 360M-Instruct."
+
+# ---------------------------------------------------------------------------
+# tts: speech synthesis
+#
+# How each model is called (voices, language codes, cloning) is in
+# named_pipes/tts/catalog.py, under the same alias.
+# ---------------------------------------------------------------------------
+
+[tts.model.kokoro]
+model = "mlx-community/Kokoro-82M-bf16"
+source = "hub"
+revision = "a71e4d38b236d968966a2002c4c895dbd12b1c3c"
+backend = "mlx_audio"
+license = "Apache-2.0"
+commercial = "yes"
+platforms = ["Darwin"]
+description = "Kokoro 82M — fast multilingual preset voices (default)"
+default = true
+
+[tts.model.kokoro.vetted]
+revision = "a71e4d38b236d968966a2002c4c895dbd12b1c3c"
+date = "2026-12-19"
+version = "0.10.0-31-g0116907"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "speak a sentence, then read it back with the vetted stt-batch model"
+wer = 0.0
+ttfa_ms = 192
+rtfx = 16.1
+load_s = 6.6
+peak_rss_gb = 0.82
+
+[tts.model.phonon]
+model = "gradium/phonon-31m-en"
+source = "hub"
+revision = "8f7a37c94a4c58b04c8287300c53f11d2e208eae"
+backend = "mlx_audio"
+license = "Apache-2.0"
+commercial = "yes"
+platforms = ["Darwin"]
+description = "Gradium Phonon 31M — tiny, very low latency English"
+
+[tts.model.phonon-40m-multilingual]
+model = "gradium/phonon-40m-multilingual"
+source = "hub"
+revision = "6cd789ef4d045ecaaf164e8c49483f90f7346c48"
+gated = true
+backend = "mlx_audio"
+license = "CC-BY-NC-4.0"
+commercial = "no"
+platforms = ["Darwin"]
+description = "Gradium Phonon 40M multilingual (EN, FR, DE, ES, PT)"
+
+[tts.model.pocket]
+model = "kyutai/pocket-tts"
+source = "hub"
+revision = "64d365c78d353ddeadadf12dd2a2baaeeb7ae602"
+gated = true
+backend = "pocket_tts"
+license = "CC-BY-4.0"
+commercial = "yes"
+description = "Kyutai Pocket TTS 100M on CPU — streaming + voice cloning"
+
+[tts.model.pocket-mlx]
+model = "mlx-community/pocket-tts"
+source = "hub"
+revision = "cbf71d5f6657bbc3f4bc02f85ee408261225bec7"
+backend = "mlx_audio"
+license = "CC-BY-4.0"
+commercial = "yes"
+platforms = ["Darwin"]
+description = "Kyutai Pocket TTS 100M on MLX — streaming + voice cloning"
+
+[tts.model.moss-nano]
+model = "mlx-community/MOSS-TTS-Nano-100M"
+source = "hub"
+revision = "229a9c51bb0ffff6fd0dbe53b5bf0c441e438a79"
+backend = "mlx_audio"
+license = "Apache-2.0"
+commercial = "yes"
+platforms = ["Darwin"]
+description = "MOSS-TTS-Nano 100M — tiny multilingual cloning (needs a reference)"
+
+[tts.model.qwen3-tts]
+model = "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit"
+source = "hub"
+revision = "049ef77fe8816b536193c0c25f9a214d17921282"
+backend = "mlx_audio"
+license = "Apache-2.0"
+commercial = "yes"
+platforms = ["Darwin"]
+description = "Qwen3-TTS 0.6B CustomVoice (8-bit) — 10 languages"
+
+[tts.model.qwen3-tts-clone]
+model = "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16"
+source = "hub"
+revision = "1eccf1cb2519b5a4e8a95b5f0544f3303568164f"
+backend = "mlx_audio"
+license = "Apache-2.0"
+commercial = "yes"
+platforms = ["Darwin"]
+description = "Qwen3-TTS 0.6B Base — 3-second voice cloning"
+
+[tts.model.vibevoice-rt]
+model = "mlx-community/VibeVoice-Realtime-0.5B-8bit"
+source = "hub"
+revision = "ae6a233e1b2d6d5e2315e7030581323cc8191bb3"
+backend = "mlx_audio"
+license = "MIT (README: research use)"
+commercial = "restricted"
+platforms = ["Darwin"]
+description = "Microsoft VibeVoice-Realtime 0.5B — English, low latency"
+
+[tts.model."ming-0.5b"]
+model = "mlx-community/Ming-3.0-tts-0.5B-bf16"
+source = "hub"
+revision = "283b3c342c6fb69a7a87832c97f9799567efe05d"
+backend = "mlx_audio"
+license = "MIT"
+commercial = "yes"
+platforms = ["Darwin"]
+description = "Ant Ming-3.0 TTS 0.5B — MIT, 7 languages, cloning"
+
+[tts.model.chatterbox]
+model = "mlx-community/chatterbox-multilingual-v3"
+source = "hub"
+revision = "03565773edd72e949572557597af8063bb49a18a"
+backend = "mlx_audio"
+license = "MIT (output watermarked)"
+commercial = "yes"
+platforms = ["Darwin"]
+description = "Resemble Chatterbox multilingual v3 — cloning, watermarked"
+
+[tts.model.ming-tiny]
+model = "mlx-community/Ming-3.0-tts-tiny-4bit"
+source = "hub"
+revision = "6010a1204b1a07da4a310b923975b673117eeae9"
+backend = "mlx_audio"
+license = "MIT"
+commercial = "yes"
+platforms = ["Darwin"]
+description = "Ant Ming-3.0 TTS tiny (7.9B MoE, 4-bit) — MIT"
+
+[tts.model.voxtral]
+model = "mlx-community/Voxtral-4B-TTS-2603-mlx-4bit"
+source = "hub"
+revision = "f98fc91b9cb5adc7dab56102c690458276c14c6a"
+backend = "mlx_audio"
+license = "CC-BY-NC-4.0"
+commercial = "no"
+platforms = ["Darwin"]
+description = "Mistral Voxtral TTS 4B (4-bit) — 9 languages, 20 voices"
+
+[tts.model.breeze]
+model = "mlx-community/Breeze-TTS-2-mlx-4bit"
+source = "hub"
+revision = "3a06d26b172ea4ae1da2f42d708383e9c79d5526"
+backend = "mlx_audio"
+license = "BreezeBlue Research and Non-Commercial License"
+commercial = "no"
+platforms = ["Darwin"]
+description = "BreezeBlue Breeze TTS 2 (4-bit) — voice design + cloning"
+
+[tts.model.drama3]
+model = "mlx-community/fish-audio-drama-3-4bit"
+source = "hub"
+revision = "2b0c8028998533972e77359cce56b8bf1c5d6d4a"
+backend = "mlx_audio"
+license = "Fish Audio Community License v1.0 (commercial use under US$500k revenue)"
+commercial = "restricted"
+platforms = ["Darwin"]
+description = "Fish Audio Drama 3 (35B MoE, 4-bit, ~22 GB) — top arena quality"
+
+[tts.model.vllm-omni]
+model = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
+source = "external"
+backend = "vllm_omni"
+license = "depends on the served model"
+commercial = "depends"
+platforms = ["Linux"]
+description = "Any vLLM-Omni model over its OpenAI /v1/audio/speech API (Linux)"
+
+[tts.model.sine]
+model = "named-pipes/sine"
+source = "none"
+backend = "sine"
+license = "CC-BY-SA-4.0"
+commercial = "yes"
+description = "Test tones, one per word — no model, no dependencies"
+
+# ---------------------------------------------------------------------------
+# stt.asr: streaming recognizers
+#
+# Each entry is one pipeline component: `target` is the class that implements
+# it and `preset` its fixed constructor options.
+# ---------------------------------------------------------------------------
+
+[stt.asr.voxtral]
+target = "named_pipes.stt.asr.voxtral:VoxtralASR"
+model = "mlx-community/Voxtral-Mini-4B-Realtime-6bit"
+source = "hub"
+revision = "02eb0caeb9dafb554c17a72b93dbf40cd3736c31"
+license = "Apache-2.0"
+languages = "13"
+runtime = "MLX (Metal GPU), vendored"
+description = "Voxtral Mini 4B Realtime — vendored incremental MLX decoder (default)."
+default = true
+
+[stt.asr.voxtral.vetted]
+revision = "02eb0caeb9dafb554c17a72b93dbf40cd3736c31"
+date = "2026-12-19"
+version = "0.10.0-31-g0116907"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "stream the reference clip through the voice pipeline (vad=energy, turn=silence)"
+wer = 0.0
+rtf = 0.3823
+turns = 2
+load_s = 1.54
+peak_rss_gb = 1.34
+first_token_ms = 1220
+endpoint_ms = 1000
+
+[stt.asr.voxtral-mlx-audio]
+target = "named_pipes.stt.asr.mlx_audio:MLXAudioStreamingASR"
+model = "mlx-community/Voxtral-Mini-4B-Realtime-2602-4bit"
+source = "hub"
+revision = "fdebf7b2af834a1db4b8a3c99ab7480b333adf9e"
+license = "Apache-2.0"
+languages = "13"
+runtime = "MLX (Metal GPU), mlx-audio"
+requires = ["mlx-audio"]
+preset = { transcription_delay_ms = 480 }
+description = "Voxtral Mini 4B Realtime through mlx-audio's streaming session (480 ms default)."
+caution = "~3.1 GB 4-bit + KV cache; needs an uncontended GPU; untested on a 16 GB Mac."
+
+[stt.asr.nemotron-en]
+target = "named_pipes.stt.asr.mlx_audio:MLXAudioStreamingASR"
+model = "nvidia/nemotron-speech-streaming-en-0.6b"
+source = "hub"
+revision = "ebe59e5a817142986528bbbee5dba8db7b38ed50"
+license = "NVIDIA Open Model License"
+languages = "English"
+runtime = "MLX (Metal GPU), mlx-audio"
+requires = ["mlx-audio"]
+preset = { transcription_delay_ms = 160 }
+description = "Nemotron Speech Streaming EN 0.6B — cache-aware FastConformer-RNNT; 80/160/560/1120 ms."
+caution = "fp32 checkpoint: ~2.5 GB Metal memory, RTF ~0.24 at 160 ms; nemotron-3.5 is lighter and faster for English."
+
+[stt.asr."nemotron-3.5"]
+target = "named_pipes.stt.asr.mlx_audio:MLXAudioStreamingASR"
+model = "mlx-community/nemotron-3.5-asr-streaming-0.6b-8bit"
+source = "hub"
+revision = "7279359e4481b5e9e185a318bd618e429c6d86cd"
+license = "OpenMDW-1.1"
+languages = "40 locales"
+runtime = "MLX (Metal GPU), mlx-audio"
+requires = ["mlx-audio"]
+preset = { transcription_delay_ms = 560 }
+description = "Nemotron 3.5 ASR Streaming 0.6B — multilingual cache-aware RNNT."
+caution = "OpenMDW-1.1: read the licence text before shipping."
+
+[stt.asr.nemotron-unified]
+target = "named_pipes.stt.asr.mlx_audio:MLXAudioStreamingASR"
+model = "mlx-community/nemotron-labs-unified-asr-0.6b-8bit"
+source = "hub"
+revision = "b7108f135cd732fbdf86af5fa7bc8a30f38cb069"
+license = "NVIDIA Open Model License"
+languages = "25 European"
+runtime = "MLX (Metal GPU), mlx-audio"
+requires = ["mlx-audio"]
+preset = { transcription_delay_ms = 560 }
+description = "Nemotron/Parakeet Unified 0.6B — buffered streaming, 160-2080 ms."
+
+[stt.asr.parakeet-unified]
+target = "named_pipes.stt.asr.sherpa:SherpaParakeetUnifiedASR"
+model = "nvidia/parakeet-unified-en-0.6b"
+source = "hub"
+license = "NVIDIA Open Model License"
+languages = "English"
+runtime = "ONNX Runtime (CPU), sherpa-onnx"
+requires = ["sherpa-onnx"]
+preset = { chunk_ms = 560 }
+description = "Parakeet Unified EN 0.6B — sherpa-onnx chunked streaming export (240/560/1120 ms), CPU."
+
+[stt.asr.parakeet-unified.repos]
+"csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms" = "188005017eb5516adf14e7355fbd919e6a36d704"
+"csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-560ms" = "7551fd26fc810cc1e4e043e608db4d13b59be31e"
+"csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms" = "615bf8c5ad39692dc96cf1105afde73ec3eb2a59"
+
+[stt.asr.nemotron-streaming-sherpa]
+target = "named_pipes.stt.asr.sherpa:SherpaOnlineASR"
+model = "nemotron-speech-streaming-en-0.6b"
+source = "hub"
+license = "NVIDIA Open Model License"
+languages = "English"
+runtime = "ONNX Runtime (CPU), sherpa-onnx"
+requires = ["sherpa-onnx"]
+preset = { chunk_ms = 160 }
+description = "Nemotron Speech Streaming 0.6B via sherpa-onnx (80/160/560/1120 ms), CPU."
+
+[stt.asr.nemotron-streaming-sherpa.repos]
+"csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25" = "237e551abd7a411ef92d3595454d9f6ab5fe7d6c"
+
+[stt.asr."nemotron-3.5-streaming"]
+target = "named_pipes.stt.asr.sherpa:SherpaOnlineASR"
+model = "nemotron-3.5-asr-streaming-0.6b"
+source = "hub"
+license = "OpenMDW-1.1"
+languages = "English"
+runtime = "ONNX Runtime (CPU), sherpa-onnx"
+requires = ["sherpa-onnx"]
+preset = { chunk_ms = 560 }
+description = "Nemotron 3.5 ASR Streaming 0.6B via sherpa-onnx (80/160/320/560/1120 ms), CPU."
+caution = "OpenMDW-1.1: read the licence text before shipping."
+
+[stt.asr."nemotron-3.5-streaming".repos]
+"csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11" = "ab43d895f5985b1bbab8b6eac8607fcdc05343f3"
+
+[stt.asr.zipformer-en]
+target = "named_pipes.stt.asr.sherpa:SherpaOnlineASR"
+model = "zipformer-en"
+source = "hub"
+license = "Apache-2.0"
+languages = "English"
+runtime = "ONNX Runtime (CPU), sherpa-onnx"
+requires = ["sherpa-onnx"]
+description = "icefall streaming Zipformer — tiny and fast; upper-case, no punctuation."
+
+[stt.asr.zipformer-en.repos]
+"csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26" = "672fbf1b30579d6585301139bb363f42a0ad4a24"
+
+[stt.asr.kroko-en]
+target = "named_pipes.stt.asr.sherpa:SherpaOnlineASR"
+model = "kroko-en"
+source = "hub"
+license = "Banafo Kroko licence (custom)"
+languages = "English"
+runtime = "ONNX Runtime (CPU), sherpa-onnx"
+requires = ["sherpa-onnx"]
+description = "Banafo Kroko streaming Zipformer — tiny, cased and punctuated."
+caution = "Custom licence: see the Banafo/Kroko-ASR model card."
+
+[stt.asr.kroko-en.repos]
+"csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06" = "572aaf4e2e0c603c3fc2a574d096e755a178faa1"
+
+[stt.asr.parakeet-eou]
+target = "named_pipes.stt.asr.parakeet_eou:ParakeetEOUASR"
+model = "nvidia/parakeet_realtime_eou_120m-v1"
+source = "hub"
+revision = "a7e2b4629593dce0ec19f600e00e9904353fda2d"
+license = "NVIDIA Open Model License"
+languages = "English"
+runtime = "MLX (Metal GPU), mlx-audio"
+requires = ["mlx-audio", "torch", "pyyaml"]
+description = "Parakeet Realtime EOU 120M — 160 ms streaming with an end-of-utterance token."
+caution = "Lowercase, no punctuation; <EOU> may not fire on digital silence (falls back to max_silence_ms). torch + pyyaml needed for first conversion."
+
+[stt.asr.moonshine-v2]
+target = "named_pipes.stt.asr.moonshine:MoonshineV2ASR"
+model = "medium"
+source = "url"
+license = "MIT"
+languages = "English"
+runtime = "Moonshine Voice (CPU)"
+requires = ["moonshine-voice"]
+description = "Moonshine v2 Tiny/Small/Medium streaming (pass model=tiny|small|medium)."
+
+[stt.asr.kyutai]
+target = "named_pipes.stt.asr.kyutai:KyutaiASR"
+model = "kyutai/stt-1b-en_fr-mlx"
+source = "hub"
+revision = "2b995724eef1e964b7ccb6a762b35a665c4abe0d"
+license = "CC-BY-4.0"
+languages = "EN+FR (1B) / EN (2.6B)"
+runtime = "MLX (Metal GPU), moshi-mlx"
+requires = ["moshi-mlx", "sentencepiece"]
+description = "Kyutai STT 1B/2.6B delayed-streams model (0.5 s / 2.5 s fixed delay)."
+caution = "Install moshi-mlx with --no-deps (its pins are stale), or run a pinned venv as a worker via NAMED_PIPES_KYUTAI_PYTHON; 2.6B untested on 16 GB."
+
+[stt.asr.kyutai.repos]
+"kyutai/stt-1b-en_fr-candle" = "095e38f6242006a93c2541149b181988397f5c7c"
+
+[stt.asr.parakeet-tdt]
+target = "named_pipes.stt.asr.parakeet_tdt:ParakeetTDTASR"
+model = "mlx-community/parakeet-tdt-0.6b-v3"
+source = "hub"
+revision = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
+license = "CC-BY-4.0"
+languages = "25 European (v3) / English (v2)"
+runtime = "MLX (Metal GPU), parakeet-mlx"
+requires = ["parakeet-mlx"]
+description = "Parakeet TDT 0.6B v2/v3 chunked streaming (offline weights; revises text)."
+caution = "Not natively streaming: chunked offline models roughly double WER vs batch."
+
+# ---------------------------------------------------------------------------
+# stt.vad: voice activity detectors
+# ---------------------------------------------------------------------------
+
+[stt.vad.silero]
+target = "named_pipes.stt.vad.silero:SileroVAD"
+model = "silero-vad 6.3"
+source = "package"
+license = "MIT"
+runtime = "ONNX Runtime (CPU); PyTorch optional"
+requires = ["silero-vad", "onnxruntime"]
+description = "Silero VAD v6 — 32 ms frames, best documented noise rejection (default)."
+default = true
+
+[stt.vad.silero.vetted]
+date = "2026-12-19"
+version = "0.10.0-31-g0116907"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "stream the reference clip through the voice pipeline (asr=voxtral, turn=silence)"
+wer = 0.0
+rtf = 0.363
+turns = 2
+load_s = 1.26
+peak_rss_gb = 2.97
+first_token_ms = 1184
+endpoint_ms = 1024
+
+[stt.vad.silero-mlx]
+target = "named_pipes.stt.vad.silero_mlx:SileroMLXVAD"
+model = "silero-vad"
+source = "package"
+license = "MIT"
+runtime = "MLX (CPU stream by default), mlx-audio"
+requires = ["mlx-audio", "silero-vad"]
+description = "Silero VAD v6 weights on mlx-audio's MLX port (CPU stream; Metal is slower)."
+caution = "'mlx-community/silero-vad' is Silero v5, not v6."
+
+[stt.vad.ten]
+target = "named_pipes.stt.vad.ten:TenVAD"
+model = "ten-vad"
+source = "package"
+license = "Apache-2.0 + non-compete clause"
+runtime = "native C library (ten-vad); sherpa-onnx optional"
+requires = ["ten-vad"]
+description = "TEN VAD — 10/16 ms frames, tiny footprint; weak in low-SNR babble."
+caution = "Licence bars deployments that compete with Agora's offerings."
+
+[stt.vad.firered]
+target = "named_pipes.stt.vad.firered:FireRedVAD"
+model = "FireRedTeam/FireRedVAD"
+source = "hub"
+revision = "7990aaccc6b7aec1e527743bd30201f2c4a03b8c"
+license = "Apache-2.0"
+runtime = "NumPy (CPU)"
+requires = ["fireredvad"]
+description = "FireRedVAD Stream-VAD — 10 ms causal frames."
+
+[stt.vad.sava]
+target = "named_pipes.stt.vad.sava:SAVAVAD"
+model = "inworld/sava"
+source = "package"
+license = "Apache-2.0"
+runtime = "PyTorch (CPU)"
+requires = ["inworld-sava"]
+description = "Inworld SAVA — joint speech + end-of-turn probabilities, 40 ms frames."
+caution = "Default lookahead mode reports VAD transitions 120 ms late (mode='on_time' has no lag)."
+
+[stt.vad.marblenet]
+target = "named_pipes.stt.vad.marblenet:MarbleNetVAD"
+model = "nvidia/Frame_VAD_Multilingual_MarbleNet_v2.0"
+source = "hub"
+revision = "9d25eb877d9edab5101ccc843edd04787a6c72c4"
+license = "NVIDIA Open Model License"
+runtime = "NumPy (CPU)"
+description = "NVIDIA Frame-VAD MarbleNet v2.0 — 91.5K params, 20 ms frames."
+caution = "Non-causal model run on a 1.5 s sliding window; torch + pyyaml needed for first conversion."
+
+[stt.vad.webrtc]
+target = "named_pipes.stt.vad.webrtc:WebRTCVAD"
+# The model is a set of fixed parameters inside the package.
+source = "package"
+license = "BSD-3 (bindings MIT)"
+runtime = "C (CPU)"
+requires = ["webrtcvad-wheels"]
+description = "WebRTC VAD — classic GMM baseline; many false alarms on noise."
+
+[stt.vad.energy]
+target = "named_pipes.stt.vad.energy:EnergyVAD"
+source = "none"
+runtime = "NumPy"
+description = "Adaptive energy threshold — dependency-free baseline for tests."
+
+# ---------------------------------------------------------------------------
+# stt.turn: end-of-turn detectors
+# ---------------------------------------------------------------------------
+
+[stt.turn.silence]
+target = "named_pipes.stt.turn.basic:SilenceTurn"
+source = "none"
+description = "Silence-only endpointing: the turn ends after max_silence_ms (default)."
+default = true
+
+[stt.turn.smart-turn]
+target = "named_pipes.stt.turn.smart_turn:SmartTurn"
+model = "pipecat-ai/smart-turn-v3"
+source = "hub"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "BSD-2-Clause"
+languages = "23"
+runtime = "ONNX Runtime (CPU)"
+requires = ["onnxruntime", "huggingface_hub"]
+preset = { variant = "gpu" }
+description = "Smart Turn v3.2 — Whisper-Tiny encoder over the last 8 s; runs at each pause."
+
+[stt.turn.smart-turn-mlx]
+target = "named_pipes.stt.turn.smart_turn:SmartTurnMLX"
+model = "mlx-community/smart-turn-v3"
+source = "hub"
+revision = "74af1538ebace37b0fcc667a6a8a3d902d73eee0"
+license = "BSD-2-Clause"
+languages = "23"
+runtime = "MLX (Metal GPU), mlx-audio"
+requires = ["mlx-audio"]
+description = "Smart Turn v3.2 (fp32, from smart-turn-v3.2-gpu.onnx) via mlx-audio's MLX port; ~5 ms."
+
+[stt.turn.turn-1-mini]
+target = "named_pipes.stt.turn.turn1:Turn1Mini"
+model = "p99lab/turn-1-mini"
+source = "hub"
+revision = "d548240397d5449901559eb09f87cdfcad70420e"
+license = "Apache-2.0"
+languages = "English"
+runtime = "ONNX Runtime (CPU); optional PyTorch backend"
+requires = ["onnxruntime", "huggingface_hub"]
+description = "p99lab turn-1-mini v2 — 5.4M-param streaming end-of-turn (+ interruption via torch), 160 ms steps."
+caution = "Apache-2.0: keep the repo NOTICE (AMI/ICSI/otoSpeech CC BY 4.0 attributions); English only; backend='torch' (interruption output) needs the p99turn wheel from https://huggingface.co/p99lab/turn-1-mini/resolve/main/dist/p99turn-2.0.0-py3-none-any.whl"
+
+[stt.turn.namo]
+target = "named_pipes.stt.turn.namo:NamoTurn"
+model = "videosdk-live/Namo-Turn-Detector-v1-English"
+source = "hub"
+revision = "4dcc9713be5071ef43e510f72b1eefcb2f99cb04"
+license = "Apache-2.0"
+languages = "23 (one model per language + Multilingual)"
+runtime = "ONNX Runtime (CPU)"
+requires = ["onnxruntime", "tokenizers", "huggingface_hub"]
+description = "VideoSDK NAMO v1 — DistilBERT text end-of-turn classifier on the transcript."
+caution = "Text-only: inherits recognizer lag and errors; not scored on eot-bench."
+
+[stt.turn.sava]
+target = "named_pipes.stt.turn.basic:SAVATurn"
+source = "none"
+license = "Apache-2.0"
+description = "Reads SAVA's per-frame turn-ended probability (requires vad=sava)."
+
+[stt.turn.asr-eou]
+target = "named_pipes.stt.turn.basic:ASREOUTurn"
+source = "none"
+description = "Recognizer-integrated endpointing (e.g. asr=parakeet-eou); silence fallback."
+
+# ---------------------------------------------------------------------------
+# stt.denoiser: denoisers (feed the VAD and turn path by default)
+# ---------------------------------------------------------------------------
+
+[stt.denoiser.gtcrn]
+target = "named_pipes.stt.enhance.sherpa:SherpaDenoiser"
+model = "gtcrn_simple.onnx"
+source = "url"
+license = "MIT"
+runtime = "ONNX Runtime (CPU), sherpa-onnx"
+requires = ["sherpa-onnx"]
+preset = { arch = "gtcrn" }
+description = "GTCRN — 48K params, ~1-7% of a core at 16 kHz."
+caution = "Residual noise fluctuates; with vad='energy' it can stop endpointing — prefer silero/ten VAD or dpdfnet."
+
+[stt.denoiser.dpdfnet]
+target = "named_pipes.stt.enhance.sherpa:SherpaDenoiser"
+model = "dpdfnet2.onnx"
+source = "url"
+license = "Apache-2.0"
+runtime = "ONNX Runtime (CPU), sherpa-onnx"
+requires = ["sherpa-onnx"]
+preset = { arch = "dpdfnet" }
+description = "Ceva DPDFNet — DeepFilterNet2 encoder + dual-path RNN; strong at low SNR."
+
+[stt.denoiser.dpdfnet-lite]
+target = "named_pipes.stt.enhance.sherpa:SherpaDenoiser"
+model = "dpdfnet_baseline.onnx"
+source = "url"
+license = "Apache-2.0"
+runtime = "ONNX Runtime (CPU), sherpa-onnx"
+requires = ["sherpa-onnx"]
+preset = { arch = "dpdfnet" }
+description = "DPDFNet baseline — about half dpdfnet2's cost; weaker only in 0 dB babble."
+
+[stt.denoiser.ulunas]
+target = "named_pipes.stt.enhance.ulunas:ULUNASDenoiser"
+model = "ulunas_stream_simple.onnx"
+source = "url"
+license = "MIT"
+runtime = "ONNX Runtime (CPU)"
+requires = ["onnxruntime"]
+description = "UL-UNAS — GTCRN successor, 0.8 MB streaming ONNX, 32 ms delay, RTF 0.04."
+
+[stt.denoiser.hush]
+target = "named_pipes.stt.enhance.hush:HushDenoiser"
+model = "advanced_dfnet16k_model_best_onnx.tar.gz"
+source = "url"
+license = "Apache-2.0"
+runtime = "Rust libweya_nc (CPU)"
+description = "Weya Hush — primary-speaker denoiser, 20 ms delay, RTF 0.02."
+caution = "Downloads a prebuilt native library (SHA-256 pinned, macOS arm64 only; pass lib_path= elsewhere); favours the loudest talker, not an enrolled isolator."
+
+[stt.denoiser.rnnoise]
+target = "named_pipes.stt.enhance.rnnoise:RNNoiseDenoiser"
+source = "package"
+license = "BSD-3-Clause"
+runtime = "C (CPU), 48 kHz"
+requires = ["pyrnnoise"]
+description = "RNNoise 0.2 — classic hybrid DSP/RNN suppressor (resamples 16↔48 kHz)."
+
+[stt.denoiser.spectral]
+target = "named_pipes.stt.enhance.spectral:SpectralGateDenoiser"
+source = "none"
+runtime = "NumPy"
+description = "Streaming spectral gate — dependency-free baseline for tests."
+
+# ---------------------------------------------------------------------------
+# stt.isolator: target-speaker isolation (feeds the recognizer and the VAD)
+# ---------------------------------------------------------------------------
+
+[stt.isolator.voxlock]
+target = "named_pipes.stt.enhance.sherpa:SherpaVoxLockIsolator"
+model = "voxlock"
+source = "url"
+license = "Apache-2.0"
+runtime = "ONNX Runtime (CPU), sherpa-onnx"
+requires = ["sherpa-onnx"]
+description = "VoxLock — enrolls the talker from the call itself; 24 ms algorithmic latency."
+caution = "Passes audio through until ~3 s of the target is heard, then one ~0.6-1.1 s stall while it locks on; ~0.5 core per stream (RTF 0.48 on 1 thread). Locks onto whoever talks first — call enroll() if that may be a competitor."
+
+# ---------------------------------------------------------------------------
+# stt.aec: echo cancellers
+# ---------------------------------------------------------------------------
+
+[stt.aec.kalman]
+target = "named_pipes.stt.aec.canceller:KalmanEchoCanceller"
+source = "none"
+runtime = "NumPy"
+description = "Frequency-domain Kalman echo canceller + residual suppressor; reads the far end from the TTS server's shared-memory playback ring. 16 ms delay."
+caution = "Validated on simulated rooms only. Needs a TTS server that plays through the speakers on the same machine (aec_options={'reference': NAME} if it is not called 'tts')."
+
+# ---------------------------------------------------------------------------
+# stt.aligner: forced aligners (the stt server's align option, and stt-batch's align command)
+# ---------------------------------------------------------------------------
+
+[stt.aligner.qwen3]
+target = "named_pipes.stt.align.qwen3:Qwen3Aligner"
+model = "mlx-community/Qwen3-ForcedAligner-0.6B-4bit"
+source = "hub"
+revision = "2f652af86ae0c73fe189b9429225c908ce4bf020"
+license = "Apache-2.0"
+languages = "zh, en, yue, fr, de, it, ja, ko, pt, ru, es"
+runtime = "MLX (Metal GPU), mlx-audio"
+requires = ["mlx-audio"]
+description = "Qwen3-ForcedAligner 0.6B, 4-bit — one forward pass, up to 300 s, 80 ms grid (default)."
+caution = "Weak in noise: ends collapse and drift early (start MAE ~50 ms at 10 dB, ~150 ms at 0 dB on synthetic clips); outliers are repaired, not prevented."
+default = true
+
+[stt.aligner.qwen3.vetted]
+revision = "2f652af86ae0c73fe189b9429225c908ce4bf020"
+date = "2026-12-19"
+version = "0.10.0-31-g0116907"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "align the reference text to the clip: every word timed, the pause found"
+rtf = 0.259
+peak_rss_gb = 0.94
+pause_error_s = 0.12
+
+[stt.aligner.qwen3-8bit]
+target = "named_pipes.stt.align.qwen3:Qwen3Aligner"
+model = "mlx-community/Qwen3-ForcedAligner-0.6B-8bit"
+source = "hub"
+revision = "0e1a68e91d815300c7c9754b2a7639378b23db15"
+license = "Apache-2.0"
+languages = "zh, en, yue, fr, de, it, ja, ko, pt, ru, es"
+runtime = "MLX (Metal GPU), mlx-audio"
+requires = ["mlx-audio"]
+description = "Qwen3-ForcedAligner 0.6B, 8-bit — same timing accuracy as 4-bit in our tests."
+caution = "~0.3 GB more Metal memory than 4-bit for no measured accuracy gain."
+
+[stt.aligner.ctc-en]
+target = "named_pipes.stt.align.ctc:CTCAligner"
+model = "facebook/wav2vec2-base-960h"
+source = "hub"
+revision = "22aad52d435eb6dbaf354bdad9b0da84ce7d6156"
+license = "Apache-2.0"
+languages = "English"
+runtime = "PyTorch (CPU); Viterbi via ctc-forced-aligner if installed, else NumPy"
+requires = ["transformers", "torch"]
+description = "wav2vec2 CTC + Viterbi — commercially safe English aligner, noise-robust."
+
+[stt.aligner.mms]
+target = "named_pipes.stt.align.ctc:CTCAligner"
+model = "MahmoudAshraf/mms-300m-1130-forced-aligner"
+source = "hub"
+revision = "49402e9577b1158620820667c218cd494cc44486"
+license = "CC-BY-NC-4.0"
+commercial = "no"
+languages = "1,130 (romanised with uroman)"
+runtime = "PyTorch (CPU); Viterbi via ctc-forced-aligner if installed, else NumPy"
+requires = ["transformers", "torch", "uroman"]
+preset = { romanize = true }
+description = "MMS-FA 300M — widest language coverage, most accurate and noise-robust here."
+caution = "Non-commercial licence (CC-BY-NC-4.0). ~2.5 GB peak RSS; ~40 ms per second of audio on CPU. Pass language (ISO code) for uroman and numbers."
+
+# ---------------------------------------------------------------------------
+# stt-batch: transcription of audio and video files
+#
+# The aligner of the `align` command is one of [stt.aligner.*] above.
+# ---------------------------------------------------------------------------
+
+[stt-batch.model.parakeet-v3]
+model = "mlx-community/parakeet-tdt-0.6b-v3"
+source = "hub"
+revision = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
+backend = "parakeet"
+license = "CC-BY-4.0"
+commercial = "yes"
+platforms = ["Darwin"]
+languages = "25 European"
+description = "NVIDIA Parakeet TDT 0.6B v3 on MLX (credit NVIDIA)."
+default = true
+
+[stt-batch.model.parakeet-v3.vetted]
+revision = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
+date = "2026-12-19"
+version = "0.10.0-31-g0116907"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "transcribe the reference clip: words, word timings and captions"
+wer = 0.0
+rtf = 0.071
+load_s = 0.5
+peak_rss_gb = 0.84
+
+[stt-batch.model.parakeet-v2]
+model = "mlx-community/parakeet-tdt-0.6b-v2"
+source = "hub"
+revision = "8ae155301e23d820d82aa60d24817c900e69e487"
+backend = "parakeet"
+license = "CC-BY-4.0"
+commercial = "yes"
+platforms = ["Darwin"]
+languages = "English"
+description = "NVIDIA Parakeet TDT 0.6B v2 on MLX, English only (credit NVIDIA)."
+
+[stt-batch.model.stub]
+source = "none"
+backend = "stub"
+license = "Apache-2.0"
+description = "A fixed 6 s conversation, for tests; ignores the audio."
+default = true
+
+[stt-batch.diarizer.pyannote]
+model = "pyannote/speaker-diarization-community-1"
+source = "hub"
+revision = "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee"
+gated = true
+license = "CC-BY-4.0"
+commercial = "yes"
+requires = ["pyannote.audio"]
+runtime = "PyTorch"
+description = "pyannote speaker diarization, community-1."
+default = true
+
+[stt-batch.diarizer.stub]
+source = "none"
+license = "Apache-2.0"
+description = "Scripted speaker turns, for tests."
+
+# ---------------------------------------------------------------------------
+# amt: audio to MIDI
+# ---------------------------------------------------------------------------
+
+[amt.model.dettato]
+model = "kobimusic/dettato"
+source = "hub"
+revision = "a0d1e354d282c4ed458b83b287065587979b053e"
+backend = "dettato"
+license = "Apache-2.0"
+commercial = "yes"
+runtime = "PyTorch"
+description = "Dettato: multi-instrument transcription with drums."
+default = true
+
+[amt.model.muscriptor-small]
+model = "small"
+source = "hub"
+gated = true
+backend = "muscriptor"
+license = "MIT code, CC BY-NC 4.0 weights"
+commercial = "no"
+runtime = "PyTorch"
+requires = ["muscriptor"]
+description = "MuScriptor small (103M parameters): instrument hints and notes as it goes."
+caution = "Non-commercial use only, and only on audio you have the rights to."
+
+[amt.model.muscriptor-small.repos]
+"MuScriptor/muscriptor-small" = "8c127f603b807520fa465c838e9bfee8a91ada4e"
+
+[amt.model.muscriptor-medium]
+model = "medium"
+source = "hub"
+gated = true
+backend = "muscriptor"
+license = "MIT code, CC BY-NC 4.0 weights"
+commercial = "no"
+runtime = "PyTorch"
+requires = ["muscriptor"]
+description = "MuScriptor medium (307M parameters): instrument hints and notes as it goes."
+caution = "Non-commercial use only, and only on audio you have the rights to."
+default = true
+
+[amt.model.muscriptor-medium.repos]
+"MuScriptor/muscriptor-medium" = "f32236969308476e01fd3aae67357de5feb05a2d"
+
+[amt.model.muscriptor-large]
+model = "large"
+source = "hub"
+gated = true
+backend = "muscriptor"
+license = "MIT code, CC BY-NC 4.0 weights"
+commercial = "no"
+runtime = "PyTorch"
+requires = ["muscriptor"]
+description = "MuScriptor large (1.4B parameters): instrument hints and notes as it goes."
+caution = "Non-commercial use only, and only on audio you have the rights to."
+
+[amt.model.muscriptor-large.repos]
+"MuScriptor/muscriptor-large" = "8809fdfbed2affa7ade94a7059e746e3880720e7"
+
+[amt.model.stub]
+source = "none"
+backend = "stub"
+license = "Apache-2.0"
+description = "A fixed 4 s piece, for tests; never opens the input."
+default = true
+
+# ---------------------------------------------------------------------------
+# ardy: motion diffusion
+# ---------------------------------------------------------------------------
+
+[ardy.model.horizon40]
+model = "nvidia/ARDY-Core-RP-20FPS-Horizon40"
+source = "hub"
+revision = "fe1f897459605c98d5418d036bfcfe73bc244fd8"
+license = "see the model card"
+runtime = "PyTorch"
+requires = ["ardy"]
+description = "ARDY Core, 20 fps, horizon 40."
+default = true
+
+[ardy.model.horizon8]
+model = "nvidia/ARDY-Core-RP-20FPS-Horizon8"
+source = "hub"
+revision = "9acbfc61f93fb5fd392019a7487c3d7bf4f74e6d"
+license = "see the model card"
+runtime = "PyTorch"
+requires = ["ardy"]
+description = "ARDY Core, 20 fps, horizon 8."

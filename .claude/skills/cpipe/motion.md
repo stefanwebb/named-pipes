@@ -14,7 +14,7 @@ python -m named_pipes.ardy.launch '{"device": "mps"}' > /tmp/ardy.log 2>&1 &
 ```
 
 - `motion` is the shared interface every motion model answers. The bundled server is a stub with a 7-joint skeleton, for tests and for writing clients. Needs `numpy`.
-- `ardy` serves ARDY motion-diffusion forward passes and keeps no state between calls. It needs the `ardy` package, which is not on PyPI and must be installed separately. Config: `model` (a Hugging Face id or a local checkpoint folder) and `device`.
+- `ardy` serves ARDY motion-diffusion forward passes and keeps no state between calls. It needs the `ardy` package, which is not on PyPI and must be installed separately. Config: `model` (one the model registry lists, see `cpipe --models ardy`; a local checkpoint folder needs `"allow_unvetted": true`) and `device`.
 
 ## What cpipe can do
 

@@ -29,6 +29,7 @@ from enum import Enum
 import numpy as np
 from pydantic import Field, model_validator
 
+from named_pipes import models
 from named_pipes.stt.alignment import (
     CoalescingAligner,
     detect_word_boundary,
@@ -116,6 +117,22 @@ class STTConfig(PipelineConfig):
             data["aligner_options"] = opts
         return data
 
+    @model_validator(mode="after")
+    def _listed_aligner_model(self) -> STTConfig:
+        if self.aligner in registry.names("aligner"):
+            registry.check_model(
+                "aligner", self.aligner, self.aligner_model, self.allow_unvetted
+            )
+        return self
+
+    def registry_entries(self) -> dict[str, models.Entry | None]:
+        entries = super().registry_entries()
+        if self.align and self.aligner in registry.names("aligner"):
+            entries["aligner"] = registry.entry(
+                "aligner", self.aligner, self.aligner_model
+            )
+        return entries
+
     def pipeline_config(self) -> PipelineConfig:
         return PipelineConfig(
             **self.model_dump(include=set(PipelineConfig.model_fields))
@@ -173,6 +190,7 @@ class STTServer(ModelServer):
     """
 
     kind = "stt"
+    registry_server = "stt"
     loading_state = STTState.LOADING
     ready_state = STTState.READY
     error_state = STTState.ERROR
@@ -239,6 +257,7 @@ class STTServer(ModelServer):
         self.handler("reset_speaker")(self._handle_reset_speaker)
         self.handler("get_stats")(self._handle_get_stats)
 
+        self._announce_models()
         if config.preload:
             # Warm the out-of-process aligner concurrently; fire-and-forget, so
             # it doesn't gate READY — only the pipeline does.
@@ -249,7 +268,16 @@ class STTServer(ModelServer):
             self.set_state(STTState.READY)
 
     def _list_interfaces(self) -> list[str]:
-        return [*super()._list_interfaces(), "stt"]
+        return [*super()._list_interfaces(), "models", "stt"]
+
+    def _get_config(self) -> dict:
+        return {"registry": self._registry_config()}
+
+    def _models_in_use(self) -> dict[str, models.Entry | None]:
+        entries = self._pipeline.config.registry_entries()
+        if "aligner" in (configured := self._config.registry_entries()):
+            entries["aligner"] = configured["aligner"]
+        return entries
 
     def _make_pipeline(self, pcfg: PipelineConfig) -> VoicePipeline:
         return VoicePipeline(
@@ -419,10 +447,11 @@ class STTServer(ModelServer):
         answering. Components are rebuilt from scratch; the old pipeline is
         closed. Answered with ``pipeline`` when the new one is in place.
         """
+        # allow_unvetted is the server's setting: a client cannot lift it.
         updates = {
             k: v
             for k, v in msg.items()
-            if k in PipelineConfig.model_fields and k != "pid"
+            if k in PipelineConfig.model_fields and k not in ("pid", "allow_unvetted")
         }
         try:
             new_cfg = PipelineConfig(
@@ -482,6 +511,7 @@ class STTServer(ModelServer):
                 old, self._pipeline = self._pipeline, new
                 self._load_error = None  # the pipeline in place did load
             old.close()
+            self._announce_models()
             self.set_state(STTState.READY)
             self.reply(pid, "pipeline", **self._pipeline_fields(), **tag)
             if was_listening:

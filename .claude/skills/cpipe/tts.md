@@ -12,6 +12,7 @@ cpipe --serve tts --tts-model phonon --tts-voice <voice> > /tmp/tts.log 2>&1 &
 cpipe --serve tts --no-speakers > /tmp/tts.log 2>&1 &      # no local playback
 cpipe tts get_state                                        # loading, then idle
 cpipe --tts-models                                         # the model catalogue, with licences
+cpipe --models tts                                         # the same models: vetted or not, pinned revision
 ```
 
 Packages: `pip install "named-pipes[tts]"`. Check the `COMMERCIAL` column of `cpipe --tts-models` before using a model for commercial work: some weights are non-commercial.

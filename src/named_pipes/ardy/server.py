@@ -39,8 +39,9 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
+from named_pipes import models
 from named_pipes.ardy.client import decode_tensor, encode_tensor
 from named_pipes.tools.model_server import ModelServer
 
@@ -69,8 +70,21 @@ class ArdyConfig(BaseModel):
     """Everything needed to stand a server up."""
 
     name: str = "ardy"
-    model: str = DEFAULT_MODEL  # HF repo id, or a local checkpoint folder
+    # A model the model registry lists (``cpipe --models ardy``), by alias or
+    # Hugging Face id. With allow_unvetted: any repo id, or a local
+    # checkpoint folder.
+    model: str = DEFAULT_MODEL
     device: str | None = None  # None -> auto: cuda, then mps, then cpu
+    allow_unvetted: bool = False
+
+    @model_validator(mode="after")
+    def _listed_model(self) -> "ArdyConfig":
+        entry = models.resolve(
+            "ardy", "model", self.model, allow_unvetted=self.allow_unvetted
+        )
+        if entry is not None and entry.model is not None:
+            self.model = entry.model  # an alias names the repository
+        return self
 
 
 def select_device(requested: str | None = None) -> str:
@@ -160,7 +174,10 @@ def load_model(model: str = DEFAULT_MODEL, device: str = "cpu"):
     if not model_path.is_dir():
         from huggingface_hub import snapshot_download
 
-        model_path = Path(snapshot_download(repo_id=model))
+        # A model the registry lists is always the revision it pins.
+        model_path = Path(
+            snapshot_download(repo_id=model, revision=models.revision_of(model))
+        )
 
     model_config_path = model_path / "config.yaml"
     if not model_config_path.exists():
@@ -230,6 +247,7 @@ class ArdyServer(ModelServer):
     registered once the weights are in.
     """
 
+    registry_server = "ardy"
     loading_state = ArdyState.LOADING
     ready_state = ArdyState.IDLE
     error_state = ArdyState.ERROR
@@ -246,6 +264,7 @@ class ArdyServer(ModelServer):
         # One command at a time. MPS is not thread-safe, and even on CUDA
         # overlapping forward passes on one model buys nothing here.
         self._eval_lock = threading.RLock()
+        self._announce_models()
         self._start_loading(self._load)
 
     def _load(self) -> None:
@@ -262,10 +281,13 @@ class ArdyServer(ModelServer):
     # --- introspection -----------------------------------------------------
 
     def _list_interfaces(self) -> list[str]:
-        return ["base", "ardy"]
+        return ["base", "models", "ardy"]
+
+    def _models_in_use(self) -> dict[str, models.Entry | None]:
+        return {"model": models.find("ardy", "model", self.config.model)}
 
     def _get_config(self) -> dict:
-        return self.config.model_dump()
+        return {**self.config.model_dump(), "registry": self._registry_config()}
 
     def _build_info(self) -> dict:
         """Dimensions a stateful client needs to size its own tensors."""
