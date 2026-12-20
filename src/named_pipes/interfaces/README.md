@@ -120,7 +120,6 @@ Text-to-speech interface (`named_pipes.tts`). See [`tts/HELP.md`](../tts/HELP.md
 | `set_output` | `pcm: bool` | Receive PCM `audio` events |
 | `is_speaking` | — | Query whether audio is playing |
 | `get_metrics` | — | Latency metrics for the last utterance |
-| `list_models` | — | The TTS model catalogue |
 
 **Events**
 
@@ -169,6 +168,16 @@ Speech-to-text interface (`named_pipes.stt`). Streams transcripts from the micro
 | `pipeline` / `components` / `speaker_reset` / `stats` | — | Responses to the pipeline commands |
 
 ---
+
+### `MODELS`
+
+What a server may load, from the model registry (`named_pipes.models`). Implemented by every bundled model server.
+
+| Command | Args | Description |
+|---|---|---|
+| `list_models` | — | The server's registry entries (`slot`, `alias`, `model`, `revision`, `license`, `status`, ...) and the ones in use |
+
+**Events:** `models` (`models`, `current`)
 
 ### `PLAYBACK`
 

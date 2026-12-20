@@ -139,7 +139,50 @@ def _list_tts_models() -> None:
     widths = [max(len(r[i]) for r in rows) for i in range(4)]
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r[:4], widths)) + "  " + r[4])
-    print("\n* default. Any other Hugging Face id runs through mlx-audio's loader.")
+    print(
+        "\n* default. Any other Hugging Face id needs --allow-unvetted, and then "
+        "runs through mlx-audio's loader.\n`cpipe --models tts` shows each "
+        "model's pinned revision and whether it is vetted."
+    )
+
+
+def _print_models(server: str) -> int:
+    """Print the model registry, or one server's part of it. Exit status."""
+    from named_pipes import models
+
+    known = models.servers()
+    if server and server not in known:
+        print(
+            f"cpipe: the model registry has no server {server!r} "
+            f"(it lists: {', '.join(known)})",
+            file=sys.stderr,
+        )
+        return 1
+    rows = [("SERVER", "SLOT", "NAME", "STATUS", "REVISION", "MODEL", "LICENCE")]
+    for e in models.entries(server or None):
+        pins = e.pinned
+        revision = e.revision or (next(iter(pins.values())) if pins else "")
+        rows.append(
+            (
+                e.server,
+                e.slot,
+                e.alias + (" *" if e.default else ""),
+                e.status,
+                revision[:10] or "-",
+                e.model or "-",
+                e.license or "-",
+            )
+        )
+    widths = [max(len(r[i]) for r in rows) for i in range(6)]
+    for r in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(r[:6], widths)) + "  " + r[6])
+    print(
+        "\n* default. A server loads only what is listed here, unless started "
+        "with --allow-unvetted\n(the chat server only warns). vetted: the vetting "
+        "suite ran on the pinned revision;\nexperimental: listed, not vetted; "
+        "builtin: no weights."
+    )
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -164,12 +207,17 @@ def _make_server(
     chat_overrides: dict | None,
     amt_backend: str | None,
     stt_batch_backend: str | None = None,
+    allow_unvetted: bool = False,
 ):
     """Build the server of type *kind* from the command line's settings.
 
     The server's packages are imported here, not at the top: they are
     optional extras, and a missing one is reported as an install hint.
+    *allow_unvetted* lets the server load a model the model registry does
+    not list; the chat server needs no leave.
     """
+    # Only when asked for: a JSON config's own allow_unvetted is left alone.
+    unvetted: dict = {"allow_unvetted": True} if allow_unvetted else {}
     if kind == "chat":
         from named_pipes.chat import ChatConfig, ChatServer
 
@@ -177,7 +225,7 @@ def _make_server(
     if kind == "tts":
         from named_pipes.tts import TTSConfig, TTSServer
 
-        tts_kwargs: dict = {"verbose": verbose, "isolate": isolate}
+        tts_kwargs: dict = {"verbose": verbose, "isolate": isolate, **unvetted}
         if tts_model:
             tts_kwargs["model"] = tts_model
         if tts_voice:
@@ -189,19 +237,26 @@ def _make_server(
         from named_pipes.stt import STTConfig, STTServer
 
         return STTServer(
-            STTConfig(**{"verbose": verbose, "align": align, **(stt_overrides or {})})
+            STTConfig(
+                **{
+                    "verbose": verbose,
+                    "align": align,
+                    **(stt_overrides or {}),
+                    **unvetted,
+                }
+            )
         )
     if kind == "amt":
         from named_pipes.amt import AMTConfig, AMTServer
 
-        amt_kwargs: dict = {"verbose": verbose}
+        amt_kwargs: dict = {"verbose": verbose, **unvetted}
         if amt_backend:
             amt_kwargs["backend"] = amt_backend
         return AMTServer(AMTConfig(**amt_kwargs))
     if kind == "stt-batch":
         from named_pipes.stt_batch import STTBatchConfig, STTBatchServer
 
-        stt_batch_kwargs: dict = {"verbose": verbose}
+        stt_batch_kwargs: dict = {"verbose": verbose, **unvetted}
         if stt_batch_backend:
             stt_batch_kwargs["backend"] = stt_batch_backend
         return STTBatchServer(STTBatchConfig(**stt_batch_kwargs))
@@ -220,6 +275,7 @@ def _serve(
     chat_overrides: dict | None = None,
     amt_backend: str | None = None,
     stt_batch_backend: str | None = None,
+    allow_unvetted: bool = False,
 ) -> None:
     """Launch a server and block until it stops; exit non-zero if it failed."""
     from named_pipes.tools import launch
@@ -237,6 +293,7 @@ def _serve(
             chat_overrides=chat_overrides,
             amt_backend=amt_backend,
             stt_batch_backend=stt_batch_backend,
+            allow_unvetted=allow_unvetted,
         ),
         kind.upper(),
     )
@@ -277,6 +334,7 @@ def _run_serve(args: argparse.Namespace) -> None:
             chat_overrides=_json_object(args.chat_json, "--chat-json") or None,
             amt_backend=args.amt_backend,
             stt_batch_backend=args.stt_batch_backend,
+            allow_unvetted=args.allow_unvetted,
         )
     except ModuleNotFoundError as exc:
         # A server's packages are optional extras; say which one is missing.
@@ -599,6 +657,11 @@ Examples:
   cpipe --serve tts                            start the TTS server with defaults
   cpipe --serve tts --tts-model phonon         TTS with another model (see --tts-models)
   cpipe --tts-models                           list TTS models and their licences
+  cpipe --models                               list the model registry: what each server
+                                               may load, pinned revisions, vetted or not
+  cpipe --models stt-batch                     ... for one server
+  cpipe --serve tts --tts-model ORG/NAME --allow-unvetted
+                                               load a model the registry does not list
   cpipe tts speak -d "Hello there."            speak a sentence
   cpipe tts cancel --no-wait                   stop speaking (barge-in)
   cpipe --serve stt                            start the STT server with defaults
@@ -724,6 +787,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="start a server with default config: chat, tts, stt, amt, or stt-batch",
     )
     serve.add_argument(
+        "--allow-unvetted",
+        action="store_true",
+        help="with --serve: let the server load a model the model registry "
+        "does not list (see --models); the chat server needs no leave",
+    )
+    serve.add_argument(
         "--chat-json",
         metavar="JSON",
         help="with --serve chat: extra ChatConfig fields as a JSON object, e.g. "
@@ -822,6 +891,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="list the TTS model catalogue and exit",
     )
+    find.add_argument(
+        "--models",
+        metavar="SERVER",
+        nargs="?",
+        const="",
+        help="list the model registry: every model and component a server may "
+        "load, with its pinned revision, licence and whether it is vetted; "
+        "SERVER (chat, tts, stt, stt-batch, amt, ardy) lists one server's",
+    )
     return parser
 
 
@@ -835,6 +913,10 @@ def main(argv=None):
         _run_serve(args)
     elif args.tts_models:
         _list_tts_models()
+    elif args.models is not None:
+        status = _print_models(args.models)
+        if status:
+            sys.exit(status)
     elif args.list is not None:
         _list_pipes(args.list or pipe_dir())
     elif args.pid is not None:

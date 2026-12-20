@@ -105,6 +105,7 @@ from pathlib import Path
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.asr._timing import align_text, shift, slice_from
 from named_pipes.stt.pipeline.base import SAMPLE_RATE, ASRUpdate, StreamingASR
 
@@ -219,7 +220,7 @@ def cached_snapshot_dir(repo: str) -> str | None:
         from huggingface_hub import try_to_load_from_cache
     except ImportError:
         return None
-    hit = try_to_load_from_cache(repo, "tokens.txt")
+    hit = try_to_load_from_cache(repo, "tokens.txt", **models.pin(repo))
     return os.path.dirname(hit) if isinstance(hit, str) else None
 
 
@@ -240,8 +241,10 @@ def fetch_model_files(repo_or_path: str, int8: bool = True) -> dict[str, str]:
 
     from huggingface_hub import hf_hub_download, list_repo_files
 
+    # A repository the registry lists is always the revision it pins.
+    pin = models.pin(repo_or_path)
     try:
-        names = list_repo_files(repo_or_path)
+        names = list_repo_files(repo_or_path, **pin)
     except Exception:
         # Offline: fall back to whatever is already in the HF cache.
         local = cached_snapshot_dir(repo_or_path)
@@ -251,12 +254,12 @@ def fetch_model_files(repo_or_path: str, int8: bool = True) -> dict[str, str]:
     files = {k: _pick(names, k, int8) for k in ("encoder", "decoder", "joiner")}
     if not all(files.values()) or "tokens.txt" not in names:
         raise FileNotFoundError(f"{repo_or_path}: not a sherpa-onnx transducer repo")
-    out = {k: hf_hub_download(repo_or_path, v) for k, v in files.items()}
-    out["tokens"] = hf_hub_download(repo_or_path, "tokens.txt")
+    out = {k: hf_hub_download(repo_or_path, v, **pin) for k, v in files.items()}
+    out["tokens"] = hf_hub_download(repo_or_path, "tokens.txt", **pin)
     # External-data encoders (fp32 NeMo exports) keep weights next to the graph.
     for extra in ("encoder.weights",):
         if extra in names:
-            hf_hub_download(repo_or_path, extra)
+            hf_hub_download(repo_or_path, extra, **pin)
     return out
 
 

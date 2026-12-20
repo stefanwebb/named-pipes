@@ -123,9 +123,10 @@ where = ["src"]
 # otherwise be installed as top-level `examples` and `scratch` packages.
 include = ["named_pipes*"]
 
-# The servers' HELP.md (served by `get_help`) and the READMEs beside the code.
+# The servers' HELP.md (served by `get_help`), the READMEs beside the code and
+# the model registry, which every server reads when its config is checked.
 [tool.setuptools.package-data]
-named_pipes = ["**/*.md"]
+named_pipes = ["**/*.md", "models.toml"]
 
 [tool.ruff.lint]
 unfixable = ["F401"]

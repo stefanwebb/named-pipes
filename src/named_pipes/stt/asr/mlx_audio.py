@@ -114,6 +114,7 @@ import re
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.asr._timing import CharTimeline, shift
 from named_pipes.stt.pipeline.base import (
     SAMPLE_RATE,
@@ -274,8 +275,12 @@ class MLXAudioStreamingASR(StreamingASR):
             return
         from mlx_audio.stt import load as load_stt
 
+        source = self._load_source()
+        # A model the registry lists is always the revision it pins.
         m = load_stt(
-            self._load_source(), strict=self.strict_load, **self._load_kwargs()
+            source,
+            strict=self.strict_load,
+            **{**models.pin(source), **self._load_kwargs()},
         )
         if not hasattr(m, "create_streaming_session"):
             raise TypeError(

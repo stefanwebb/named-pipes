@@ -54,6 +54,7 @@ from pathlib import Path
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.pipeline.base import VAD
 
 _HOP = 160
@@ -68,7 +69,8 @@ def _resolve_model_dir(model: str | None) -> Path:
         return p / _SUBDIR if (p / _SUBDIR / "model.pth.tar").exists() else p
     from huggingface_hub import snapshot_download
 
-    snap = Path(snapshot_download(m, allow_patterns=[f"{_SUBDIR}/*"]))
+    # A model the registry lists is always the revision it pins.
+    snap = Path(snapshot_download(m, allow_patterns=[f"{_SUBDIR}/*"], **models.pin(m)))
     return snap / _SUBDIR
 
 

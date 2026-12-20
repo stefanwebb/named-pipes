@@ -34,6 +34,7 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from named_pipes import models
 from named_pipes.chat.backends import Backend, ChatBackend, create_backend
 from named_pipes.tools.model_server import ModelServer, ModelWorker
 
@@ -86,6 +87,7 @@ class ChatServer(ModelServer):
     """
 
     kind = "chat"
+    registry_server = "chat"
     loading_state = ChatState.LOADING
     ready_state = ChatState.IDLE
     error_state = ChatState.ERROR
@@ -111,6 +113,7 @@ class ChatServer(ModelServer):
         self.handler("chat_blocking")(self._handle_chat_blocking)
 
         self.set_state(ChatState.LOADING)
+        self._announce_models()
         # One thread loads the model and runs every request: MLX keeps GPU
         # state per thread, and no backend wants two generations at once.
         self._worker = ModelWorker(
@@ -122,7 +125,16 @@ class ChatServer(ModelServer):
         self._worker.start()
 
     def _list_interfaces(self) -> list[str]:
-        return [*super()._list_interfaces(), "chat"]
+        return [*super()._list_interfaces(), "models", "chat"]
+
+    def _models_in_use(self) -> dict[str, models.Entry | None]:
+        # The chat server is not restricted to the registry: a model it does
+        # not list loads, and is reported as unlisted.
+        return {
+            "model": models.find(
+                "chat", "model", self.config.model, self.config.backend.value
+            )
+        }
 
     def _get_config(self) -> dict:
         return {
@@ -130,6 +142,7 @@ class ChatServer(ModelServer):
             "backend": self.config.backend.value,
             "backend_kwargs": self.config.backend_kwargs,
             "template_kwargs": self.config.template_kwargs,
+            "registry": self._registry_config(),
         }
 
     def wait_idle(self, timeout: float | None = None) -> bool:

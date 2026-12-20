@@ -81,6 +81,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.asr._timing import align_text, shift
 from named_pipes.stt.pipeline.base import SAMPLE_RATE, ASRUpdate, StreamingASR
 
@@ -149,7 +150,10 @@ class ParakeetTDTASR(StreamingASR):
 
         self._mx = mx
         self._get_logmel = get_logmel
-        self._m = from_pretrained(self.model, dtype=getattr(mx, self.dtype))
+        # parakeet-mlx takes no revision: a model the registry lists is
+        # fetched at the commit it pins, and loaded from that folder.
+        pinned = models.pinned_files(self.model, ("config.json", "model.safetensors"))
+        self._m = from_pretrained(pinned or self.model, dtype=getattr(mx, self.dtype))
         sr = self._m.preprocessor_config.sample_rate
         if sr != SAMPLE_RATE:  # all published Parakeet checkpoints are 16 kHz
             raise ValueError(f"{self.model}: expected 16 kHz model, got {sr}")

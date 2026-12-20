@@ -64,6 +64,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from named_pipes import models
+from named_pipes.errors import UnlistedModelError
 from named_pipes.paths import job_output_dir
 from named_pipes.stt.align.batch import distribute_words
 from named_pipes.stt.pipeline import registry
@@ -121,6 +123,8 @@ class STTBatchConfig(BaseModel):
     #: Where files go when a request names no ``out_dir``. Unset: a folder
     #: per job beside the server's pipe (``paths.job_output_dir``).
     out_dir: str | None = None
+    #: Load a backend model, or a diarizer model, the model registry does not list.
+    allow_unvetted: bool = False
     description: str = (
         "📝 Speech-to-text server for audio and video files, with Premiere and "
         "caption output, over a named pipe."
@@ -168,7 +172,52 @@ class STTBatchConfig(BaseModel):
     @model_validator(mode="after")
     def _backend_model(self) -> "STTBatchConfig":
         BACKENDS[self.backend].check_model(self.model)
+        # Only what the model registry lists, unless allowed.
+        entry = models.resolve(
+            "stt-batch",
+            "model",
+            self.model,
+            backend=self.backend,
+            allow_unvetted=self.allow_unvetted,
+        )
+        if entry is not None and self.model == entry.alias:
+            self.model = entry.model  # an alias names what the backend loads
+        diarizer = models.get("stt-batch", "diarizer", self.diarizer)
+        other = self.diarizer_kwargs.get("model")
+        if (
+            diarizer.source != "none"  # a stub has no weights to restrict
+            and other is not None
+            and other != diarizer.model
+            and not (self.allow_unvetted or models.allow_unvetted_everywhere())
+        ):
+            raise UnlistedModelError(
+                f"{other!r} is not the model the model registry lists for the "
+                f"{self.diarizer} diarizer ({diarizer.model}). To load it "
+                "anyway, set allow_unvetted in the server's config "
+                "(cpipe --serve stt-batch --allow-unvetted)."
+            )
         return self
+
+    def registry_entries(self) -> dict[str, models.Entry | None]:
+        """The model registry's entry for each thing this config loads.
+
+        ``None`` for an unlisted model, loaded with ``allow_unvetted``.
+        """
+        diarizer = models.get("stt-batch", "diarizer", self.diarizer)
+        other = self.diarizer_kwargs.get("model")
+        return {
+            "model": models.resolve(
+                "stt-batch",
+                "model",
+                self.model,
+                backend=self.backend,
+                allow_unvetted=True,
+            ),
+            "diarizer": diarizer
+            if diarizer.source == "none" or other in (None, diarizer.model)
+            else None,
+            "aligner": models.find("stt", "aligner", self.aligner),
+        }
 
 
 class _JobFailed(JobFailed):
@@ -228,6 +277,7 @@ class STTBatchServer(ModelServer):
     """
 
     kind = "stt-batch"
+    registry_server = "stt-batch"
     loading_state = STTBatchState.LOADING
     ready_state = STTBatchState.IDLE
     error_state = STTBatchState.ERROR
@@ -273,10 +323,22 @@ class STTBatchServer(ModelServer):
         self.handler("list_components")(self._handle_list_components)
 
         self.set_state(STTBatchState.LOADING)
+        # The diarizer and the aligner load only for a job that asks for them.
+        self._announce_models(("model",))
         self._worker.start()
 
     def _list_interfaces(self) -> list[str]:
-        return [*super()._list_interfaces(), "jobs", "stt-batch"]
+        return [*super()._list_interfaces(), "jobs", "models", "stt-batch"]
+
+    def _models_in_use(self) -> dict[str, models.Entry | None]:
+        return self.config.registry_entries()
+
+    def _list_models(self) -> list[dict]:
+        # The server's own entries, and the aligners it shares with the STT server.
+        return [
+            *super()._list_models(),
+            *(e.to_dict() for e in models.entries("stt", "aligner")),
+        ]
 
     def _get_config(self) -> dict:
         return {
@@ -287,6 +349,7 @@ class STTBatchServer(ModelServer):
             "diarizer_kwargs": self.config.diarizer_kwargs,
             "aligner": self.config.aligner,
             "out_dir": self.config.out_dir,
+            "registry": self._registry_config(),
         }
 
     def _subprocess_aligner(self, language: str | None) -> AlignerHandle:

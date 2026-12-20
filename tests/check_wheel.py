@@ -9,9 +9,10 @@ Check that a built wheel holds what an installed package needs.
 
     python tests/check_wheel.py dist/named_pipes-*.whl
 
-`get_help` serves the HELP.md beside each server, which is data, not code:
-a wheel built without it still imports and still passes every test run from
-a checkout. Run by CI on the wheel it has just built.
+`get_help` serves the HELP.md beside each server, and every server reads the
+model registry (models.toml); both are data, not code: a wheel built without
+them still imports and still passes every test run from a checkout. Run by CI
+on the wheel it has just built.
 """
 
 import sys
@@ -30,8 +31,8 @@ def check(wheel: str) -> list[str]:
     }
     if extra:
         problems.append(f"unexpected top-level entries: {sorted(extra)}")
-    for help_md in sorted(SRC.rglob("HELP.md")):
-        wanted = f"named_pipes/{help_md.relative_to(SRC).as_posix()}"
+    for data in [*sorted(SRC.rglob("HELP.md")), SRC / "models.toml"]:
+        wanted = f"named_pipes/{data.relative_to(SRC).as_posix()}"
         if wanted not in names:
             problems.append(f"missing {wanted}")
     for source in sorted(SRC.rglob("*.py")):

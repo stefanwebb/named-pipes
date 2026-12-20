@@ -38,6 +38,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from named_pipes import models
 from named_pipes.amt.backends import (
     BACKENDS,
     AMTBackend,
@@ -81,6 +82,8 @@ class AMTConfig(BaseModel):
     #: ``transcribe`` over it is refused. Unset: no limit. The pid is what the
     #: client claims, so this stops a careless client, not a hostile one.
     max_active_per_pid: int | None = Field(default=None, ge=1)
+    #: Load a model the model registry does not list for the backend.
+    allow_unvetted: bool = False
     description: str = "🎼 Audio-to-MIDI transcription server over a named pipe."
     help_text: str | None = None
     verbose: bool = True
@@ -104,7 +107,23 @@ class AMTConfig(BaseModel):
     @model_validator(mode="after")
     def _backend_model(self) -> "AMTConfig":
         BACKENDS[self.backend].check_model(self.model)
+        # Only what the model registry lists for the backend, unless allowed.
+        entry = models.resolve(
+            "amt",
+            "model",
+            self.model,
+            backend=self.backend,
+            allow_unvetted=self.allow_unvetted,
+        )
+        if entry is not None and self.model == entry.alias:
+            self.model = entry.model  # an alias names what the backend loads
         return self
+
+    def registry_entry(self) -> models.Entry | None:
+        """The model's entry in the model registry; None for an unlisted one."""
+        return models.resolve(
+            "amt", "model", self.model, backend=self.backend, allow_unvetted=True
+        )
 
 
 class _JobFailed(JobFailed):
@@ -137,6 +156,7 @@ class AMTServer(ModelServer):
     """
 
     kind = "amt"
+    registry_server = "amt"
     loading_state = AMTState.LOADING
     ready_state = AMTState.IDLE
     error_state = AMTState.ERROR
@@ -173,6 +193,7 @@ class AMTServer(ModelServer):
         self.handler("list_components")(self._handle_list_components)
 
         self.set_state(AMTState.LOADING)
+        self._announce_models()
         self._worker.start()
 
     def _load(self) -> None:
@@ -182,7 +203,10 @@ class AMTServer(ModelServer):
         self.backend.load()
 
     def _list_interfaces(self) -> list[str]:
-        return [*super()._list_interfaces(), "jobs", "amt"]
+        return [*super()._list_interfaces(), "jobs", "models", "amt"]
+
+    def _models_in_use(self) -> dict[str, models.Entry | None]:
+        return {"model": self.config.registry_entry()}
 
     def _get_config(self) -> dict:
         return {
@@ -191,6 +215,7 @@ class AMTServer(ModelServer):
             "backend_kwargs": self.config.backend_kwargs,
             "out_dir": self.config.out_dir,
             "max_active_per_pid": self.config.max_active_per_pid,
+            "registry": self._registry_config(),
         }
 
     def wait_idle(self, timeout: float | None = None) -> bool:

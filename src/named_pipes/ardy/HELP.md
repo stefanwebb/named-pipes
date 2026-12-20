@@ -15,13 +15,24 @@ motion model (~0.8 GB) rather than the ~17 GB it would need with LLM2Vec residen
 ```bash
 python -m named_pipes.ardy.launch
 python -m named_pipes.ardy.launch '{"model": "nvidia/ARDY-Core-RP-20FPS-Horizon8", "device": "mps"}'
-python -m named_pipes.ardy.launch '{"model": "/path/to/checkpoint-folder"}'
+python -m named_pipes.ardy.launch '{"model": "horizon8"}'
 ```
 
-Config fields: `name` (pipe name, default `ardy`), `model` (a Hugging Face repo
-id, default `nvidia/ARDY-Core-RP-20FPS-Horizon40`, downloaded and cached on
-first use — or the path of a local checkpoint folder), and `device` (default
-auto: cuda, then mps, then cpu; `ARDY_DEVICE` is honoured).
+Config fields: `name` (pipe name, default `ardy`), `model` (a model the model
+registry lists, by alias or Hugging Face repo id; default
+`nvidia/ARDY-Core-RP-20FPS-Horizon40`, downloaded at its pinned revision and
+cached on first use), `device` (default auto: cuda, then mps, then cpu;
+`ARDY_DEVICE` is honoured) and `allow_unvetted` (default `false`).
+
+The server loads only the models the registry lists (`cpipe --models ardy`).
+Any other repo id, and the path of a local checkpoint folder, needs
+`"allow_unvetted": true`:
+
+```bash
+python -m named_pipes.ardy.launch '{"model": "/path/to/checkpoint-folder", "allow_unvetted": true}'
+```
+
+`list_models` answers with the registry's entries and the one loaded.
 
 ## Commands
 

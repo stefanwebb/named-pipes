@@ -5,22 +5,26 @@ Except where otherwise noted, this work is licensed under a
 Creative Commons Attribution-ShareAlike 4.0 International License
 https://creativecommons.org/licenses/by-sa/4.0/deed.en
 
-Model registry — catalogue of known models, the server type(s) they work
-with, and the backend(s) each is compatible with.
+Server types, backends and interfaces, and the models of each server type.
+
+The models come from the model registry, ``models.toml`` (see
+``named_pipes.models``), which is the list every server checks a config
+against. ``REGISTRY`` is the same data in the shape the dashboard uses.
 """
 
-# TODO: Make the registry load from a toml or json file
 # TODO: Make chat.server.Backend enum derive from registry
 
 from dataclasses import dataclass
 from enum import Enum
 
+from named_pipes import models
 from named_pipes.interfaces import (
     AMT,
     ARDY,
     BASE,
     CHAT,
     JOBS,
+    MODELS,
     MOTION,
     PLAYBACK,
     STT,
@@ -143,106 +147,67 @@ class ModelEntry:
     description: str = ""
 
 
-REGISTRY: list[ModelEntry] = [
-    ModelEntry(
-        hub_id="mlx-community/Qwen3.5-2B-OptiQ-4bit",
-        servers=[ServerType.CHAT],
-        backends=[Backend.MLX_LM],
-        default=True,
-        description="Qwen3.5 2B (4-bit) — default MLX chat model",
-    ),
-    ModelEntry(
-        hub_id="Qwen/Qwen3.5-0.8B",
-        servers=[ServerType.CHAT],
-        backends=[Backend.TRANSFORMERS, Backend.VLLM],
-        default=True,
-        description="Qwen3.5 0.8B — default chat model",
-    ),
-    ModelEntry(
-        hub_id="Qwen/Qwen3-0.6B",
-        servers=[ServerType.CHAT],
-        backends=[Backend.TRANSFORMERS, Backend.VLLM],
-        default=True,
-        description="Qwen3 0.6B",
-    ),
-    ModelEntry(
-        hub_id="HuggingFaceTB/SmolLM-360M-Instruct",
-        servers=[ServerType.CHAT],
-        backends=[Backend.TRANSFORMERS, Backend.VLLM],
-        default=True,
-        description="SmolLM 360M-Instruct",
-    ),
-    ModelEntry(
-        hub_id="mlx-community/Voxtral-Mini-4B-Realtime-6bit",
-        servers=[ServerType.STT],
-        backends=[Backend.VOXTRAL],
-        default=True,
-        description="Voxtral Mini 4B Realtime (6-bit) — default STT model",
-    ),
-    ModelEntry(
-        hub_id="kobimusic/dettato",
-        servers=[ServerType.AMT],
-        backends=[Backend.DETTATO],
-        default=True,
-        description="Dettato: multi-instrument audio-to-MIDI with drums — default AMT model [Apache-2.0]",
-    ),
-    ModelEntry(
-        hub_id="MuScriptor/muscriptor-small",
-        servers=[ServerType.AMT],
-        backends=[Backend.MUSCRIPTOR],
-        description="MuScriptor small (103M), model 'small' [MIT code, CC BY-NC 4.0 weights]",
-    ),
-    ModelEntry(
-        hub_id="MuScriptor/muscriptor-medium",
-        servers=[ServerType.AMT],
-        backends=[Backend.MUSCRIPTOR],
-        default=True,
-        description="MuScriptor medium (307M), model 'medium' — default MuScriptor model [MIT code, CC BY-NC 4.0 weights]",
-    ),
-    ModelEntry(
-        hub_id="MuScriptor/muscriptor-large",
-        servers=[ServerType.AMT],
-        backends=[Backend.MUSCRIPTOR],
-        description="MuScriptor large (1.4B), model 'large' [MIT code, CC BY-NC 4.0 weights]",
-    ),
-    ModelEntry(
-        hub_id="mlx-community/parakeet-tdt-0.6b-v3",
-        servers=[ServerType.STT_BATCH],
-        backends=[Backend.PARAKEET],
-        default=True,
-        description="Parakeet TDT 0.6B v3: 25 European languages, default STT-batch model on macOS [CC-BY-4.0, credit NVIDIA]",
-    ),
-    ModelEntry(
-        hub_id="mlx-community/parakeet-tdt-0.6b-v2",
-        servers=[ServerType.STT_BATCH],
-        backends=[Backend.PARAKEET],
-        description="Parakeet TDT 0.6B v2: English only [CC-BY-4.0, credit NVIDIA]",
-    ),
-]
+def _hub_id(entry: models.Entry) -> str | None:
+    """The repository an entry's weights are in, else the name it loads."""
+    if entry.revision or not entry.repos:
+        return entry.model
+    return next(iter(entry.repos))
 
 
-def _tts_entries() -> list[ModelEntry]:
-    """TTS models come from the TTS catalogue, so the two never drift."""
-    from named_pipes.tts.catalog import DEFAULT_MODEL, list_models
+def _registry() -> list[ModelEntry]:
+    """The models of the model registry (``models.toml``), in this module's shape.
 
-    return [
-        ModelEntry(
-            hub_id=p.hub_id,
-            servers=[ServerType.TTS],
-            backends=[Backend(p.backend)],
-            default=p.alias == DEFAULT_MODEL,
-            description=f"{p.description} [{p.license}]",
-        )
-        for p in list_models()
-    ]
+    One row per model a server loads as a whole: its ``model`` slot, and for
+    the STT server its default recognizer. ``named_pipes.models`` has every
+    entry, with pinned revisions and vetting status.
+    """
+    rows: list[ModelEntry] = []
+    for server in ServerType:
+        if server is ServerType.STT:
+            listed = [e for e in models.entries("stt", "asr") if e.default]
+        else:
+            listed = models.entries(server.value, "model")
+        for entry in listed:
+            hub_id = _hub_id(entry)
+            if hub_id is None:
+                continue  # a stub: nothing to list
+            backends = (
+                [Backend.VOXTRAL]
+                if server is ServerType.STT
+                else [Backend(b) for b in entry.backends]
+            )
+            rows.append(
+                ModelEntry(
+                    hub_id=hub_id,
+                    servers=[server],
+                    backends=backends,
+                    default=any(entry.is_default(b.value) for b in backends)
+                    if server is not ServerType.STT
+                    else True,
+                    description=f"{entry.description} [{entry.license}]",
+                )
+            )
+    return rows
 
 
-REGISTRY.extend(_tts_entries())
+REGISTRY: list[ModelEntry] = _registry()
 
 
 INTERFACES: dict[str, Interface] = {
     iface.name: iface
-    for iface in [BASE, CHAT, TTS, STT, ARDY, MOTION, PLAYBACK, JOBS, AMT, STT_BATCH]
+    for iface in [
+        BASE,
+        CHAT,
+        TTS,
+        STT,
+        ARDY,
+        MOTION,
+        PLAYBACK,
+        JOBS,
+        MODELS,
+        AMT,
+        STT_BATCH,
+    ]
 }
 
 

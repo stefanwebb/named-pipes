@@ -17,8 +17,10 @@ from pathlib import Path
 import pytest
 
 GROUPS: dict[str, tuple[str, ...]] = {
-    # Pipes, the tool protocol, the shared ring and the interfaces.
+    # Pipes, the tool protocol, the shared ring, the interfaces and the
+    # model registry (how it is read and enforced; no model is loaded).
     "transport": (
+        "test_model_registry.py",
         "test_tool_*.py",
         "test_transport_*.py",
         "test_jobs_*.py",

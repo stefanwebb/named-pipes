@@ -496,9 +496,15 @@ def test_an_unknown_size_is_refused_by_the_config():
     message = str(info.value)
     assert "'huge'" in message
     assert "small, medium, large" in message
-    # Other backends still take any model at config time.
-    AMTConfig(backend="stub", model="anything")
-    AMTConfig(backend="dettato", model="anything")
+
+
+@pytest.mark.parametrize("backend", ["stub", "dettato"])
+def test_a_model_the_registry_does_not_list_needs_allow_unvetted(backend):
+    with pytest.raises(pydantic.ValidationError) as info:
+        AMTConfig(backend=backend, model="anything")
+    assert "model registry" in str(info.value)
+    assert "allow_unvetted" in str(info.value)
+    AMTConfig(backend=backend, model="anything", allow_unvetted=True)
 
 
 def test_the_registry_lists_three_sizes_and_keeps_dettato_the_default():

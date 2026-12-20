@@ -33,6 +33,7 @@ from typing import Any
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.pipeline.base import SAMPLE_RATE
 from named_pipes.stt_batch.backends import Segment, Word
 from named_pipes.tools.jobs import JobFailed
@@ -148,7 +149,8 @@ class _Pyannote:
             )
 
         try:
-            pipeline = Pipeline.from_pretrained(model)
+            # A model the registry lists is always the revision it pins.
+            pipeline = Pipeline.from_pretrained(model, **models.pin(model))
         except (GatedRepoError, RepositoryNotFoundError):
             raise DiarizerAccessError(model) from None
         except HfHubHTTPError as exc:

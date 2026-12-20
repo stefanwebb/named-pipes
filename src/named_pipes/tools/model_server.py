@@ -24,6 +24,7 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from enum import Enum
 
+from named_pipes import models
 from named_pipes.logs import enable_console_logging
 from named_pipes.tools.server import ToolServer
 from named_pipes.utils import install_hint
@@ -117,6 +118,10 @@ class ModelServer(ToolServer):
 
     #: Server type for install hints (``chat``, ``tts``, ``stt``); ``None`` for none.
     kind: str | None = None
+    #: The server's section of the model registry (``tts``, ``stt-batch``);
+    #: ``None`` for a server that has none. With one, the server answers
+    #: ``list_models`` (the ``models`` interface).
+    registry_server: str | None = None
     #: State members of the subclass's own enum; the values go on the wire.
     loading_state: Enum
     ready_state: Enum
@@ -143,6 +148,63 @@ class ModelServer(ToolServer):
         self._model_ready = threading.Event()
         self._load_error: str | None = None
         self._load_thread: threading.Thread | None = None
+        if self.registry_server is not None:
+            self.handler("list_models")(self._handle_list_models)
+
+    # --- the model registry ---
+
+    def _models_in_use(self) -> dict[str, models.Entry | None]:
+        """The registry entry in each slot this server fills.
+
+        ``None`` for an unlisted model, loaded with ``allow_unvetted``.
+        A subclass with a registry section says what it loads.
+        """
+        return {}
+
+    def _announce_models(self, slots: tuple[str, ...] | None = None) -> None:
+        """Log what the registry says about the models about to be loaded.
+
+        *slots* names the ones loaded now, for a server that loads the
+        others only when a request asks for them.
+        """
+        for slot, entry in self._models_in_use().items():
+            if slots is not None and slot not in slots:
+                continue
+            if entry is None:
+                log.warning(
+                    "%s: the %s is not in the model registry: it has not been vetted",
+                    self._tool_name,
+                    "model" if slot == "model" else f"{slot}'s model",
+                )
+            elif (notice := entry.notice()) is not None:
+                log.warning("%s: %s", self._tool_name, notice)
+
+    def _registry_config(self) -> dict:
+        """What ``get_config`` reports of the registry, by slot."""
+        return {
+            slot: (
+                {"alias": None, "status": "unlisted"}
+                if entry is None
+                else {
+                    "alias": entry.alias,
+                    "status": entry.status,
+                    "revision": entry.revision,
+                }
+            )
+            for slot, entry in self._models_in_use().items()
+        }
+
+    def _list_models(self) -> list[dict]:
+        """The server's registry entries, for ``list_models``."""
+        return [e.to_dict() for e in models.entries(self.registry_server)]
+
+    def _handle_list_models(self, _msg: dict, pid: int | None) -> None:
+        in_use = {
+            slot: entry.alias if entry is not None else None
+            for slot, entry in self._models_in_use().items()
+        }
+        current = in_use.get("model") if set(in_use) <= {"model"} else in_use
+        self.reply(pid, "models", models=self._list_models(), current=current)
 
     # --- loading ---
 

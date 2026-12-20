@@ -26,6 +26,7 @@ from typing import Any
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.pipeline.base import (
     SAMPLE_RATE,
     VAD,
@@ -328,7 +329,10 @@ class ParakeetBackend(STTBatchBackend):
 
         from named_pipes.stt.pipeline import registry
 
-        m = from_pretrained(self.model, dtype=getattr(mx, self._dtype))
+        # parakeet-mlx takes no revision: a model the registry lists is
+        # fetched at the commit it pins, and loaded from that folder.
+        pinned = models.pinned_files(self.model, ("config.json", "model.safetensors"))
+        m = from_pretrained(pinned or self.model, dtype=getattr(mx, self._dtype))
         sr = m.preprocessor_config.sample_rate
         if sr != SAMPLE_RATE:
             raise ValueError(f"{self.model}: expected a 16 kHz model, got {sr} Hz")

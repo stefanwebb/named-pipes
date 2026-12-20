@@ -15,14 +15,26 @@ cloning works, and what licence the weights carry.
 This module is pure data: it imports nothing heavy, so the TUI, the CLI and
 the registry can read it on any platform.
 
+Which models there are, their repositories, pinned revisions and licences is
+in the model registry (``named_pipes/models.toml``): a profile here is used
+only for a model listed there, under the same alias.
+
 Look a model up with :func:`resolve_model`, which accepts a short alias
 (``"phonon"``), an exact Hugging Face id, or any other Hugging Face id (which
-falls back to a generic mlx-audio profile).
+falls back to a generic mlx-audio profile). ``TTSConfig`` lets that last
+kind through only with ``allow_unvetted``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+
+from named_pipes import models
+from named_pipes.errors import RegistryError
+
+#: Where the model registry lists the TTS models.
+SERVER = "tts"
+SLOT = "model"
 
 # Backend identifiers (see named_pipes.tts.backends).
 MLX_AUDIO = "mlx_audio"
@@ -48,7 +60,9 @@ class ModelProfile:
     """How to load and call one TTS model."""
 
     alias: str
-    hub_id: str
+    #: The repository, backend, description and licence come from the model
+    #: registry (``models.toml``) when the catalogue is built.
+    hub_id: str = ""
     backend: str = MLX_AUDIO
     description: str = ""
     license: str = "see model card"
@@ -158,13 +172,10 @@ _POCKET_LANGS = {
 _MING_LANGS = {k: k for k in ("en", "zh", "de", "es", "fr", "ko", "ja")}
 
 
-CATALOG: tuple[ModelProfile, ...] = (
+_PROFILES: tuple[ModelProfile, ...] = (
     # --- On-device tier -----------------------------------------------------
     ModelProfile(
         alias="kokoro",
-        hub_id="mlx-community/Kokoro-82M-bf16",
-        description="Kokoro 82M — fast multilingual preset voices (default)",
-        license="Apache-2.0",
         languages=("en", "en-gb", "es", "fr", "hi", "it", "ja", "pt", "zh"),
         default_voice="af_heart",
         voices=(
@@ -187,9 +198,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
     ModelProfile(
         alias="phonon",
-        hub_id="gradium/phonon-31m-en",
-        description="Gradium Phonon 31M — tiny, very low latency English",
-        license="Apache-2.0",
         default_voice=None,
         voices=("default",),
         streams=True,
@@ -199,10 +207,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
     ModelProfile(
         alias="phonon-40m-multilingual",
-        hub_id="gradium/phonon-40m-multilingual",
-        description="Gradium Phonon 40M multilingual (EN, FR, DE, ES, PT)",
-        license="CC-BY-NC-4.0",
-        commercial=COMMERCIAL_NO,
         languages=("en", "fr", "de", "es", "pt"),
         voices=("default",),
         streams=True,
@@ -212,10 +216,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
     ModelProfile(
         alias="pocket",
-        hub_id="kyutai/pocket-tts",
-        backend=POCKET_TTS,
-        description="Kyutai Pocket TTS 100M on CPU — streaming + voice cloning",
-        license="CC-BY-4.0",
         languages=tuple(_POCKET_LANGS),
         default_voice="alba",
         voices=_POCKET_VOICES,
@@ -228,9 +228,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
     ModelProfile(
         alias="pocket-mlx",
-        hub_id="mlx-community/pocket-tts",
-        description="Kyutai Pocket TTS 100M on MLX — streaming + voice cloning",
-        license="CC-BY-4.0",
         default_voice="alba",
         voices=_POCKET_VOICES,
         streams=True,
@@ -239,9 +236,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
     ModelProfile(
         alias="moss-nano",
-        hub_id="mlx-community/MOSS-TTS-Nano-100M",
-        description="MOSS-TTS-Nano 100M — tiny multilingual cloning (needs a reference)",
-        license="Apache-2.0",
         languages=(
             [
                 "zh",
@@ -273,9 +267,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     # --- Streaming tier -----------------------------------------------------
     ModelProfile(
         alias="qwen3-tts",
-        hub_id="mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit",
-        description="Qwen3-TTS 0.6B CustomVoice (8-bit) — 10 languages",
-        license="Apache-2.0",
         languages=tuple(k for k in _QWEN3_LANGS if k != "auto"),
         default_voice="Vivian",
         voices=(
@@ -297,9 +288,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
     ModelProfile(
         alias="qwen3-tts-clone",
-        hub_id="mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16",
-        description="Qwen3-TTS 0.6B Base — 3-second voice cloning",
-        license="Apache-2.0",
         languages=tuple(k for k in _QWEN3_LANGS if k != "auto"),
         default_voice="Chelsie",
         voices=("Chelsie", "Ethan"),
@@ -313,10 +301,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
     ModelProfile(
         alias="vibevoice-rt",
-        hub_id="mlx-community/VibeVoice-Realtime-0.5B-8bit",
-        description="Microsoft VibeVoice-Realtime 0.5B — English, low latency",
-        license="MIT (README: research use)",
-        commercial=COMMERCIAL_RESTRICTED,
         default_voice="en-Emma_woman",
         voices=("en-Emma_woman", "en-Carter_man", "en-Davis_man"),
         streams=True,
@@ -324,9 +308,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
     ModelProfile(
         alias="ming-0.5b",
-        hub_id="mlx-community/Ming-3.0-tts-0.5B-bf16",
-        description="Ant Ming-3.0 TTS 0.5B — MIT, 7 languages, cloning",
-        license="MIT",
         languages=tuple(_MING_LANGS),
         lang_kwarg="lang_code",
         lang_map=_MING_LANGS,
@@ -336,9 +317,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
     ModelProfile(
         alias="chatterbox",
-        hub_id="mlx-community/chatterbox-multilingual-v3",
-        description="Resemble Chatterbox multilingual v3 — cloning, watermarked",
-        license="MIT (output watermarked)",
         languages=("en", "fr", "de", "es", "it", "pt", "nl", "pl", "ja", "zh"),
         voice_kwarg=None,
         lang_kwarg="lang_code",
@@ -349,9 +327,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     # --- Quality tier (large; most are licence-restricted) -----------------
     ModelProfile(
         alias="ming-tiny",
-        hub_id="mlx-community/Ming-3.0-tts-tiny-4bit",
-        description="Ant Ming-3.0 TTS tiny (7.9B MoE, 4-bit) — MIT",
-        license="MIT",
         languages=tuple(_MING_LANGS),
         default_voice="US_James",
         voices=("US_James", "灵小柔", "灵楷"),
@@ -364,10 +339,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
     ModelProfile(
         alias="voxtral",
-        hub_id="mlx-community/Voxtral-4B-TTS-2603-mlx-4bit",
-        description="Mistral Voxtral TTS 4B (4-bit) — 9 languages, 20 voices",
-        license="CC-BY-NC-4.0",
-        commercial=COMMERCIAL_NO,
         languages=("en", "fr", "es", "de", "it", "pt", "nl", "ar", "hi"),
         default_voice="casual_male",
         voices=("casual_male", "casual_female", "cheerful_female", "fr_female"),
@@ -376,10 +347,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
     ModelProfile(
         alias="breeze",
-        hub_id="mlx-community/Breeze-TTS-2-mlx-4bit",
-        description="BreezeBlue Breeze TTS 2 (4-bit) — voice design + cloning",
-        license="BreezeBlue Research and Non-Commercial License",
-        commercial=COMMERCIAL_NO,
         languages=("en", "zh"),
         streams=True,
         streaming_interval=0.5,
@@ -387,10 +354,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
     ModelProfile(
         alias="drama3",
-        hub_id="mlx-community/fish-audio-drama-3-4bit",
-        description="Fish Audio Drama 3 (35B MoE, 4-bit, ~22 GB) — top arena quality",
-        license="Fish Audio Community License v1.0 (commercial use under US$500k revenue)",
-        commercial=COMMERCIAL_RESTRICTED,
         languages=("en", "zh", "ja", "ko", "fr", "de", "es"),
         voice_kwarg=None,
         supports_speed=True,
@@ -402,11 +365,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     # --- Linux / CUDA -----------------------------------------------------
     ModelProfile(
         alias="vllm-omni",
-        hub_id="Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
-        backend=VLLM_OMNI,
-        description="Any vLLM-Omni model over its OpenAI /v1/audio/speech API (Linux)",
-        license="depends on the served model",
-        commercial="depends",
         default_voice="Vivian",
         streams=True,
         device="cuda",
@@ -414,10 +372,6 @@ CATALOG: tuple[ModelProfile, ...] = (
     # --- Testing ------------------------------------------------------------
     ModelProfile(
         alias="sine",
-        hub_id="named-pipes/sine",
-        backend=SINE,
-        description="Test tones, one per word — no model, no dependencies",
-        license="CC-BY-SA-4.0",
         default_voice="mid",
         voices=("low", "mid", "high"),
         supports_speed=True,
@@ -427,7 +381,43 @@ CATALOG: tuple[ModelProfile, ...] = (
     ),
 )
 
-DEFAULT_MODEL = "kokoro"
+
+def _identified(profile: ModelProfile) -> ModelProfile:
+    """*profile* with what the model registry says the model is.
+
+    The registry (``models.toml``) holds the repository, the backend, the
+    licence and the description of every model; this module holds only how
+    to call it.
+    """
+    entry = models.get(SERVER, SLOT, profile.alias)
+    return replace(
+        profile,
+        hub_id=entry.model or profile.alias,
+        backend=entry.backends[0] if entry.backends else MLX_AUDIO,
+        description=entry.description,
+        license=entry.license or "see model card",
+        commercial=entry.commercial or COMMERCIAL_YES,
+    )
+
+
+def _catalog() -> tuple[ModelProfile, ...]:
+    listed = [e.alias for e in models.entries(SERVER, SLOT)]
+    known = {p.alias for p in _PROFILES}
+    missing = [alias for alias in listed if alias not in known]
+    if missing:
+        raise RegistryError(
+            f"the model registry lists TTS models this catalogue cannot call: "
+            f"{', '.join(missing)}; add a ModelProfile for each"
+        )
+    # A profile the registry does not list is not offered.
+    return tuple(_identified(p) for p in _PROFILES if p.alias in listed)
+
+
+CATALOG: tuple[ModelProfile, ...] = _catalog()
+
+_default = models.default(SERVER, SLOT)
+DEFAULT_MODEL = _default.alias if _default is not None else "kokoro"
+
 
 _BY_ALIAS = {p.alias: p for p in CATALOG}
 _BY_HUB_ID = {p.hub_id.lower(): p for p in CATALOG}

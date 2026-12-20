@@ -26,6 +26,7 @@ MLX models in the process use (the STT server runs it in a child process, see
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.align import postprocess as pp
 from named_pipes.stt.pipeline.base import Aligner, WordTiming
 
@@ -96,7 +97,8 @@ class Qwen3Aligner(Aligner):
         try:
             from mlx_audio.stt.utils import load_model
 
-            self._model = load_model(self.model)
+            # A model the registry lists is always the revision it pins.
+            self._model = load_model(self.model, **models.pin(self.model))
         except Exception:
             self._failed = True
             raise

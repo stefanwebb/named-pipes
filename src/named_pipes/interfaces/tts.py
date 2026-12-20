@@ -137,11 +137,6 @@ TTS = Interface(
             reply="metrics",
             description="Latency metrics for the last utterance.",
         ),
-        CommandSpec(
-            name="list_models",
-            reply="models",
-            description="List the TTS model catalogue.",
-        ),
     ],
     events=[
         EventSpec(
@@ -252,14 +247,6 @@ TTS = Interface(
             description="Response to get_metrics.",
             fields=[
                 ArgSpec(name="metrics", description="Last tts_metrics.", type="dict")
-            ],
-        ),
-        EventSpec(
-            name="models",
-            description="Response to list_models.",
-            fields=[
-                ArgSpec(name="models", description="Catalogue entries.", type="list"),
-                ArgSpec(name="current", description="Loaded model alias."),
             ],
         ),
     ],

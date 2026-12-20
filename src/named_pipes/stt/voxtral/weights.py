@@ -14,14 +14,18 @@ import mlx.core as mx
 from huggingface_hub import snapshot_download
 from mlx import nn
 
+from named_pipes import models
+
 from .model import VoxtralRealtime
 
 log = logging.getLogger(__name__)
 
 
 def download_model(model_id: str = "mistralai/Voxtral-Mini-4B-Realtime-2602") -> Path:
+    # A model the registry lists is always the revision it pins.
     path = snapshot_download(
         model_id,
+        **models.pin(model_id),
         allow_patterns=[
             "consolidated.safetensors",
             "model*.safetensors",

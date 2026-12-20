@@ -1,0 +1,175 @@
+---
+title: "Model registry"
+description: "The list of models each server may load, with pinned revisions and vetting status."
+icon: "list-check"
+---
+
+A bundled server loads only the models the model registry lists. The registry is one file, [`models.toml`](https://github.com/stefanwebb/named-pipes/blob/main/src/named_pipes/models.toml), shipped with the package. For each model it records what the weights are, which revision of them is pinned, their licence, and whether they have been vetted.
+
+```bash
+cpipe --models              # every server
+cpipe --models stt-batch    # one server
+```
+
+```text
+SERVER     SLOT      NAME           STATUS        REVISION    MODEL                                     LICENCE
+stt-batch  model     parakeet-v3 *  vetted        ed2b7e8c15  mlx-community/parakeet-tdt-0.6b-v3        CC-BY-4.0
+stt-batch  model     parakeet-v2    experimental  8ae155301e  mlx-community/parakeet-tdt-0.6b-v2        CC-BY-4.0
+stt-batch  model     stub *         builtin       -           -                                         Apache-2.0
+stt-batch  diarizer  pyannote *     experimental  3533c8cf8e  pyannote/speaker-diarization-community-1  CC-BY-4.0
+```
+
+An entry is named `server.slot.alias`. The slot is `model` for a server that loads one model. The STT server has a slot per pipeline stage (`asr`, `vad`, `turn`, `denoiser`, `isolator`, `aec`, `aligner`), and `stt-batch` has a `diarizer` slot too.
+
+## Status
+
+| Status | Meaning | When a server loads it |
+|---|---|---|
+| `vetted` | The vetting suite ran on exactly the pinned weights and they met the bar | Loads |
+| `experimental` | Listed, with a pinned revision, but not vetted | Loads, with a warning in the log |
+| `builtin` | No weights: a stub, a test tone, plain signal processing | Loads |
+| `deprecated` | Listed, with a reason not to use it | Loads, with a warning that says what to use instead |
+| Not listed | | Refused |
+
+Status is worked out, never written by hand. An entry is `vetted` only while it carries the evidence of a vetting run for the revision it pins. Change the pin and it is `experimental` again until the suite has run on the new weights.
+
+## A model that is not listed
+
+A server refuses a config that names a model the registry does not list:
+
+```text
+'someone/other-tts' is not a model the model registry lists for the tts server
+(listed: kokoro, phonon, ...). To load it anyway, set allow_unvetted in the
+server's config (cpipe --serve tts --allow-unvetted).
+```
+
+To load it anyway, say so:
+
+<CodeGroup>
+```bash cpipe
+cpipe --serve tts --tts-model someone/other-tts --allow-unvetted
+```
+
+```python Python
+from named_pipes.tts import TTSConfig, TTSServer
+
+TTSServer(TTSConfig(model="someone/other-tts", allow_unvetted=True))
+```
+
+```bash Every server
+export NAMED_PIPES_ALLOW_UNVETTED=1
+```
+</CodeGroup>
+
+What the restriction covers, by server:
+
+| Server | Restricted | Config field |
+|---|---|---|
+| `chat` | Nothing: any model loads. One the registry does not list is logged as unvetted | |
+| `tts` | `model`: an alias, or the repository of a listed model | `TTSConfig.allow_unvetted` |
+| `stt` | The model each component loads (`asr_model`, `vad_model`, ..., `aligner_model`). The components themselves are always ones the registry lists | `STTConfig.allow_unvetted` |
+| `stt-batch` | `model` for the backend, and the diarizer's model | `STTBatchConfig.allow_unvetted` |
+| `amt` | `model` for the backend | `AMTConfig.allow_unvetted` |
+| `ardy` | `model`; a local checkpoint folder counts as unlisted | `ArdyConfig.allow_unvetted` |
+
+`allow_unvetted` belongs to whoever starts the server. A client cannot set it: `set_pipeline` ignores the field.
+
+## Pinned revisions
+
+Every Hugging Face repository in the registry is pinned to a full commit id, and the code that downloads weights asks for that commit. A listed model is therefore the same weights on every machine and on every day, whatever is pushed to the repository later. A branch or a tag is refused as a pin, since either can move.
+
+A few loaders take no revision: Dettato, MuScriptor, Pocket TTS, and the Kyutai and Moonshine recognizers. For those the pin records the revision that was vetted, and the vetting run fails if the downloaded weights are not that revision.
+
+Weights that do not come from Hugging Face are marked by `source`: `package` (inside a pip package, pinned by its version), `url` (a file the component downloads from a fixed address) or `external` (another process serves the model).
+
+## From a running server
+
+Every model server answers `list_models` (the [`models` interface](/reference/interfaces)) with its entries and the ones it has loaded, and reports the same in `get_config`:
+
+```bash
+cpipe stt-batch list_models
+cpipe stt-batch get_config     # ... "registry": {"model": {"alias": "parakeet-v3", "status": "vetted", "revision": "ed2b..."}}
+```
+
+`current` in the answer is the alias in use. The STT server, which loads several things, sends a map of slot to alias. An unlisted model loaded with `allow_unvetted` shows as `null`, and as `"status": "unlisted"` in `get_config`.
+
+## An entry
+
+```toml
+[stt-batch.model.parakeet-v3]
+model = "mlx-community/parakeet-tdt-0.6b-v3"
+source = "hub"
+revision = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
+backend = "parakeet"
+license = "CC-BY-4.0"
+commercial = "yes"
+platforms = ["Darwin"]
+description = "NVIDIA Parakeet TDT 0.6B v3 on MLX (credit NVIDIA)."
+default = true
+
+[stt-batch.model.parakeet-v3.vetted]
+revision = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
+date = "2026-12-19"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "transcribe the reference clip: words, word timings and captions"
+wer = 0.0
+rtf = 0.071
+```
+
+| Field | Meaning |
+|---|---|
+| `model` | What the backend or component is given: a Hugging Face id, or a name of its own (`medium`) |
+| `source` | `hub`, `package`, `url`, `external`, or `none` for no weights |
+| `revision` | The pinned commit of `model`. A `repos` table pins any other repository the entry downloads |
+| `backend`, `backends` | The backends that can load it, where a server has several |
+| `default` | `true` for the entry a config gets when it names none; a list of backends where that holds for some only |
+| `license`, `commercial`, `gated` | The weights' licence, whether commercial use is allowed (`yes`, `no`, `restricted`, `depends`), and whether the repository asks you to accept its terms first |
+| `deprecated` | Why not to use it, and what to use instead |
+| `vetted` | The evidence of a vetting run, written by the suite |
+
+An STT component also has `target`, the class that implements it, and `preset`, its fixed constructor options. How a TTS model is called (voices, language codes, cloning) stays in `named_pipes.tts.catalog`, under the same alias.
+
+## Vetting
+
+A model becomes `vetted` by a run of the vetting suite, [`vetting/`](https://github.com/stefanwebb/named-pipes/tree/main/vetting) in the repository. A run starts the real server, loads the weights at the pinned revision, puts a small fixed workload through the server's own interface and holds the result to a bar: a word error rate for a recognizer, a spoken sentence read back by a vetted recognizer for a synthesizer.
+
+```bash
+python vetting/vet.py stt-batch.model.parakeet-v3 --write
+```
+
+`--write` records a passing run as the entry's `vetted` block. The suite needs the weights and, for most models, a Mac with Apple silicon, so it runs by hand, one model at a time, and not in CI.
+
+<Note>
+The reference clip is a synthetic voice in a quiet room. Passing shows that a model loads and works end to end at its pinned revision. It does not rank models: measure on your own recordings with [`named_pipes.stt.bench`](/servers/stt-components) before choosing one.
+</Note>
+
+## A registry of your own
+
+Set `NAMED_PIPES_REGISTRY` to the path of another file to use in place of the bundled one: to restrict a deployment to fewer models, or to list one of your own.
+
+```bash
+export NAMED_PIPES_REGISTRY=/etc/named-pipes/models.toml
+```
+
+The file has the same layout and starts with `schema = 1`. A registry that is malformed, pins a repository to two revisions or names two defaults for one slot is refused when it is read.
+
+## In Python
+
+```python
+from named_pipes import models
+
+models.entries("tts")                        # every Entry of a server
+models.get("tts", "model", "kokoro").status  # "vetted"
+models.resolve("tts", "model", "someone/x")  # raises UnlistedModelError
+models.revision_of("mlx-community/Kokoro-82M-bf16")   # the pinned commit, or None
+```
+
+| Function | Returns |
+|---|---|
+| `registry()` | Every entry, by `server.slot.alias` |
+| `entries(server, slot)` | The entries of a server, and of one slot of it |
+| `get(server, slot, alias)` | One entry; `UnlistedModelError` if there is none |
+| `default(server, slot, backend)` | The entry a config gets when it names no model |
+| `resolve(server, slot, name, backend=, allow_unvetted=)` | The entry a config's model names (an alias, or the model an entry loads); `None` for an unlisted one that is allowed, else `UnlistedModelError` |
+| `revision_of(repo)`, `pin(repo)` | The pinned commit of a repository, alone or as keyword arguments for a download; nothing for an unlisted one |
+| `record_vetted(path, key, evidence)` | Write a vetting run into a registry file |

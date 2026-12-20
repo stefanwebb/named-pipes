@@ -14,6 +14,23 @@
 
 Add `-v` to log every command and event the server handles.
 
+## Which models a server loads
+
+Each server loads only what the model registry lists for it, at a pinned revision:
+
+```bash
+cpipe --models                 # every server
+cpipe --models stt-batch       # one server: chat, tts, stt, stt-batch, amt or ardy
+```
+
+| Status | Meaning |
+|---|---|
+| `vetted` | Tested on this exact revision by the vetting suite. Prefer these |
+| `experimental` | Listed but not vetted. Loads, with a warning in the log |
+| `builtin` | No weights: a stub or plain signal processing |
+
+A model that is not listed is refused when the server starts. Do not work around that on your own: tell the user, since loading an unvetted model is their decision. If they want it, add `--allow-unvetted` to `cpipe --serve`, or `"allow_unvetted": true` to a launch config. The chat server is the exception and takes any model.
+
 For any setting without a flag, start the server from its whole config as JSON. The argument is required, so pass `'{}'` for the defaults:
 
 ```bash
@@ -68,6 +85,7 @@ cpipe stt-batch ping
 | `cpipe: timed out waiting for subscribe acknowledgement` | The pipe was left by a server that crashed. `cpipe --clear`, then start the server again |
 | `cpipe: timed out waiting for response` | The server is busy or the command is slow. Raise `-t`; check `get_state` |
 | `The <kind> server needs the '<module>' module` | Install the extra the message names |
+| `'<name>' is not a model the model registry lists for the <kind> server` | The model is not in the registry. Pick one from `cpipe --models <kind>`, or ask the user about `--allow-unvetted` |
 | The server refuses to start because the name is taken | One is already running. Use it, or stop it first |
 | The pipe disappears soon after starting, or `stt` reports state `error` | The model failed to load. Read the server's log, fix the cause, restart |
 | A message is printed and the exit status is 1 | The server refused the command, or the job failed or was cancelled. The message says why |

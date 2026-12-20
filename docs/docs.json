@@ -61,7 +61,7 @@
         "groups": [
           {
             "group": "Ready-made servers",
-            "pages": ["servers/overview", "servers/chat", "servers/tts", "servers/amt"]
+            "pages": ["servers/overview", "servers/models", "servers/chat", "servers/tts", "servers/amt"]
           },
           {
             "group": "Speech-to-text",

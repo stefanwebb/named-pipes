@@ -54,7 +54,7 @@ icon: "toolbox"
 
 ## `named_pipes.registry`
 
-The registry catalogues the server types, backends and models the package knows about. The CLI and TUI use it to offer choices.
+The server types, backends and interfaces the package knows about, and the models of each server type. The CLI and TUI use it to offer choices. The models come from the [model registry](/servers/models) (`named_pipes.models`), which is the list every server checks a config against.
 
 ```python
 from named_pipes.registry import ServerType, Backend, models_for, default_for
@@ -70,7 +70,7 @@ default_for(ServerType.CHAT)          # ModelEntry(hub_id="mlx-community/Qwen3.5
 | `models_for_backend(server, backend)` | Models for a server and backend |
 | `default_for_backend(server, backend)` | The default for that pair, or the first match |
 
-`BACKENDS` maps each `Backend` to the server types and platforms (`Darwin`, `Linux`) it supports. TTS entries are generated from the TTS catalogue, so the two never drift. `INTERFACES` maps interface names to [`Interface`](/reference/interfaces) objects.
+`BACKENDS` maps each `Backend` to the server types and platforms (`Darwin`, `Linux`) it supports. `REGISTRY` is built from the model registry file, so the two never drift. `INTERFACES` maps interface names to [`Interface`](/reference/interfaces) objects.
 
 ## `named_pipes.system`
 

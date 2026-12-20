@@ -30,7 +30,8 @@ Every request also carries `"pid": <int>`.
 | `set_device` | `{"cmd": "set_device", "device": 2}` (index or name substring) | `{"event": "device", "device": ...}` |
 | `get_pipeline` | `{"cmd": "get_pipeline"}` | `{"event": "pipeline", "pipeline": {...}, "config": {...}, "loaded": true}` |
 | `set_pipeline` | `{"cmd": "set_pipeline", "asr": "nemotron-3.5", "turn": "smart-turn-mlx"}` (any subset) | `pipeline`; the server pauses, reloads, then resumes |
-| `list_components` | `{"cmd": "list_components", "kind": "asr"}` (`kind` optional) | `{"event": "components", "components": {kind: {name: spec}}}` |
+| `list_components` | `{"cmd": "list_components", "kind": "asr"}` (`kind` optional) | `{"event": "components", "components": {kind: {name: spec}}}`; a spec's `status` is its status in the model registry |
+| `list_models` | `{"cmd": "list_models"}` | `{"event": "models", "models": [{"slot", "alias", "model", "source", "revision", "license", "status", ...}], "current": {"asr": "voxtral", "vad": "silero", "turn": "silence"}}` |
 | `reset_speaker` | `{"cmd": "reset_speaker"}` | `{"event": "speaker_reset"}` |
 | `get_stats` | `{"cmd": "get_stats"}` | `{"event": "stats", "stats": {...}}`; with an echo canceller, `stats.aec` holds its live measurements |
 
@@ -59,3 +60,7 @@ While subscribed, a client receives these for each turn:
 5. Send `pause` to stop the microphone, `unsubscribe` when done, `stop` to shut the server down.
 
 Only text is returned over the pipe, never audio.
+
+## The model registry
+
+Every component is an entry of the model registry (`cpipe --models stt`), which pins the revision of its weights and says whether it has been vetted: `vetted`, `experimental` (listed, not vetted; loads with a warning), `builtin` (no weights) or `deprecated`. A component loads only the model the registry lists for it: another `asr_model`, `vad_model`, ... or `aligner_model` is refused, by the config and by `set_pipeline`, unless the server was started with `allow_unvetted` (`cpipe --serve stt --allow-unvetted`). A client cannot set `allow_unvetted`. `get_config` reports what is loaded, as `registry`.

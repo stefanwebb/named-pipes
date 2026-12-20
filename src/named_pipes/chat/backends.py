@@ -21,6 +21,8 @@ from collections.abc import Iterator
 from enum import Enum
 from typing import TYPE_CHECKING, Any, cast
 
+from named_pipes import models
+
 if TYPE_CHECKING:
     from transformers import BatchEncoding
 
@@ -71,7 +73,7 @@ class VLLMBackend(ChatBackend):
     def load(self) -> None:
         from vllm import LLM, SamplingParams
 
-        self._llm = LLM(model=self.model)
+        self._llm = LLM(model=self.model, **models.pin(self.model))
         self._sampling_params = SamplingParams(**self.options)
 
     def generate(self, messages: list[dict]) -> str:
@@ -94,7 +96,13 @@ class MLXLMBackend(ChatBackend):
 
         self._mlx_lm = mlx_lm
         # load() returns a third item, the config, only with return_config=True.
-        loaded = mlx_lm.load(self.model)
+        # A model the registry lists is always the revision it pins; any
+        # other is loaded as it always was.
+        revision = models.revision_of(self.model)
+        if revision is None:
+            loaded = mlx_lm.load(self.model)
+        else:
+            loaded = mlx_lm.load(self.model, revision=revision)
         self._model, self._tokenizer = loaded[0], loaded[1]
         options = self.options
         if "max_new_tokens" in options:
@@ -150,10 +158,11 @@ class TransformersBackend(ChatBackend):
             self._device = "cuda"
         else:
             self._device = "cpu"
-        self._tokenizer = AutoTokenizer.from_pretrained(self.model)
+        pin = models.pin(self.model)  # the registry's revision, if it lists the model
+        self._tokenizer = AutoTokenizer.from_pretrained(self.model, **pin)
         # Any: transformers types PreTrainedModel.to through functools.wraps,
         # which loses the bound self, so a correct call fails type checking.
-        model: Any = AutoModelForCausalLM.from_pretrained(self.model)
+        model: Any = AutoModelForCausalLM.from_pretrained(self.model, **pin)
         self._model = model.to(self._device)
         options = self.options
         if "max_tokens" in options:

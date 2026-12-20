@@ -63,6 +63,7 @@ from pathlib import Path
 
 import numpy as np
 
+from named_pipes import models
 from named_pipes.stt.pipeline.base import VAD
 
 _HOP = 160
@@ -93,7 +94,8 @@ def _resolve_nemo(model: str | None) -> Path:
         return cands[0]
     from huggingface_hub import hf_hub_download
 
-    return Path(hf_hub_download(m, _NEMO_FILE))
+    # A model the registry lists is always the revision it pins.
+    return Path(hf_hub_download(m, _NEMO_FILE, **models.pin(m)))
 
 
 def _convert(nemo: Path) -> dict[str, np.ndarray]:

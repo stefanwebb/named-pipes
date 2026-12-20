@@ -45,3 +45,12 @@ scan_pipes("/tmp")                     # {"connected": [{"path", "pids"}], "orph
 scan_pipes("/tmp", with_pids=True)     # fills in pids
 get_pids_for_pipe("/tmp/tool-chat")    # [51234, 51301]
 ```
+
+## `--models` — the model registry
+
+```bash
+cpipe --models              # every server
+cpipe --models tts          # one server: chat, tts, stt, stt-batch, amt or ardy
+```
+
+Lists what each server may load: the name to choose it by, its status (`vetted`, `experimental`, `builtin` or `deprecated`), the pinned revision, the model and its licence. No server needs to be running. See the [model registry](/servers/models).

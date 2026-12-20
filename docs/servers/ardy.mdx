@@ -113,7 +113,8 @@ To continue a take, pass `session.history_window(max_tokens)` as the history por
 ## Config — `ArdyConfig`
 
 <ParamField body="name" type="str" default="ardy">Tool name.</ParamField>
-<ParamField body="model" type="str" default="nvidia/ARDY-Core-RP-20FPS-Horizon40">Hugging Face repo id or local checkpoint folder.</ParamField>
+<ParamField body="model" type="str" default="nvidia/ARDY-Core-RP-20FPS-Horizon40">A model the [model registry](/servers/models) lists, by alias (`horizon40`, `horizon8`) or Hugging Face repo id. Any other repo id, or a local checkpoint folder, needs `allow_unvetted`.</ParamField>
+<ParamField body="allow_unvetted" type="bool" default="false">Load a model the registry does not list.</ParamField>
 <ParamField body="device" type="str | None">`None` picks automatically: CUDA, then MPS, then CPU.</ParamField>
 
 <Tip>
