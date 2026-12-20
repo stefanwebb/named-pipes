@@ -354,6 +354,9 @@ class _CpipeClient(ToolClient):
     A command with *job_ends* starts a job: its reply carries a ``job_id``,
     and the answer printed is the job's last event, one of *job_ends*. The
     job's other events go to *log*, in short form.
+
+    :attr:`failed` says whether the answer was a failure: an ``error`` event,
+    or a job that ended ``cancelled``.
     """
 
     def __init__(
@@ -369,6 +372,9 @@ class _CpipeClient(ToolClient):
         self._log = log or (lambda msg: None)
         self.last_state: dict | None = None
         self.response_received = threading.Event()
+        #: The answer was an ``error``, or the job was cancelled: it did not
+        #: do what was asked. Read once ``response_received`` is set.
+        self.failed = False
         #: The job's id, once the reply has brought it.
         self.job_id: str | None = None
         #: Set when the job is queued, or the command answered without one.
@@ -396,12 +402,16 @@ class _CpipeClient(ToolClient):
         if msg.get("job_id") != self.job_id:
             return  # another job's event, or a broadcast
         if event in self.job_ends:
-            self._print_answer(msg)
+            # A job someone cancelled leaves no files, as a failed one.
+            self._print_answer(msg, failed=event == "cancelled")
         else:
             self._log(_short(msg))
 
-    def _print_answer(self, msg: dict) -> None:
-        """Print a one-shot answer and stop waiting."""
+    def _print_answer(self, msg: dict, failed: bool = False) -> None:
+        """Print a one-shot answer and stop waiting.
+
+        An ``error`` event is a failure; *failed* marks any other answer as one.
+        """
         if "event" in msg:
             # The payload is every field but the event's name and the
             # request id cpipe never sent.
@@ -409,12 +419,15 @@ class _CpipeClient(ToolClient):
             if len(payload) == 0:
                 print(msg["event"])
             elif len(payload) == 1:
-                print(next(iter(payload.values())))
+                # Text as it is, to read; anything else as JSON, to parse.
+                value = next(iter(payload.values()))
+                print(value if isinstance(value, str) else json.dumps(value))
             else:
                 print(json.dumps(payload))
         else:
             print(json.dumps(msg))  # unknown format — dump raw JSON
 
+        self.failed = failed or msg.get("event") == "error"
         self.queued.set()
         self.response_received.set()
 
@@ -495,7 +508,12 @@ def _request_fields(args: argparse.Namespace) -> dict:
 
 
 def _run_command(args: argparse.Namespace) -> int:
-    """Send ``args.cmd`` to ``args.pipe`` and print the answer. Exit status."""
+    """Send ``args.cmd`` to ``args.pipe`` and print the answer. Exit status.
+
+    0 when the command was answered, 1 when the answer was a failure (an
+    ``error`` event, a cancelled job), the server was not found or nothing
+    answered in time.
+    """
     pipe = _resolve_pipe(args.pipe)
     fields = _request_fields(args)
     reply = _reply_event(args.cmd)
@@ -551,11 +569,11 @@ def _run_command(args: argparse.Namespace) -> int:
                     )
                 raise
             if ended:
-                return 0
+                return 1 if client.failed else 0
             print("\ncpipe: timed out waiting for response", file=sys.stderr)
             return 1
         if client.wait_for_response(args.timeout):
-            return 0
+            return 1 if client.failed else 0
         if client.last_state is not None and client.last_chunk is None:
             # An undeclared command answered only by a state change.
             print(client.last_state.get("state", ""))
@@ -616,6 +634,13 @@ Examples:
   cpipe chat ping                              send a custom command
   cpipe chat greet -d Alice                    send data with a command
   cpipe chat chat -j '{"messages":[...]}'      merge extra JSON fields
+
+Output: an answer with no fields prints the event's name, one text field
+prints the text, and anything else prints as JSON.
+
+Exit status: 0 when the command was answered; 1 when the server answered
+with an error, a job failed or was cancelled, the server was not found or
+nothing answered in time; 130 on Ctrl-C.
 """
 
 

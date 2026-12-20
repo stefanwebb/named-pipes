@@ -1,0 +1,114 @@
+# stt-batch: transcribe audio and video files
+
+The `stt-batch` server turns a recorded file into transcript files: `json` (the master copy), `premiere` (Adobe Premiere Pro static transcript), `srt` and `vtt` captions, and `txt`. For the live microphone, use the `stt` server instead ([stt.md](stt.md)).
+
+Full reference, every field and refusal: `cpipe stt-batch get_help`.
+
+## Start the server
+
+```bash
+cpipe --serve stt-batch > /tmp/stt-batch.log 2>&1 &
+cpipe stt-batch get_state        # loading, then idle
+```
+
+- Default backend: `parakeet` on macOS (Apple silicon only), `stub` elsewhere. `--stt-batch-backend stub` gives a model-free server that returns a fixed four-segment conversation, for testing a workflow.
+- Packages: `pip install "named-pipes[stt-batch]"`. The first Parakeet run downloads about 2.5 GB of weights.
+- Install `ffmpeg` for video and compressed audio. Without it only formats such as WAV, FLAC and Ogg work.
+- A job sent while the model loads is queued behind the load, so there is no need to wait for `idle` first.
+
+## Transcribe a file
+
+```bash
+cpipe stt-batch transcribe -j '{"path": "/abs/talk.mp4", "language": "en", "outputs": ["srt", "txt"], "out_dir": "/abs/captions"}'
+```
+
+| Field | Meaning |
+|---|---|
+| `path` (required) | The file's absolute path. A relative path is refused |
+| `language` | A code such as `en` or `pt-BR`. Always pass it with Parakeet, which does not detect the language: without it the transcript's language is `null` and Premiere shows an unknown language |
+| `outputs` | Any of `json`, `premiere`, `srt`, `vtt`, `txt`. Default: all. `json` is always written |
+| `out_dir` | An absolute folder for the files. Without it they go under `/tmp/tool-stt-batch.out/<job_id>/`, which the system may clear, so give it for anything worth keeping |
+| `diarize` | `true` to label who speaks when (see below) |
+| `num_speakers` | The number of speakers, if known. Only with `diarize` |
+| `vocabulary` | A list of words and names to expect. Parakeet ignores it, with a warning |
+
+Parakeet languages: `bg`, `cs`, `da`, `de`, `el`, `en`, `es`, `et`, `fi`, `fr`, `hr`, `hu`, `it`, `lt`, `lv`, `mt`, `nl`, `pl`, `pt`, `ro`, `ru`, `sk`, `sl`, `sv`, `uk`. `cpipe stt-batch list_components` lists each backend's languages and capabilities.
+
+`cpipe` waits for the job, however long it takes, then prints its last event:
+
+```json
+{"job_id": "<hex>", "files": {"json": "/abs/captions/talk.json", "srt": "/abs/captions/talk.srt", "txt": "/abs/captions/talk.txt"}, "result": {"duration_s": 7.0, "n_segments": 4, "language": "en", "speakers": [], "failed": [], "warnings": []}, "seconds": 0.02, "rtf": 0.003}
+```
+
+- `files` holds the absolute path of each file written. They are named after the input: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt`, `talk.txt`.
+- `result.failed` lists spans the backend could not transcribe; the rest of the file is still there.
+- A job that fails prints `{"job_id": ..., "message": ...}` instead, leaves no files and exits with status 1.
+- A refused request prints only the message (for example `'path' must be an absolute path...`), makes no job and exits with status 1.
+- Add `-v` to watch `progress` and `segment` events on stderr.
+
+A job never overwrites a file. If an output already exists the request is refused; pick another `out_dir`, or use `render` with `overwrite`.
+
+## Speaker labels
+
+```bash
+cpipe stt-batch transcribe -j '{"path": "/abs/talk.mp4", "language": "en", "diarize": true, "num_speakers": 2, "out_dir": "/abs/captions"}'
+```
+
+Parakeet cannot tell speakers apart, so the server first runs a diarizer (`pyannote`) over the whole file. Expect a wait before the first segment. Speakers come back as `S1`, `S2`, ... in the order they first speak, named `Speaker 1`, `Speaker 2`.
+
+The diarizer needs three things, once:
+
+1. `pip install "named-pipes[diarize]"` (brings PyTorch).
+2. Accept the model's terms at https://huggingface.co/pyannote/speaker-diarization-community-1 while signed in.
+3. `hf auth login`, or set `HF_TOKEN` in the server's environment.
+
+Without the package the request is refused; without access the job fails with a message that names the model page.
+
+## Correct a transcript, rename speakers
+
+`render` writes the files again from an edited `json` transcript. It uses no model and no queue, so it answers at once, even while a job runs.
+
+1. Edit only a segment's `text` in `talk.json`. Leave `words` and the times alone; the words are rebuilt from the text.
+2. Render:
+
+```bash
+cpipe stt-batch render -j '{"transcript": "/abs/captions/talk.json", "outputs": ["premiere", "srt", "txt"], "speaker_names": {"S1": "Ada"}, "overwrite": true}'
+```
+
+| Field | Meaning |
+|---|---|
+| `transcript` (required) | Absolute path of a `json` transcript this server wrote |
+| `outputs` (required) | A non-empty list of formats |
+| `speaker_names` | New names by speaker id. Every id must exist in the transcript |
+| `out_dir` | Default: the transcript's folder |
+| `overwrite` | `true` replaces existing files and saves the new names and words in the transcript. Without it, an existing output file is refused and the transcript is never changed |
+
+It prints `{"files": {...}, "warnings": [...]}`.
+
+## Time a script you already have
+
+`align` puts times on your own words (a read script, edited captions) instead of transcribing again. It writes the same files as `transcribe`.
+
+```bash
+cpipe stt-batch align -j '{"path": "/abs/talk.mp4", "text_path": "/abs/talk.txt", "language": "en", "outputs": ["srt"], "out_dir": "/abs/captions"}'
+```
+
+- Give exactly one of `text` (the script itself) or `text_path` (absolute path of a UTF-8 file, at most 10 MB).
+- The result keeps your words exactly, with spelling, punctuation and case. Segments are sentences. There are no speakers and no confidences.
+- The default aligner, `qwen3`, supports `zh`, `en`, `yue`, `fr`, `de`, `it`, `ja`, `ko`, `pt`, `ru`, `es`, and takes up to 300 s at once. A longer file is first transcribed by the backend to find pauses to cut at, so it takes longer.
+- Pieces the aligner fails on are listed in `result.failed` and their words are left out.
+- If the aligner's package is missing, the request is refused with the `pip install` line to run.
+
+## Jobs
+
+`transcribe` and `align` are jobs: they queue, run one at a time, and keep running if `cpipe` exits. To cancel one, list the queue or fetch a result later, see [jobs.md](jobs.md).
+
+## Settings the command line does not have
+
+`cpipe --serve stt-batch` sets only the backend. For the model, diarizer, aligner or a default output folder, start the server from a config instead:
+
+```bash
+python -m named_pipes.stt_batch.launch '{"aligner": "ctc-en", "out_dir": "/abs/captions"}' > /tmp/stt-batch.log 2>&1 &
+```
+
+Fields: `backend`, `model` (e.g. `mlx-community/parakeet-tdt-0.6b-v2`, English only), `backend_kwargs`, `diarizer` (`pyannote` or `stub`), `diarizer_kwargs`, `aligner` (`qwen3`, `qwen3-8bit`, `ctc-en`, `mms`), `out_dir`. `cpipe stt-batch get_config` shows what is running.
