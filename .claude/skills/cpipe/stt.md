@@ -48,7 +48,7 @@ from named_pipes.tools.client import ToolClient
 done = threading.Event()
 with ToolClient("stt") as client:
 
-    @client.on("speech_end")          # one per finished turn
+    @client.on("speech_end")  # one per finished turn
     def _(msg):
         print(msg["text"], flush=True)
         done.set()
