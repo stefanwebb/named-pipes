@@ -95,10 +95,10 @@ Each piece is then aligned (stage `aligning`, `done_s` the end of the piece alig
 ### `list_components` — the backends and diarizers
 
 ```json
-{"event": "components", "components": {"diarizer": {"pyannote": {"description": "...", "license": "CC-BY-4.0 weights (gated on Hugging Face); pyannote.audio MIT", "runtime": "torch", "default_model": "pyannote/speaker-diarization-community-1"}, "stub": {"description": "...", "license": "Apache-2.0", "runtime": "python", "default_model": null}}, "backend": {"parakeet": {"description": "...", "license": "CC-BY-4.0 weights (credit NVIDIA); parakeet-mlx Apache-2.0", "runtime": "mlx", "default_model": "mlx-community/parakeet-tdt-0.6b-v3", "capabilities": {"diarization": false, "vocabulary": false, "confidence": true, "language_detection": false}, "languages": ["bg", "cs", "...", "uk"]}, "stub": {"description": "...", "license": "Apache-2.0", "runtime": "python", "default_model": null, "capabilities": {"diarization": true, "vocabulary": true, "confidence": true, "language_detection": true}, "languages": ["en", "de", "fr", "es"]}}}}
+{"event": "components", "components": {"diarizer": {"pyannote": {"description": "...", "license": "CC-BY-4.0 weights (gated on Hugging Face); pyannote.audio MIT", "runtime": "torch", "default_model": "pyannote/speaker-diarization-community-1"}, "stub": {"description": "...", "license": "Apache-2.0", "runtime": "python", "default_model": null}}, "backend": {"parakeet": {"description": "...", "license": "CC-BY-4.0 weights (credit NVIDIA); parakeet-mlx Apache-2.0", "runtime": "mlx", "default_model": "mlx-community/parakeet-tdt-0.6b-v3", "capabilities": {"diarization": false, "vocabulary": false, "confidence": true, "language_detection": false, "word_times": true}, "languages": ["bg", "cs", "...", "uk"]}, "stub": {"description": "...", "license": "Apache-2.0", "runtime": "python", "default_model": null, "capabilities": {"diarization": true, "vocabulary": true, "confidence": true, "language_detection": true, "word_times": true}, "languages": ["en", "de", "fr", "es"]}}}}
 ```
 
-An empty `languages` list means the backend takes any language. `diarizer` lists the diarizers that label speakers for a backend without diarization.
+An empty `languages` list means the backend takes any language. The loaded backend's `capabilities` and `languages` are those of its model; `word_times` false means the server times the words with the aligner. `diarizer` lists the diarizers that label speakers for a backend without diarization.
 
 ## Job commands (the `jobs` interface)
 
@@ -173,7 +173,7 @@ Config (`STTBatchConfig`): `diarizer` (`pyannote`, the default, or `stub`) and `
 
 ## Backends
 
-The `backend` default is `parakeet` on macOS, `stub` elsewhere.
+The `backend` default is `parakeet` on macOS, `stub` elsewhere. `mlx_audio` loads the other listed models.
 
 ### `parakeet`
 
@@ -191,13 +191,42 @@ Options, in `backend_kwargs`:
 - `vad` (default `silero`): the VAD that finds silences, any VAD of the `stt` server's components (e.g. `energy`).
 - `dtype` (default `bfloat16`): `bfloat16`, `float16` or `float32`.
 
+### `mlx_audio`
+
+Offline recognizers that [mlx-audio](https://github.com/Blaizzy/mlx-audio) loads, on macOS with Apple silicon: `pip install "named-pipes[stt-batch]"`. Choose the model by its name in the model registry (`cpipe --models stt-batch`):
+
+```bash
+cpipe --serve stt-batch --stt-batch-model qwen3-asr-0.6b
+```
+
+| Model | Size | Word times | Language | Vocabulary |
+|---|---|---|---|---|
+| `qwen3-asr-0.6b` (the backend's default), `qwen3-asr-1.7b` | 0.7 GB, 1.5 GB | From the aligner | Detected, or as given; 30 languages and dialects | Yes |
+| `cohere-transcribe-2-6bit`, `cohere-transcribe-2-8bit` | 2.0 GB, 2.4 GB | Its own | Not detected: pass `language`, or English is assumed. `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh` | No |
+| `granite-speech-5-2b-4bit` | 2.4 GB | From the aligner | Not detected: pass `language` for anything but English. `en`, `fr`, `de`, `es`, `pt`, `ja` | Yes |
+| `vibevoice-asr` | 5.3 GB | From the aligner | Not detected, and not taken | Yes |
+
+The file is cut at silences into pieces the model takes at once (120 s; 60 s for Granite); a piece with speech gets one model call, and a piece without is skipped. No model gives word confidences, so `confidence` is `null`. None labels speakers for the server: with `diarize: true` the server's diarizer does (see **Speaker labels**). VibeVoice-ASR's own speaker numbers start afresh in each piece, so they are not used. Its markers of what is not speech (`[Silence]`, `[Music]`) are left out of the transcript.
+
+**Word times.** Cohere Transcribe times its own words. For the others the server times each piece's words with the configured aligner (`aligner` in `STTBatchConfig`, `qwen3` by default), in a child process started at the job's first piece and stopped when the job ends, and cuts the piece into sentences. `list_components` reports this as the capability `word_times`. A request is refused when the aligner's package is not installed, or when `language` is one the aligner does not support (`qwen3`: `zh`, `en`, `yue`, `fr`, `de`, `it`, `ja`, `ko`, `pt`, `ru`, `es`; start the server with `"aligner": "mms"` for others). A piece the aligner fails on is listed in `result.failed` and its words are left out.
+
+**Granite's build.** The Granite repository holds five builds of one model, each in a folder. The registry lists only the 4-bit one, in which the language model is quantized and the speech encoder is not: the model's card measured the same word error rate for all five, and this one is the smallest and fastest. Only its folder, `4bit/`, is downloaded (2.2 GB of the repository's 17 GB).
+
+**Streaming recognizers are refused.** stt-batch runs offline models only: a model the registry lists for the `stt` server alone, or one mlx-audio loads with a streaming session, is refused whatever the config allows.
+
+Options, in `backend_kwargs`:
+
+- `max_piece_s`: the longest piece sent to the model, in seconds.
+- `vad` (default `silero`): the VAD that finds silences.
+- `build`: the folder to load from a repository that holds several builds; a registry entry names its own (`4bit` for Granite), and another needs `allow_unvetted`.
+
 ### `stub`
 
 The default off macOS: for tests and for building clients without a model. It ignores the audio (which is still decoded) and returns the same 6-second conversation, four segments with two speakers taking turns, scaled down to fit a shorter file. It declares every capability and the languages `en`, `de`, `fr` and `es`. Options, in `backend_kwargs`:
 
 - `step_delay_s` (default 0): seconds to wait between segments.
 - `fail_load`: a message; the load then fails with it.
-- `capabilities`: overrides, e.g. `{"diarization": false}`.
+- `capabilities`: overrides, e.g. `{"diarization": false}`. With `{"word_times": false}` its segments come without words, for the server's aligner to time.
 - `fail_span`: report the second segment's span as failed.
 - `no_speech`: return nothing, as for a silent file.
 - `fail_all`: report every span as failed.

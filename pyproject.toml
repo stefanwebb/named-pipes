@@ -93,6 +93,11 @@ stt-batch = [
     "silero-vad",
     "onnxruntime",
     "parakeet-mlx>=0.8.2; sys_platform == 'darwin'",
+    # The mlx_audio backend (Qwen3-ASR, Cohere Transcribe, Granite Speech,
+    # VibeVoice-ASR) and the Qwen3 aligner that times words for the models
+    # that do not. 0.6.12 is the first with Cohere Transcribe 2.0.
+    "mlx-audio>=0.6.12; sys_platform == 'darwin'",
+    "huggingface_hub",
 ]
 # Speaker labels for stt-batch backends without diarization (Parakeet):
 # pyannote speaker-diarization-community-1. Kept out of `stt-batch` and `all`

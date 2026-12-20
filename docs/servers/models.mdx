@@ -19,6 +19,8 @@ stt-batch  model     stub *         builtin       -           -                 
 stt-batch  diarizer  pyannote *     experimental  3533c8cf8e  pyannote/speaker-diarization-community-1  CC-BY-4.0
 ```
 
+The [model catalogue](/catalog/index) has the same list as pages, by modality.
+
 An entry is named `server.slot.alias`. The slot is `model` for a server that loads one model. The STT server has a slot per pipeline stage (`asr`, `vad`, `turn`, `denoiser`, `isolator`, `aec`, `aligner`), and `stt-batch` has a `diarizer` slot too.
 
 ## Status
@@ -154,6 +156,7 @@ rtf = 0.071
 | `model` | What the backend or component is given: a Hugging Face id, or a name of its own (`medium`) |
 | `source` | `hub`, `package`, `url`, `external`, or `none` for no weights |
 | `revision` | The pinned commit of `model`. A `repos` table pins any other repository the entry downloads |
+| `subfolder` | The folder of `model`'s repository that holds the entry's weights, for a repository that holds several builds (Granite Speech: `4bit`). Only that folder is downloaded |
 | `backend`, `backends` | The backends that can load it, where a server has several |
 | `default` | `true` for the entry a config gets when it names none; a list of backends where that holds for some only |
 | `license`, `commercial`, `gated` | The weights' licence, whether commercial use is allowed (`yes`, `no`, `restricted`, `depends`), and whether the repository asks you to accept its terms first |

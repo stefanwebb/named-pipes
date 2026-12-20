@@ -1,0 +1,18 @@
+---
+title: "Motion"
+description: "Motion generation models for the Ardy server."
+icon: "person-running"
+---
+
+{/* Generated from src/named_pipes/models.toml by `python -m named_pipes.catalog docs/catalog`. Do not edit. */}
+
+Character motion models, served by the [Ardy server](/servers/ardy).
+
+**Status**: `vetted` models passed the vetting suite on exactly the pinned weights; `experimental` ones are listed and load with a warning; `builtin` ones have no weights. See the [model registry](/servers/models).
+
+## Motion diffusion
+
+| Name | Status | Weights | Licence | Notes |
+|---|---|---|---|---|
+| `horizon40` (default) | `experimental` | [nvidia/ARDY-Core-RP-20FPS-Horizon40](https://huggingface.co/nvidia/ARDY-Core-RP-20FPS-Horizon40) | see the model card | ARDY Core, 20 fps, horizon 40. |
+| `horizon8` | `experimental` | [nvidia/ARDY-Core-RP-20FPS-Horizon8](https://huggingface.co/nvidia/ARDY-Core-RP-20FPS-Horizon8) | see the model card | ARDY Core, 20 fps, horizon 8. |

@@ -1,0 +1,32 @@
+---
+title: "Speech synthesis"
+description: "Text-to-speech models for the TTS server."
+icon: "volume-high"
+---
+
+{/* Generated from src/named_pipes/models.toml by `python -m named_pipes.catalog docs/catalog`. Do not edit. */}
+
+Text-to-speech models, served by the [TTS server](/servers/tts): `cpipe --serve tts --tts-model NAME`.
+
+**Status**: `vetted` models passed the vetting suite on exactly the pinned weights; `experimental` ones are listed and load with a warning; `builtin` ones have no weights. See the [model registry](/servers/models).
+
+## Voices
+
+| Name | Status | Backend | Weights | Licence | Notes |
+|---|---|---|---|---|---|
+| `kokoro` (default) | `vetted` | `mlx_audio` | [mlx-community/Kokoro-82M-bf16](https://huggingface.co/mlx-community/Kokoro-82M-bf16) | Apache-2.0 | Kokoro 82M — fast multilingual preset voices (default) |
+| `phonon` | `experimental` | `mlx_audio` | [gradium/phonon-31m-en](https://huggingface.co/gradium/phonon-31m-en) | Apache-2.0 | Gradium Phonon 31M — tiny, very low latency English |
+| `phonon-40m-multilingual` | `experimental` | `mlx_audio` | [gradium/phonon-40m-multilingual](https://huggingface.co/gradium/phonon-40m-multilingual) | CC-BY-NC-4.0 (non-commercial) | Gradium Phonon 40M multilingual (EN, FR, DE, ES, PT) Gated: accept the repository's terms first. |
+| `pocket` | `experimental` | `pocket_tts` | [kyutai/pocket-tts](https://huggingface.co/kyutai/pocket-tts) | CC-BY-4.0 | Kyutai Pocket TTS 100M on CPU — streaming + voice cloning Gated: accept the repository's terms first. |
+| `pocket-mlx` | `experimental` | `mlx_audio` | [mlx-community/pocket-tts](https://huggingface.co/mlx-community/pocket-tts) | CC-BY-4.0 | Kyutai Pocket TTS 100M on MLX — streaming + voice cloning |
+| `moss-nano` | `experimental` | `mlx_audio` | [mlx-community/MOSS-TTS-Nano-100M](https://huggingface.co/mlx-community/MOSS-TTS-Nano-100M) | Apache-2.0 | MOSS-TTS-Nano 100M — tiny multilingual cloning (needs a reference) |
+| `qwen3-tts` | `experimental` | `mlx_audio` | [mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit) | Apache-2.0 | Qwen3-TTS 0.6B CustomVoice (8-bit) — 10 languages |
+| `qwen3-tts-clone` | `experimental` | `mlx_audio` | [mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16) | Apache-2.0 | Qwen3-TTS 0.6B Base — 3-second voice cloning |
+| `vibevoice-rt` | `experimental` | `mlx_audio` | [mlx-community/VibeVoice-Realtime-0.5B-8bit](https://huggingface.co/mlx-community/VibeVoice-Realtime-0.5B-8bit) | MIT (README: research use) (restricted) | Microsoft VibeVoice-Realtime 0.5B — English, low latency |
+| `ming-0.5b` | `experimental` | `mlx_audio` | [mlx-community/Ming-3.0-tts-0.5B-bf16](https://huggingface.co/mlx-community/Ming-3.0-tts-0.5B-bf16) | MIT | Ant Ming-3.0 TTS 0.5B — MIT, 7 languages, cloning |
+| `chatterbox` | `experimental` | `mlx_audio` | [mlx-community/chatterbox-multilingual-v3](https://huggingface.co/mlx-community/chatterbox-multilingual-v3) | MIT (output watermarked) | Resemble Chatterbox multilingual v3 — cloning, watermarked |
+| `ming-tiny` | `experimental` | `mlx_audio` | [mlx-community/Ming-3.0-tts-tiny-4bit](https://huggingface.co/mlx-community/Ming-3.0-tts-tiny-4bit) | MIT | Ant Ming-3.0 TTS tiny (7.9B MoE, 4-bit) — MIT |
+| `voxtral` | `experimental` | `mlx_audio` | [mlx-community/Voxtral-4B-TTS-2603-mlx-4bit](https://huggingface.co/mlx-community/Voxtral-4B-TTS-2603-mlx-4bit) | CC-BY-NC-4.0 (non-commercial) | Mistral Voxtral TTS 4B (4-bit) — 9 languages, 20 voices |
+| `breeze` | `experimental` | `mlx_audio` | [mlx-community/Breeze-TTS-2-mlx-4bit](https://huggingface.co/mlx-community/Breeze-TTS-2-mlx-4bit) | BreezeBlue Research and Non-Commercial License (non-commercial) | BreezeBlue Breeze TTS 2 (4-bit) — voice design + cloning |
+| `drama3` | `experimental` | `mlx_audio` | [mlx-community/fish-audio-drama-3-4bit](https://huggingface.co/mlx-community/fish-audio-drama-3-4bit) | Fish Audio Community License v1.0 (commercial use under US$500k revenue) (restricted) | Fish Audio Drama 3 (35B MoE, 4-bit, ~22 GB) — top arena quality |
+| `vllm-omni` | `experimental` | `vllm_omni` | served by another process | depends on the served model | Any vLLM-Omni model over its OpenAI /v1/audio/speech API (Linux) |

@@ -1,0 +1,47 @@
+---
+title: "Speech recognition"
+description: "Recognizers for the live STT server and for transcribing files."
+icon: "microphone"
+---
+
+{/* Generated from src/named_pipes/models.toml by `python -m named_pipes.catalog docs/catalog`. Do not edit. */}
+
+Speech-to-text models. A live recognizer hears a microphone as it is spoken; a file recognizer transcribes a recording, with the whole of it to go by. The two are not interchangeable: the [stt-batch server](/servers/stt-batch) refuses streaming models.
+
+**Status**: `vetted` models passed the vetting suite on exactly the pinned weights; `experimental` ones are listed and load with a warning; `builtin` ones have no weights. See the [model registry](/servers/models).
+
+## Live: streaming recognizers
+
+For the [STT server](/servers/stt): `cpipe --serve stt --asr NAME`.
+
+| Name | Status | Weights | Licence | Notes |
+|---|---|---|---|---|
+| `voxtral` (default) | `vetted` | [mlx-community/Voxtral-Mini-4B-Realtime-6bit](https://huggingface.co/mlx-community/Voxtral-Mini-4B-Realtime-6bit) | Apache-2.0 | Voxtral Mini 4B Realtime — vendored incremental MLX decoder (default). Languages: 13. |
+| `voxtral-mlx-audio` | `experimental` | [mlx-community/Voxtral-Mini-4B-Realtime-2602-4bit](https://huggingface.co/mlx-community/Voxtral-Mini-4B-Realtime-2602-4bit) | Apache-2.0 | Voxtral Mini 4B Realtime through mlx-audio's streaming session (480 ms default). Languages: 13. *~3.1 GB 4-bit + KV cache; needs an uncontended GPU; untested on a 16 GB Mac.* |
+| `nemotron-en` | `experimental` | [nvidia/nemotron-speech-streaming-en-0.6b](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b) | NVIDIA Open Model License | Nemotron Speech Streaming EN 0.6B — cache-aware FastConformer-RNNT; 80/160/560/1120 ms. Languages: English. *fp32 checkpoint: ~2.5 GB Metal memory, RTF ~0.24 at 160 ms; nemotron-3.5 is lighter and faster for English.* |
+| `nemotron-3.5` | `experimental` | [mlx-community/nemotron-3.5-asr-streaming-0.6b-8bit](https://huggingface.co/mlx-community/nemotron-3.5-asr-streaming-0.6b-8bit) | OpenMDW-1.1 | Nemotron 3.5 ASR Streaming 0.6B — multilingual cache-aware RNNT. Languages: 40 locales. *OpenMDW-1.1: read the licence text before shipping.* |
+| `nemotron-unified` | `experimental` | [mlx-community/nemotron-labs-unified-asr-0.6b-8bit](https://huggingface.co/mlx-community/nemotron-labs-unified-asr-0.6b-8bit) | NVIDIA Open Model License | Nemotron/Parakeet Unified 0.6B — buffered streaming, 160-2080 ms. Languages: 25 European. |
+| `parakeet-unified` | `experimental` | [csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms](https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms) and 2 more | NVIDIA Open Model License | Parakeet Unified EN 0.6B — sherpa-onnx chunked streaming export (240/560/1120 ms), CPU. Languages: English. |
+| `nemotron-streaming-sherpa` | `experimental` | [csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25](https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25) | NVIDIA Open Model License | Nemotron Speech Streaming 0.6B via sherpa-onnx (80/160/560/1120 ms), CPU. Languages: English. |
+| `nemotron-3.5-streaming` | `experimental` | [csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11](https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11) | OpenMDW-1.1 | Nemotron 3.5 ASR Streaming 0.6B via sherpa-onnx (80/160/320/560/1120 ms), CPU. Languages: English. *OpenMDW-1.1: read the licence text before shipping.* |
+| `zipformer-en` | `experimental` | [csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26) | Apache-2.0 | icefall streaming Zipformer — tiny and fast; upper-case, no punctuation. Languages: English. |
+| `kroko-en` | `experimental` | [csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06) | Banafo Kroko licence (custom) | Banafo Kroko streaming Zipformer — tiny, cased and punctuated. Languages: English. *Custom licence: see the Banafo/Kroko-ASR model card.* |
+| `parakeet-eou` | `experimental` | [nvidia/parakeet_realtime_eou_120m-v1](https://huggingface.co/nvidia/parakeet_realtime_eou_120m-v1) | NVIDIA Open Model License | Parakeet Realtime EOU 120M — 160 ms streaming with an end-of-utterance token. Languages: English. *Lowercase, no punctuation; &lt;EOU&gt; may not fire on digital silence (falls back to max_silence_ms). torch + pyyaml needed for first conversion.* |
+| `moonshine-v2` | `experimental` | `medium` | MIT | Moonshine v2 Tiny/Small/Medium streaming (pass model=tiny\|small\|medium). Languages: English. |
+| `kyutai` | `experimental` | [kyutai/stt-1b-en_fr-mlx](https://huggingface.co/kyutai/stt-1b-en_fr-mlx) | CC-BY-4.0 | Kyutai STT 1B/2.6B delayed-streams model (0.5 s / 2.5 s fixed delay). Languages: EN+FR (1B) / EN (2.6B). *Install moshi-mlx with --no-deps (its pins are stale), or run a pinned venv as a worker via NAMED_PIPES_KYUTAI_PYTHON; 2.6B untested on 16 GB.* |
+| `parakeet-tdt` | `experimental` | [mlx-community/parakeet-tdt-0.6b-v3](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3) | CC-BY-4.0 | Parakeet TDT 0.6B v2/v3 chunked streaming (offline weights; revises text). Languages: 25 European (v3) / English (v2). *Not natively streaming: chunked offline models roughly double WER vs batch.* |
+
+## Files: offline recognizers
+
+For the [stt-batch server](/servers/stt-batch): `cpipe --serve stt-batch --stt-batch-model NAME`.
+
+| Name | Status | Backend | Weights | Licence | Notes |
+|---|---|---|---|---|---|
+| `parakeet-v3` (default) | `vetted` | `parakeet` | [mlx-community/parakeet-tdt-0.6b-v3](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3) | CC-BY-4.0 | NVIDIA Parakeet TDT 0.6B v3 on MLX (credit NVIDIA). Languages: 25 European. |
+| `parakeet-v2` | `experimental` | `parakeet` | [mlx-community/parakeet-tdt-0.6b-v2](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v2) | CC-BY-4.0 | NVIDIA Parakeet TDT 0.6B v2 on MLX, English only (credit NVIDIA). Languages: English. |
+| `qwen3-asr-0.6b` (default) | `vetted` | `mlx_audio` | [mlx-community/Qwen3-ASR-0.6B-4bit](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit) | Apache-2.0 | Qwen3-ASR 0.6B, 4-bit (0.7 GB): takes a vocabulary. Languages: 30 languages and dialects; detects the language. |
+| `qwen3-asr-1.7b` | `vetted` | `mlx_audio` | [mlx-community/Qwen3-ASR-1.7B-4bit](https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-4bit) | Apache-2.0 | Qwen3-ASR 1.7B, 4-bit (1.5 GB): takes a vocabulary. Languages: 30 languages and dialects; detects the language. |
+| `cohere-transcribe-2-8bit` | `vetted` | `mlx_audio` | [mlx-community/cohere-transcribe-2.0-8bit](https://huggingface.co/mlx-community/cohere-transcribe-2.0-8bit) | Apache-2.0 | Cohere Transcribe 2.0, 8-bit (2.4 GB): times its own words. Languages: ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh. *Does not detect the language: pass it, or English is assumed.* |
+| `cohere-transcribe-2-6bit` | `vetted` | `mlx_audio` | [mlx-community/cohere-transcribe-2.0-6bit](https://huggingface.co/mlx-community/cohere-transcribe-2.0-6bit) | Apache-2.0 | Cohere Transcribe 2.0, 6-bit (2.0 GB): times its own words. Languages: ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh. *Does not detect the language: pass it, or English is assumed.* |
+| `granite-speech-5-2b-4bit` | `vetted` | `mlx_audio` | [moonbox-dev/granite-speech-5.0-2b-MLX](https://huggingface.co/moonbox-dev/granite-speech-5.0-2b-MLX), `4bit/` | Apache-2.0 | IBM Granite Speech 5.0 2B, 4-bit (2.4 GB): takes a vocabulary. Languages: English, French, German, Spanish, Portuguese, Japanese. *Does not detect the language: pass it for anything but English.* |
+| `vibevoice-asr` | `vetted` | `mlx_audio` | [mlx-community/VibeVoice-ASR-4bit](https://huggingface.co/mlx-community/VibeVoice-ASR-4bit) | MIT | Microsoft VibeVoice-ASR, 4-bit (5.3 GB): takes a vocabulary. Languages: English, Chinese. *5.3 GB of weights. Its own speaker labels are not used: they start afresh in each piece of a file, so the server's diarizer labels speakers.* |

@@ -1,0 +1,20 @@
+---
+title: "Text"
+description: "Language models for the chat server."
+icon: "comments"
+---
+
+{/* Generated from src/named_pipes/models.toml by `python -m named_pipes.catalog docs/catalog`. Do not edit. */}
+
+Language models, served by the [chat server](/servers/chat). It is the one server that also loads models the registry does not list.
+
+**Status**: `vetted` models passed the vetting suite on exactly the pinned weights; `experimental` ones are listed and load with a warning; `builtin` ones have no weights. See the [model registry](/servers/models).
+
+## Language models
+
+| Name | Status | Backend | Weights | Licence | Notes |
+|---|---|---|---|---|---|
+| `qwen3.5-2b-mlx` (default) | `experimental` | `mlx_lm` | [mlx-community/Qwen3.5-2B-OptiQ-4bit](https://huggingface.co/mlx-community/Qwen3.5-2B-OptiQ-4bit) | Apache-2.0 | Qwen3.5 2B, 4-bit, on MLX. |
+| `qwen3.5-0.8b` (default) | `vetted` | `mlx_lm`, `transformers`, `vllm` | [Qwen/Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) | Apache-2.0 | Qwen3.5 0.8B: what ChatConfig loads when no model is named. |
+| `qwen3-0.6b` | `experimental` | `transformers`, `vllm` | [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) | Apache-2.0 | Qwen3 0.6B. |
+| `smollm-360m` | `experimental` | `transformers`, `vllm` | [HuggingFaceTB/SmolLM-360M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM-360M-Instruct) | Apache-2.0 | SmolLM 360M-Instruct. |

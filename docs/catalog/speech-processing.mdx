@@ -1,0 +1,89 @@
+---
+title: "Speech processing"
+description: "Voice activity, turn-taking, enhancement, alignment and diarization models."
+icon: "wave-square"
+---
+
+{/* Generated from src/named_pipes/models.toml by `python -m named_pipes.catalog docs/catalog`. Do not edit. */}
+
+The models around a recognizer: they decide when someone is speaking and when they have finished, clean the audio, time the words and say who spoke. Most are stages of the [STT server](/servers/stt)'s pipeline, described in [pipeline components](/servers/stt-components).
+
+**Status**: `vetted` models passed the vetting suite on exactly the pinned weights; `experimental` ones are listed and load with a warning; `builtin` ones have no weights. See the [model registry](/servers/models).
+
+## Voice activity detection
+
+`--vad NAME`
+
+| Name | Status | Weights | Licence | Notes |
+|---|---|---|---|---|
+| `silero` (default) | `vetted` | in `silero-vad` | MIT | Silero VAD v6 — 32 ms frames, best documented noise rejection (default). |
+| `silero-mlx` | `experimental` | in `mlx-audio` | MIT | Silero VAD v6 weights on mlx-audio's MLX port (CPU stream; Metal is slower). *'mlx-community/silero-vad' is Silero v5, not v6.* |
+| `ten` | `experimental` | in `ten-vad` | Apache-2.0 + non-compete clause | TEN VAD — 10/16 ms frames, tiny footprint; weak in low-SNR babble. *Licence bars deployments that compete with Agora's offerings.* |
+| `firered` | `experimental` | [FireRedTeam/FireRedVAD](https://huggingface.co/FireRedTeam/FireRedVAD) | Apache-2.0 | FireRedVAD Stream-VAD — 10 ms causal frames. |
+| `sava` | `experimental` | in `inworld-sava` | Apache-2.0 | Inworld SAVA — joint speech + end-of-turn probabilities, 40 ms frames. *Default lookahead mode reports VAD transitions 120 ms late (mode='on_time' has no lag).* |
+| `marblenet` | `experimental` | [nvidia/Frame_VAD_Multilingual_MarbleNet_v2.0](https://huggingface.co/nvidia/Frame_VAD_Multilingual_MarbleNet_v2.0) | NVIDIA Open Model License | NVIDIA Frame-VAD MarbleNet v2.0 — 91.5K params, 20 ms frames. *Non-causal model run on a 1.5 s sliding window; torch + pyyaml needed for first conversion.* |
+| `webrtc` | `experimental` | in `webrtcvad-wheels` | BSD-3 (bindings MIT) | WebRTC VAD — classic GMM baseline; many false alarms on noise. |
+| `energy` | `builtin` | no weights | - | Adaptive energy threshold — dependency-free baseline for tests. |
+
+## End-of-turn detection
+
+`--turn NAME`
+
+| Name | Status | Weights | Licence | Notes |
+|---|---|---|---|---|
+| `silence` (default) | `builtin` | no weights | - | Silence-only endpointing: the turn ends after max_silence_ms (default). |
+| `smart-turn` | `experimental` | [pipecat-ai/smart-turn-v3](https://huggingface.co/pipecat-ai/smart-turn-v3) | BSD-2-Clause | Smart Turn v3.2 — Whisper-Tiny encoder over the last 8 s; runs at each pause. Languages: 23. |
+| `smart-turn-mlx` | `experimental` | [mlx-community/smart-turn-v3](https://huggingface.co/mlx-community/smart-turn-v3) | BSD-2-Clause | Smart Turn v3.2 (fp32, from smart-turn-v3.2-gpu.onnx) via mlx-audio's MLX port; ~5 ms. Languages: 23. |
+| `turn-1-mini` | `experimental` | [p99lab/turn-1-mini](https://huggingface.co/p99lab/turn-1-mini) | Apache-2.0 | p99lab turn-1-mini v2 — 5.4M-param streaming end-of-turn (+ interruption via torch), 160 ms steps. Languages: English. *Apache-2.0: keep the repo NOTICE (AMI/ICSI/otoSpeech CC BY 4.0 attributions); English only; backend='torch' (interruption output) needs the p99turn wheel from https://huggingface.co/p99lab/turn-1-mini/resolve/main/dist/p99turn-2.0.0-py3-none-any.whl* |
+| `namo` | `experimental` | [videosdk-live/Namo-Turn-Detector-v1-English](https://huggingface.co/videosdk-live/Namo-Turn-Detector-v1-English) | Apache-2.0 | VideoSDK NAMO v1 — DistilBERT text end-of-turn classifier on the transcript. Languages: 23 (one model per language + Multilingual). *Text-only: inherits recognizer lag and errors; not scored on eot-bench.* |
+| `sava` | `builtin` | no weights | Apache-2.0 | Reads SAVA's per-frame turn-ended probability (requires vad=sava). |
+| `asr-eou` | `builtin` | no weights | - | Recognizer-integrated endpointing (e.g. asr=parakeet-eou); silence fallback. |
+
+## Denoising
+
+`--denoiser NAME`
+
+| Name | Status | Weights | Licence | Notes |
+|---|---|---|---|---|
+| `gtcrn` | `experimental` | `gtcrn_simple.onnx` | MIT | GTCRN — 48K params, ~1-7% of a core at 16 kHz. *Residual noise fluctuates; with vad='energy' it can stop endpointing — prefer silero/ten VAD or dpdfnet.* |
+| `dpdfnet` | `experimental` | `dpdfnet2.onnx` | Apache-2.0 | Ceva DPDFNet — DeepFilterNet2 encoder + dual-path RNN; strong at low SNR. |
+| `dpdfnet-lite` | `experimental` | `dpdfnet_baseline.onnx` | Apache-2.0 | DPDFNet baseline — about half dpdfnet2's cost; weaker only in 0 dB babble. |
+| `ulunas` | `experimental` | `ulunas_stream_simple.onnx` | MIT | UL-UNAS — GTCRN successor, 0.8 MB streaming ONNX, 32 ms delay, RTF 0.04. |
+| `hush` | `experimental` | `advanced_dfnet16k_model_best_onnx.tar.gz` | Apache-2.0 | Weya Hush — primary-speaker denoiser, 20 ms delay, RTF 0.02. *Downloads a prebuilt native library (SHA-256 pinned, macOS arm64 only; pass lib_path= elsewhere); favours the loudest talker, not an enrolled isolator.* |
+| `rnnoise` | `experimental` | in `pyrnnoise` | BSD-3-Clause | RNNoise 0.2 — classic hybrid DSP/RNN suppressor (resamples 16↔48 kHz). |
+| `spectral` | `builtin` | no weights | - | Streaming spectral gate — dependency-free baseline for tests. |
+
+## Target-speaker isolation
+
+`--isolator NAME`
+
+| Name | Status | Weights | Licence | Notes |
+|---|---|---|---|---|
+| `voxlock` | `experimental` | `voxlock` | Apache-2.0 | VoxLock — enrolls the talker from the call itself; 24 ms algorithmic latency. *Passes audio through until ~3 s of the target is heard, then one ~0.6-1.1 s stall while it locks on; ~0.5 core per stream (RTF 0.48 on 1 thread). Locks onto whoever talks first — call enroll() if that may be a competitor.* |
+
+## Echo cancellation
+
+`--aec NAME`
+
+| Name | Status | Weights | Licence | Notes |
+|---|---|---|---|---|
+| `kalman` | `builtin` | no weights | - | Frequency-domain Kalman echo canceller + residual suppressor; reads the far end from the TTS server's shared-memory playback ring. 16 ms delay. *Validated on simulated rooms only. Needs a TTS server that plays through the speakers on the same machine (aec_options=&#123;'reference': NAME&#125; if it is not called 'tts').* |
+
+## Forced alignment
+
+Times the words of a known text: the STT server's `--aligner NAME`, and the stt-batch server's `align` command and word times.
+
+| Name | Status | Weights | Licence | Notes |
+|---|---|---|---|---|
+| `qwen3` (default) | `vetted` | [mlx-community/Qwen3-ForcedAligner-0.6B-4bit](https://huggingface.co/mlx-community/Qwen3-ForcedAligner-0.6B-4bit) | Apache-2.0 | Qwen3-ForcedAligner 0.6B, 4-bit — one forward pass, up to 300 s, 80 ms grid (default). Languages: zh, en, yue, fr, de, it, ja, ko, pt, ru, es. *Weak in noise: ends collapse and drift early (start MAE ~50 ms at 10 dB, ~150 ms at 0 dB on synthetic clips); outliers are repaired, not prevented.* |
+| `qwen3-8bit` | `experimental` | [mlx-community/Qwen3-ForcedAligner-0.6B-8bit](https://huggingface.co/mlx-community/Qwen3-ForcedAligner-0.6B-8bit) | Apache-2.0 | Qwen3-ForcedAligner 0.6B, 8-bit — same timing accuracy as 4-bit in our tests. Languages: zh, en, yue, fr, de, it, ja, ko, pt, ru, es. *~0.3 GB more Metal memory than 4-bit for no measured accuracy gain.* |
+| `ctc-en` | `experimental` | [facebook/wav2vec2-base-960h](https://huggingface.co/facebook/wav2vec2-base-960h) | Apache-2.0 | wav2vec2 CTC + Viterbi — commercially safe English aligner, noise-robust. Languages: English. |
+| `mms` | `experimental` | [MahmoudAshraf/mms-300m-1130-forced-aligner](https://huggingface.co/MahmoudAshraf/mms-300m-1130-forced-aligner) | CC-BY-NC-4.0 (non-commercial) | MMS-FA 300M — widest language coverage, most accurate and noise-robust here. Languages: 1,130 (romanised with uroman). *Non-commercial licence (CC-BY-NC-4.0). ~2.5 GB peak RSS; ~40 ms per second of audio on CPU. Pass language (ISO code) for uroman and numbers.* |
+
+## Speaker diarization
+
+Labels who speaks when, for the stt-batch server's `diarize`.
+
+| Name | Status | Weights | Licence | Notes |
+|---|---|---|---|---|
+| `pyannote` (default) | `experimental` | [pyannote/speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) | CC-BY-4.0 | pyannote speaker diarization, community-1. Gated: accept the repository's terms first. |

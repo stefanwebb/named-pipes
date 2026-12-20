@@ -12,6 +12,7 @@ cpipe stt-batch get_state        # loading, then idle
 ```
 
 - Default backend: `parakeet` on macOS (Apple silicon only), `stub` elsewhere. `--stt-batch-backend stub` gives a model-free server that returns a fixed four-segment conversation, for testing a workflow.
+- Other models: `cpipe --serve stt-batch --stt-batch-model NAME`, with a name from `cpipe --models stt-batch` (see **Other models** below). Prefer one that is `vetted` and that `cpipe --installed stt-batch` shows.
 - Packages: `pip install "named-pipes[stt-batch]"`. The first Parakeet run downloads about 2.5 GB of weights.
 - Install `ffmpeg` for video and compressed audio. Without it only formats such as WAV, FLAC and Ogg work.
 - A job sent while the model loads is queued behind the load, so there is no need to wait for `idle` first.
@@ -103,12 +104,32 @@ cpipe stt-batch align -j '{"path": "/abs/talk.mp4", "text_path": "/abs/talk.txt"
 
 `transcribe` and `align` are jobs: they queue, run one at a time, and keep running if `cpipe` exits. To cancel one, list the queue or fetch a result later, see [jobs.md](jobs.md).
 
-## Settings the command line does not have
+## Other models
 
-`cpipe --serve stt-batch` sets only the backend. For the model, diarizer, aligner or a default output folder, start the server from a config instead:
+`cpipe --models stt-batch` lists what the server may load. Beside Parakeet there are recognizers loaded through mlx-audio:
+
+| Name | Size | Notes |
+|---|---|---|
+| `qwen3-asr-0.6b`, `qwen3-asr-1.7b` | 0.7, 1.5 GB | 30 languages; detects the language; takes `vocabulary` |
+| `cohere-transcribe-2-6bit`, `-8bit` | 2.0, 2.4 GB | 14 languages; does not detect the language, so pass `language` (English is assumed) |
+| `granite-speech-5-2b-4bit` | 2.4 GB | English, French, German, Spanish, Portuguese, Japanese; pass `language` for anything but English; takes `vocabulary` |
+| `vibevoice-asr` | 5.3 GB | Large: ask the user before starting it |
 
 ```bash
-python -m named_pipes.stt_batch.launch '{"aligner": "ctc-en", "out_dir": "/abs/captions"}' > /tmp/stt-batch.log 2>&1 &
+cpipe --serve stt-batch --stt-batch-model qwen3-asr-0.6b > /tmp/stt-batch.log 2>&1 &
 ```
 
-Fields: `backend`, `model` (e.g. `mlx-community/parakeet-tdt-0.6b-v2`, English only), `backend_kwargs`, `diarizer` (`pyannote` or `stub`), `diarizer_kwargs`, `aligner` (`qwen3`, `qwen3-8bit`, `ctc-en`, `mms`), `out_dir`. `cpipe stt-batch get_config` shows what is running.
+- Commands, fields and output are the same for every model.
+- Cohere times its own words. For the others the server runs the forced aligner on each piece, so a job starts a second, smaller model and takes a little longer. The default aligner supports `zh`, `en`, `yue`, `fr`, `de`, `it`, `ja`, `ko`, `pt`, `ru`, `es`: a request in another language is refused unless the server was started with `--stt-batch-json '{"aligner": "mms"}'`.
+- Only one of these servers can hold the name `stt-batch` at a time. Stop the running one before starting another model.
+- Streaming models (those listed for the `stt` server) are refused: `stt-batch` runs offline models only.
+
+## Other settings
+
+`--stt-batch-json` takes any other config field:
+
+```bash
+cpipe --serve stt-batch --stt-batch-json '{"aligner": "ctc-en", "out_dir": "/abs/captions"}' > /tmp/stt-batch.log 2>&1 &
+```
+
+Fields: `backend_kwargs`, `diarizer` (`pyannote` or `stub`), `diarizer_kwargs`, `aligner` (`qwen3`, `qwen3-8bit`, `ctc-en`, `mms`), `out_dir`. `cpipe stt-batch get_config` shows what is running.

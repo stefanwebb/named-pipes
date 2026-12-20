@@ -1,0 +1,27 @@
+---
+title: "Model catalogue"
+description: "Every model the bundled servers can load, by modality."
+icon: "book-open"
+---
+
+{/* Generated from src/named_pipes/models.toml by `python -m named_pipes.catalog docs/catalog`. Do not edit. */}
+
+Every model and pipeline component in the [model registry](/servers/models), grouped by what it works on. A server loads only what is listed here, each at a pinned revision.
+
+| Modality | Models | Vetted | Servers |
+|---|---|---|---|
+| [Text](/catalog/text) | 4 | 1 | `chat` |
+| [Speech synthesis](/catalog/speech-synthesis) | 16 | 1 | `tts` |
+| [Speech recognition](/catalog/speech-recognition) | 22 | 8 | `stt`, `stt-batch` |
+| [Speech processing](/catalog/speech-processing) | 29 | 2 | `stt`, `stt-batch` |
+| [Music](/catalog/music) | 4 | 0 | `amt` |
+| [Motion](/catalog/motion) | 2 | 0 | `ardy` |
+
+**Status**: `vetted` models passed the vetting suite on exactly the pinned weights; `experimental` ones are listed and load with a warning; `builtin` ones have no weights. See the [model registry](/servers/models).
+
+```bash
+cpipe --models          # the same list, with what is installed on this machine
+cpipe --installed       # only what is installed, with sizes
+```
+
+These pages are generated from the registry file, so they are the list as of this version of the package. `cpipe --models` shows the list your installed version uses.

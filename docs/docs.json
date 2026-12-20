@@ -80,6 +80,23 @@
         ]
       },
       {
+        "tab": "Models",
+        "groups": [
+          {
+            "group": "Model catalogue",
+            "pages": [
+              "catalog/index",
+              "catalog/text",
+              "catalog/speech-synthesis",
+              "catalog/speech-recognition",
+              "catalog/speech-processing",
+              "catalog/music",
+              "catalog/motion"
+            ]
+          }
+        ]
+      },
+      {
         "tab": "CLI",
         "groups": [
           {

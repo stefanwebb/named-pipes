@@ -1,0 +1,20 @@
+---
+title: "Music"
+description: "Audio-to-MIDI transcription models for the amt server."
+icon: "music"
+---
+
+{/* Generated from src/named_pipes/models.toml by `python -m named_pipes.catalog docs/catalog`. Do not edit. */}
+
+Music transcription models, served by the [amt server](/servers/amt): audio in, MIDI out.
+
+**Status**: `vetted` models passed the vetting suite on exactly the pinned weights; `experimental` ones are listed and load with a warning; `builtin` ones have no weights. See the [model registry](/servers/models).
+
+## Audio to MIDI
+
+| Name | Status | Backend | Weights | Licence | Notes |
+|---|---|---|---|---|---|
+| `dettato` (default) | `experimental` | `dettato` | [kobimusic/dettato](https://huggingface.co/kobimusic/dettato) | Apache-2.0 | Dettato: multi-instrument transcription with drums. |
+| `muscriptor-small` | `experimental` | `muscriptor` | [MuScriptor/muscriptor-small](https://huggingface.co/MuScriptor/muscriptor-small) | MIT code, CC BY-NC 4.0 weights (non-commercial) | MuScriptor small (103M parameters): instrument hints and notes as it goes. Gated: accept the repository's terms first. *Non-commercial use only, and only on audio you have the rights to.* |
+| `muscriptor-medium` (default) | `experimental` | `muscriptor` | [MuScriptor/muscriptor-medium](https://huggingface.co/MuScriptor/muscriptor-medium) | MIT code, CC BY-NC 4.0 weights (non-commercial) | MuScriptor medium (307M parameters): instrument hints and notes as it goes. Gated: accept the repository's terms first. *Non-commercial use only, and only on audio you have the rights to.* |
+| `muscriptor-large` | `experimental` | `muscriptor` | [MuScriptor/muscriptor-large](https://huggingface.co/MuScriptor/muscriptor-large) | MIT code, CC BY-NC 4.0 weights (non-commercial) | MuScriptor large (1.4B parameters): instrument hints and notes as it goes. Gated: accept the repository's terms first. *Non-commercial use only, and only on audio you have the rights to.* |

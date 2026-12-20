@@ -287,6 +287,8 @@ def _make_server(
     amt_backend: str | None,
     stt_batch_backend: str | None = None,
     allow_unvetted: bool = False,
+    stt_batch_model: str | None = None,
+    stt_batch_overrides: dict | None = None,
 ):
     """Build the server of type *kind* from the command line's settings.
 
@@ -335,9 +337,22 @@ def _make_server(
     if kind == "stt-batch":
         from named_pipes.stt_batch import STTBatchConfig, STTBatchServer
 
-        stt_batch_kwargs: dict = {"verbose": verbose, **unvetted}
+        stt_batch_kwargs: dict = {
+            "verbose": verbose,
+            **(stt_batch_overrides or {}),
+            **unvetted,
+        }
         if stt_batch_backend:
             stt_batch_kwargs["backend"] = stt_batch_backend
+        if stt_batch_model:
+            stt_batch_kwargs["model"] = stt_batch_model
+            if "backend" not in stt_batch_kwargs:
+                # A model the registry lists says which backend loads it.
+                from named_pipes import models
+
+                listed = models.find("stt-batch", "model", stt_batch_model)
+                if listed is not None and listed.backends:
+                    stt_batch_kwargs["backend"] = listed.backends[0]
         return STTBatchServer(STTBatchConfig(**stt_batch_kwargs))
     raise ValueError(f"unknown server type {kind!r}")
 
@@ -355,6 +370,8 @@ def _serve(
     amt_backend: str | None = None,
     stt_batch_backend: str | None = None,
     allow_unvetted: bool = False,
+    stt_batch_model: str | None = None,
+    stt_batch_overrides: dict | None = None,
 ) -> None:
     """Launch a server and block until it stops; exit non-zero if it failed."""
     from named_pipes.tools import launch
@@ -373,6 +390,8 @@ def _serve(
             amt_backend=amt_backend,
             stt_batch_backend=stt_batch_backend,
             allow_unvetted=allow_unvetted,
+            stt_batch_model=stt_batch_model,
+            stt_batch_overrides=stt_batch_overrides,
         ),
         kind.upper(),
     )
@@ -414,6 +433,9 @@ def _run_serve(args: argparse.Namespace) -> None:
             amt_backend=args.amt_backend,
             stt_batch_backend=args.stt_batch_backend,
             allow_unvetted=args.allow_unvetted,
+            stt_batch_model=args.stt_batch_model,
+            stt_batch_overrides=_json_object(args.stt_batch_json, "--stt-batch-json")
+            or None,
         )
     except ModuleNotFoundError as exc:
         # A server's packages are optional extras; say which one is missing.
@@ -761,6 +783,9 @@ Examples:
   cpipe amt list_jobs                          list queued, running and finished jobs
   cpipe amt get_job -j '{"job_id": "ID"}'      one job: its state, files and result
   cpipe --serve stt-batch                      start the file transcription server
+  cpipe --serve stt-batch --stt-batch-model qwen3-asr-0.6b
+                                               ... with another listed model
+                                               (see --models stt-batch)
                                                (Parakeet on macOS, stub elsewhere)
   cpipe stt-batch transcribe -j '{"path": "/abs/talk.mp4", "outputs": ["premiere", "srt"]}'
                                                transcribe a file; waits, prints job_done
@@ -935,8 +960,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--stt-batch-backend",
         metavar="NAME",
         help=(
-            "with --serve stt-batch: transcription backend "
-            "(default: parakeet on macOS, stub elsewhere)"
+            "with --serve stt-batch: transcription backend: parakeet, mlx_audio "
+            "or stub (default: parakeet on macOS, stub elsewhere)"
+        ),
+    )
+    serve.add_argument(
+        "--stt-batch-model",
+        metavar="NAME",
+        help=(
+            "with --serve stt-batch: the model, by its name in the model "
+            "registry (see --models stt-batch) or its repository; its backend "
+            "is chosen for it unless --stt-batch-backend says"
+        ),
+    )
+    serve.add_argument(
+        "--stt-batch-json",
+        metavar="JSON",
+        help=(
+            "with --serve stt-batch: extra STTBatchConfig fields as a JSON "
+            'object, e.g. \'{"aligner": "mms", "out_dir": "/abs/captions"}\''
         ),
     )
 

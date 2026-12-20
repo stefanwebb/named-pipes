@@ -92,7 +92,7 @@ BACKENDS: dict[Backend, BackendEntry] = {
     ),
     Backend.MLX_AUDIO: BackendEntry(
         name="mlx_audio",
-        servers=[ServerType.TTS],
+        servers=[ServerType.TTS, ServerType.STT_BATCH],
         platforms=["Darwin"],
     ),
     Backend.POCKET_TTS: BackendEntry(

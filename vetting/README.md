@@ -73,6 +73,8 @@ load_s = 0.5
 peak_rss_gb = 0.84
 ```
 
+`--write` also rewrites the docs' model catalogue (`docs/catalog/`), which shows each model's status; commit it with `models.toml`.
+
 An entry is `vetted` only while that block's `revision` is the one the entry pins. Change the pin and the entry is `experimental` again until the suite has run on the new weights: nobody marks a model vetted by hand.
 
 The numbers are from one run on one machine. `peak_rss_gb` is the server process's resident memory; on Apple silicon, memory MLX holds on the GPU is not all counted there.
@@ -81,8 +83,9 @@ The numbers are from one run on one machine. `peak_rss_gb` is the server process
 
 1. Add an `[server.slot.alias]` entry to `models.toml`, with `source = "hub"` and the full commit id of the repository as `revision` (a branch or a tag is refused: it can move). For weights at a plain address, use `source = "url"` and a `[[server.slot.alias.downloads]]` table per file, with its `url`, its `sha256` (`shasum -a 256 FILE`) and the `path` to save it at.
 2. For a TTS model, add a `ModelProfile` with the same alias to `named_pipes/tts/catalog.py`. For an STT component, give the entry its `target` class.
-3. Run `python vetting/vet.py <entry> --write`.
-4. Commit `models.toml` with the new block.
+3. Run `python -m named_pipes.catalog docs/catalog`, so the docs' catalogue lists it (a test fails while the pages are stale).
+4. Run `python vetting/vet.py <entry> --write`.
+5. Commit `models.toml` and `docs/catalog/`.
 
 To move a model to newer weights, change `revision` and run the suite again.
 
