@@ -6,8 +6,9 @@ Creative Commons Attribution-ShareAlike 4.0 International License
 https://creativecommons.org/licenses/by-sa/4.0/deed.en
 
 `cpipe amt transcribe` waits for the job it starts and prints how it ended
-(`job_done`, `error` or `cancelled`), not just `job_queued`. The job
-outlives cpipe: `--no-wait` and Ctrl-C leave it running.
+(`job_done`, `error` or `cancelled`), not just `job_queued`, and exits
+non-zero unless it ended with `job_done`. The job outlives cpipe:
+`--no-wait` and Ctrl-C leave it running.
 
 The tests run the real CLI against a real AMT server (stub backend) or a
 scripted ToolServer, over real FIFOs.
@@ -120,9 +121,19 @@ class ScriptedServer(ToolServer):
             )
 
 
-def transcribe(name: str, capsys, *argv, **fields) -> tuple[list[str], str]:
-    """Run ``cpipe NAME transcribe -j FIELDS``: stdout lines and stderr."""
-    cli.main([name, "transcribe", "-j", json.dumps(fields), *argv])
+def transcribe(
+    name: str, capsys, *argv, status: int = 0, **fields
+) -> tuple[list[str], str]:
+    """Run ``cpipe NAME transcribe -j FIELDS``: stdout lines and stderr.
+
+    *status* is the exit status cpipe must end with.
+    """
+    try:
+        cli.main([name, "transcribe", "-j", json.dumps(fields), *argv])
+        code = 0
+    except SystemExit as exc:
+        code = exc.code
+    assert code == status
     captured = capsys.readouterr()
     return captured.out.splitlines(), captured.err
 
@@ -140,9 +151,9 @@ def test_transcribe_waits_for_the_midi_file(amt, song, capsys):
     assert done["rtf"] == pytest.approx(done["seconds"] / 4.0)
 
 
-def test_a_job_that_fails_prints_its_error(amt, song, capsys):
+def test_a_job_that_fails_prints_its_error_and_exits_non_zero(amt, song, capsys):
     server = amt(backend=Failing())
-    out, _ = transcribe(server.name, capsys, path=song)  # no SystemExit
+    out, _ = transcribe(server.name, capsys, status=1, path=song)
     assert len(out) == 1
     error = json.loads(out[0])
     assert isinstance(error["job_id"], str)
@@ -153,10 +164,10 @@ def test_a_job_that_fails_prints_its_error(amt, song, capsys):
     ]
 
 
-def test_a_refused_request_ends_at_once(amt, capsys):
+def test_a_refused_request_ends_at_once_and_exits_non_zero(amt, capsys):
     server = amt()
     start = time.monotonic()
-    out, _ = transcribe(server.name, capsys, path="song.wav")
+    out, _ = transcribe(server.name, capsys, status=1, path="song.wav")
     assert time.monotonic() - start < 2
     assert len(out) == 1
     assert "absolute path" in out[0]
@@ -169,6 +180,27 @@ def test_events_of_another_job_do_not_end_the_wait(pipes, capsys):
     assert [json.loads(line) for line in out] == [
         {"job_id": "A", "files": {"midi": "/a.mid"}, "result": {"n_notes": 2}}
     ]
+
+
+def test_a_cancelled_job_exits_non_zero_but_a_cancel_does_not(pipes, capsys):
+    with ToolServer(f"t{os.getpid()}ccan", description="stub", help_text="stub") as s:
+
+        @s.handler("transcribe")
+        def _(msg, pid):
+            s.send_event("job_queued", pid, job_id="A", position=0, warnings=[])
+            s.send_event("cancelled", pid, job_id="A")
+
+        @s.handler("cancel")
+        def _(msg, pid):
+            s.send_event("cancelled", pid, job_id=msg["job_id"])
+
+        s.listen()
+        # The job did not finish: no files to go on with.
+        out, _ = transcribe(s._tool_name, capsys, status=1, path="/x.wav")
+        assert out == ["A"]
+        # The cancel command did what it was asked.
+        cli.main([s._tool_name, "cancel", "-j", '{"job_id": "A"}'])
+        assert capsys.readouterr().out.strip() == "A"
 
 
 def test_the_timeout_bounds_only_the_wait_for_job_queued(amt, song, capsys):
@@ -227,10 +259,7 @@ def test_ctrl_c_tells_how_to_cancel_the_job_it_leaves_running(
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli._CpipeClient, "wait_for_job", interrupted)
-    with pytest.raises(SystemExit) as exit_info:
-        transcribe(server.name, capsys, path=song)
-    assert exit_info.value.code == 130
-    err = capsys.readouterr().err
+    _, err = transcribe(server.name, capsys, status=130, path=song)
     job_ids = [line.split()[2] for line in err.splitlines() if "still running" in line]
     assert len(job_ids) == 1
     job_id = job_ids[0]

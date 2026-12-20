@@ -4,7 +4,19 @@ description: "Let Claude Code discover and drive your running tool servers with 
 icon: "sparkles"
 ---
 
-The repository includes a Claude Code skill at `.claude/skills/cpipe/SKILL.md`. It teaches the assistant to use `cpipe` to find live servers, read their descriptions and help, and send commands without leaving the coding session.
+The repository includes a Claude Code skill in `.claude/skills/cpipe/`. It teaches the assistant to use `cpipe` to find live servers, read their descriptions and help, and send commands without leaving the coding session.
+
+The skill is split so that the assistant reads only what a task needs. `SKILL.md` covers what every server shares and says which file to read next:
+
+| File | Covers |
+|---|---|
+| `SKILL.md` | Finding servers, sending a command, what `cpipe` prints, starting and stopping |
+| `stt-batch.md` | Transcribing audio and video files, speaker labels, `render` and `align` |
+| `amt.md` | Audio to MIDI |
+| `jobs.md` | The job queue the two share: `cancel`, `list_jobs`, `get_job` |
+| `tts.md`, `stt.md`, `chat.md` | Speech, live transcription and the LLM |
+| `motion.md` | The `motion` and `ardy` servers |
+| `servers.md` | Server settings, packages and troubleshooting |
 
 ## What it enables
 
@@ -25,17 +37,16 @@ The repository includes a Claude Code skill at `.claude/skills/cpipe/SKILL.md`. 
 
 ## Setup
 
-1. Install named-pipes in a conda environment called `named-pipes`. The skill activates it before running `cpipe`.
+1. Put `cpipe` on your `PATH`, with the extras of the servers you use. The skill calls `cpipe` directly, and falls back to `uv run cpipe` in a checkout of this repository.
 
    ```bash
-   conda create -n named-pipes python=3.12 && conda activate named-pipes
-   pip install -e ".[tts]"
+   uv tool install "named-pipes[tts]"      # or: pip install "named-pipes[tts]"
    ```
 
 2. Open the repository in Claude Code. Project skills in `.claude/skills/` load automatically.
 3. Start a server, for example `cpipe --serve tts`, and ask Claude to use it.
 
-To use the skill in other projects, copy `.claude/skills/cpipe/` into that project's `.claude/skills/`, or into `~/.claude/skills/` to make it available everywhere.
+To use the skill in other projects, copy the whole `.claude/skills/cpipe/` folder into that project's `.claude/skills/`, or into `~/.claude/skills/` to make it available everywhere.
 
 ## Example prompts
 

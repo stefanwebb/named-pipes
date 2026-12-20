@@ -1,106 +1,103 @@
 ---
 name: cpipe
-description: Use cpipe to discover, inspect, and send commands to named-pipe tool servers.
-allowed-tools: [Bash]
+description: Drive the local named-pipe model servers with the cpipe command line - find, start and stop servers and send them commands. Covers transcribing audio and video files to captions (SRT, VTT, Premiere) with speaker labels, timing an existing script against a recording, audio-to-MIDI, text-to-speech, live microphone speech-to-text, and the local LLM. Use when asked to transcribe or caption a file, turn audio into MIDI, speak text aloud, query the local LLM, or see which tool servers are running.
+allowed-tools: [Bash, Read]
 ---
 
-Use `cpipe` to interact with `ToolServer` instances (servers following the `tool-*` pipe naming convention). Always activate the `named-pipes` conda environment first.
+# cpipe
+
+`cpipe` sends one command to a named-pipe tool server and prints the answer, like curl for pipes. Each server is a separate process that holds one model and listens on `/tmp/tool-<name>`.
+
+## Read only the file the task needs
+
+This file covers what every server shares. Each task area has its own file beside this one. Read the one for the task before sending commands, and leave the others unread.
+
+| Task | Read |
+|---|---|
+| Transcribe or caption an audio or video file, label speakers, correct a transcript, time a script you already have | [stt-batch.md](stt-batch.md) |
+| Turn an audio file into MIDI | [amt.md](amt.md) |
+| Cancel a job, list the queue, find a finished job's result | [jobs.md](jobs.md) |
+| Speak text aloud, change or clone a voice | [tts.md](tts.md) |
+| Transcribe the microphone live | [stt.md](stt.md) |
+| Ask the local LLM | [chat.md](chat.md) |
+| Motion models (`motion`, `ardy`) | [motion.md](motion.md) |
+| Start a server with other settings, install its packages, fix a server that will not start or answer | [servers.md](servers.md) |
+
+For a server not listed here, `cpipe <tool> get_description` says when to use it and `cpipe <tool> get_help` prints its full command reference.
+
+## Running cpipe
+
+Call `cpipe` directly when it is on `PATH`. In a checkout of the named-pipes repository, `uv run cpipe ...` runs the checkout's own version with its packages.
+
+## Find servers
 
 ```bash
-conda activate named-pipes
+cpipe --list          # tool pipes in the pipe folder (fast)
+cpipe --pid           # the same, with the PIDs that hold each pipe open (slow)
+cpipe --clear         # delete pipes left behind by a crashed server
 ```
 
-## Discover running servers
+Each takes an optional folder, e.g. `cpipe --list /var/tmp`.
+
+## Send a command
 
 ```bash
-cpipe --list          # list tool pipes (tool-* convention) under /tmp (fast, no process scan)
-cpipe --pid           # same, but also show which PIDs have each pipe open
-cpipe --clear         # delete orphaned tool pipes (no live process) under /tmp
+cpipe <tool> <cmd>                    # cpipe chat ping
+cpipe <tool> <cmd> -j '<json object>' # named fields, merged into the request
+cpipe <tool> <cmd> "<data>"           # one value, sent as the "data" field (-d works too)
 ```
 
-Pass an optional directory to search a different root (e.g. `cpipe --list /var/tmp`).
+`<tool>` is a bare name (`stt-batch` means `/tmp/tool-stt-batch`) or a pipe path. Most commands take named fields, so they need `-j`. Only a command documented as taking `data` (such as `tts speak`) takes the positional form.
 
-## Send commands to a tool server
+Every server answers these:
 
 ```bash
-cpipe <tool> <cmd>
+cpipe <tool> ping                 # pong
+cpipe <tool> get_state            # loading, idle, error, ... (each server has its own busy states)
+cpipe <tool> get_description      # one line: when to use the tool
+cpipe <tool> get_help             # the full reference: every command, field and event
+cpipe <tool> get_config           # the running configuration (backend, model, ...)
+cpipe <tool> list_interfaces      # e.g. ["base", "jobs", "stt-batch"]
+cpipe <tool> get_interface -j '{"name": "stt-batch"}'   # machine-readable schema
+cpipe <tool> stop                 # shut the server down
 ```
 
-`<tool>` is either a bare tool name (e.g. `chat`) — which resolves to `/tmp/tool-chat` — or a full pipe path. `<cmd>` is the command to send.
+## What cpipe prints
 
-### Built-in commands every tool supports
+| Answer | Printed |
+|---|---|
+| No fields | The event's name, e.g. `pong` |
+| One field | The value alone: text as it is, anything else as JSON (`["base", "chat"]`, `true`, `null`) |
+| Several fields | A JSON object |
+| A stream (`chat`) | The chunks as they arrive, then a newline |
+| A job (`transcribe`, `align`) | Nothing until the job ends, then its last event as JSON. See [jobs.md](jobs.md) |
 
-```bash
-cpipe chat ping                 # health check — responds with "pong"
-cpipe chat get_state            # current state (e.g. "running", "loading", "idle")
-cpipe chat get_description      # one-line description of when to use the tool
-cpipe chat get_help             # full help text (the tool's HELP.md): commands, args, events
-cpipe chat get_config           # current configuration (model, voice, pipeline, ...)
-cpipe chat list_interfaces      # interfaces the tool implements, e.g. ["base", "chat"]
-cpipe chat get_interface -j '{"name":"chat"}'   # machine-readable command/event schema
-cpipe chat stop                 # shut the server down gracefully
-```
+The exit status is 0 when the command was answered. It is 1 when the server refused the command, a job failed or was cancelled, the pipe was not found, or nothing answered in time. The server's message is printed on stdout in each case.
 
-Before using an unfamiliar tool, read its `get_help` output — it lists the tool's own commands and the exact JSON fields they take.
-
-Unknown commands reply with `unknown command '<cmd>'`.
-
-### Sending data
-
-```bash
-cpipe tts speak -d "Hello there."                # -d / --data sets the "data" field
-cpipe tts speak "Hello there."                   # positional DATA works too
-cpipe chat chat -j '{"messages":[{"role":"user","content":"Hello"}]}'  # merge extra top-level JSON fields
-```
-
-`DATA` is parsed as JSON if it can be, otherwise sent as a string, and always lands in the `"data"` field. Commands that take named arguments (e.g. `chat` needs `messages`) must use `-j`, which merges a JSON object into the request at the top level.
-
-### Streaming responses
-
-`cpipe` detects streaming automatically. Chunks are printed as they arrive; the command exits after the final `{"done": true}` sentinel.
-
-```bash
-cpipe chat chat -j '{"messages":[{"role":"user","content":"Tell me a joke"}]}'
-```
-
-## Protocol flags
+## Flags
 
 | Flag | Effect |
 |---|---|
-| `--no-subscribe` | Skip the subscribe/unsubscribe handshake entirely |
-| `--tool` / `--basic` | Force the tool protocol or the basic `SUBSCRIBE`/`SUBSCRIBED` protocol (normally chosen from the pipe name) |
-| `-n` / `--no-wait` | Fire-and-forget; do not wait for a response |
-| `-t SECS` / `--timeout SECS` | Response timeout in seconds (default: 5.0) |
-| `-v` / `--verbose` | Print sent messages and status to stderr |
+| `-t SECS` | How long to wait for the answer (default 5). For a job, it bounds only the wait for the job to be queued |
+| `-n` | Send and return without waiting for an answer |
+| `-v` | Show what is sent and, for a job, its progress events, on stderr |
+| `--no-subscribe` | Skip the subscribe handshake (no answers can arrive) |
 
-## Start servers
-
-Servers block their terminal, so run them in the background (or ask the user to start them):
+## Start and stop a server
 
 ```bash
-cpipe --serve chat                                   # LLM on /tmp/tool-chat
-cpipe --serve tts                                    # TTS on /tmp/tool-tts (--tts-model phonon, --no-speakers, ...)
-cpipe --serve stt                                    # STT on /tmp/tool-stt (--asr, --vad, --turn, --denoiser, ...)
-cpipe --tts-models                                   # TTS model catalogue with licences
-cpipe --stt-components                               # STT pipeline components
+cpipe --serve chat|tts|stt|amt|stt-batch
 ```
 
-Model-backed servers load in the background; poll `get_state` (or wait for `idle` / `ready`) before sending work. `cpipe` with no arguments opens an interactive TUI — don't run that from a non-interactive shell.
-
-`cpipe` is one-shot. For continuous streams (e.g. live STT transcripts), write a small `named_pipes.ToolClient` script that stays subscribed.
-
-## Examples
+A server blocks its terminal, so start it in the background and keep its log:
 
 ```bash
-cpipe --list                                         # what's running?
-cpipe chat get_description                           # what does this tool do?
-cpipe chat get_help                                  # full API reference
-cpipe tts text -d "Hello, world"                     # send a text chunk to the TTS server
-cpipe tts flush                                      # drain the TTS buffer
-cpipe tts speak -d "Build finished." -n              # speak a whole sentence
-cpipe tts cancel -n                                  # stop speaking now
-cpipe tts set_voice -j '{"voice":"af_bella"}'        # change voice (see list_voices)
-cpipe --tts-models                                   # TTS models and their licences
-cpipe chat stop                                      # shut down the LLM server
-cpipe --clear                                        # clean up stale pipes after a crash
+cpipe --serve stt-batch > /tmp/stt-batch.log 2>&1 &
 ```
+
+- The model loads after the pipe appears. Poll `cpipe <tool> get_state` until it leaves `loading`. If the load fails, the server stops and its pipe disappears; the log says why.
+- One server per name: starting a name that is already served is refused.
+- Each server holds a model in memory. Start only the ones the task needs, one at a time, and stop the ones you started with `cpipe <tool> stop`.
+- `cpipe` with no arguments opens an interactive dashboard. Do not run it from a non-interactive shell.
+
+Settings, packages and troubleshooting are in [servers.md](servers.md).

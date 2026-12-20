@@ -49,7 +49,8 @@ cpipe kv set -v -j '{"key": "a", "value": "1"}'
 | Response | Printed as |
 |---|---|
 | Event with no fields, e.g. `{"event": "pong"}` | `pong` |
-| Event with one field, e.g. `{"event": "description", "description": "..."}` | The value |
+| Event with one text field, e.g. `{"event": "description", "description": "..."}` | The text, as it is |
+| Event with one field that is not text, e.g. `{"event": "interfaces", "interfaces": ["base", "chat"]}` | The value as JSON: `["base", "chat"]`, `true`, `null` |
 | Event with several fields | The fields as JSON (without `event`) |
 | Streaming (`done: false` … `done: true`) | Chunks printed incrementally; exits after `done: true` |
 
@@ -67,6 +68,16 @@ A server also broadcasts to every subscriber: `state_changed` when it gets busy,
 | Any other command (your own server) | The first event that is not `state_changed`. If only state changes arrive before the timeout, the last one is printed |
 
 An `error` event always ends the wait and is printed; once a job is queued, only that job's `error` does.
+
+### Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | The command was answered |
+| 1 | The server answered with `error` (a refused request, an unknown command, a failed job), a job was cancelled before it finished, the server was not found, or nothing answered in time |
+| 130 | Ctrl-C |
+
+The server's message is printed on stdout either way, so `cpipe amt transcribe -j '...' && next-step` runs the next step only when the job wrote its files.
 
 Ctrl-C while waiting for a queued job exits with status 130 and leaves the job running, printing how to stop it:
 

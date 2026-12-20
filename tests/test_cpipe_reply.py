@@ -134,7 +134,7 @@ def test_a_command_that_sets_a_state_before_answering(server, capsys):
 def test_transcripts_being_broadcast_are_not_the_answer(server, capsys):
     server.start_transcribing()
     for _ in range(5):
-        assert cpipe(server, capsys, "get_stats") == "{'turns': 3}"
+        assert cpipe(server, capsys, "get_stats") == '{"turns": 3}'
 
 
 def test_stop_is_answered_by_the_state_change(server, capsys):
@@ -149,9 +149,58 @@ def test_an_unanswered_command_does_not_wait(server, capsys):
     assert server.texts == ["Hello"]
 
 
-def test_a_failed_command_prints_the_error(server, capsys):
-    out = cpipe(server, capsys, "get_interface", "-j", '{"name": "nope"}')
-    assert out == "unknown interface 'nope'"
+def test_a_failed_command_prints_the_error_and_exits_non_zero(server, capsys):
+    argv = [server._tool_name, "get_interface", "-j", '{"name": "nope"}']
+    assert _exit_status(argv) == 1
+    assert capsys.readouterr().out.strip() == "unknown interface 'nope'"
+
+
+def test_an_unknown_command_exits_non_zero(server, capsys):
+    assert _exit_status([server._tool_name, "nope"]) == 1
+    assert capsys.readouterr().out.strip() == "unknown command 'nope'"
+
+
+def test_a_failed_stream_exits_non_zero(server, capsys):
+    @server.handler("chat")  # the chat server: error, then the sentinel
+    def _(msg, pid):
+        server.send_event("token", pid, text="Par", done=False)
+        server.send_event("error", pid, message="out of memory")
+        server.send_event("token", pid, text="", done=True)
+
+    assert _exit_status([server._tool_name, "chat"]) == 1
+    assert "out of memory" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# An answer with one field: text as it is, anything else as JSON
+# ---------------------------------------------------------------------------
+
+
+def test_a_list_answer_is_json(server, capsys):
+    out = cpipe(server, capsys, "list_interfaces")
+    assert out == '["base"]'
+    assert json.loads(out) == ["base"]
+
+
+def test_an_object_answer_is_json(server, capsys):
+    assert json.loads(cpipe(server, capsys, "get_stats")) == {"turns": 3}
+
+
+def test_true_false_and_none_answers_are_json(server, capsys):
+    @server.handler("is_speaking")
+    def _(msg, pid):
+        server.send_event("is_speaking", pid, speaking=False)
+
+    @server.handler("get_device")
+    def _(msg, pid):
+        server.send_event("device", pid, device=None)
+
+    assert cpipe(server, capsys, "is_speaking") == "false"
+    assert cpipe(server, capsys, "get_device") == "null"
+
+
+def test_a_text_answer_is_not_quoted(server, capsys):
+    assert cpipe(server, capsys, "get_description") == "stub"
 
 
 def test_custom_command_prints_its_answer_not_the_busy_state(server, capsys):
