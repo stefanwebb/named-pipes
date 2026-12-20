@@ -19,6 +19,8 @@ mypy                               # the files listed under [tool.mypy] in pypro
 cpipe --serve chat|tts|stt         # start a bundled server
 cpipe chat ping                    # send one command (like curl for pipes)
 cpipe --list                       # discover running tool-* servers
+cpipe --models                     # the model registry: what each server may load, vetted or not, installed or not
+cpipe --installed                  # the registry's models that are on this machine, with size and location
 cpipe                              # no args: TUI dashboard
 ```
 
@@ -86,7 +88,8 @@ See `named-pipe-tools.md` for the full protocol specification and `docs/` for th
 - `motion/`: the shared `motion` interface: `serving.py` (`add_motion_handlers`, `parse_synthesize` with every refusal, the `MotionBackend` protocol), a stub server (`stub.py`, `launch.py`) and `MotionClient`. `tensors.py`: the tensor codec `ardy` and `motion` share; needs NumPy, so not imported by `named_pipes/__init__.py`.
 - `stt/aec/`: echo cancellation (`STTConfig(aec="kalman")`) — ring reference, GCC-PHAT delay tracking, frequency-domain Kalman filter, residual suppressor. Tests use simulated rooms and a simulated playback process (`tests/_stt_aec_helpers.py`).
 - `app/cli.py`, `app/tui.py`: `cpipe` CLI and Textual TUI.
-- `models.py`, `models.toml`: the model registry, `[server.slot.alias]` entries for every model and STT component a bundled server may load, each Hugging Face repository pinned to a full commit id. A config that names an unlisted model is refused unless it sets `allow_unvetted` (the chat server only warns); download sites pass `models.revision_of(repo)` or `**models.pin(repo)`. An entry's status is derived, never written: `vetted` only while its `vetted` block matches the pinned revision. `tests/test_model_registry.py` covers reading and enforcement and loads no model.
+- `models.py`, `models.toml`: the model registry, `[server.slot.alias]` entries for every model and STT component a bundled server may load, each Hugging Face repository pinned to a full commit id. A config that names an unlisted model is refused unless it sets `allow_unvetted` (the chat server only warns); download sites pass `models.revision_of(repo)` or `**models.pin(repo)`. A `url` entry lists each file under `[[...downloads]]` with its `url`, `sha256` and `path`; components get it with `models.download(path)` and `stt/enhance/_download.fetch`, which checks the SHA-256 on every load. An entry's status is derived, never written: `vetted` only while its `vetted` block matches the pinned revision. `tests/test_model_registry.py` covers reading and enforcement and loads no model.
+- `installed.py`: whether an entry's weights are on this machine (`installed(entry)`), without downloading or importing anything: the Hugging Face cache at the pinned revision for `hub`, the entry's `downloads` under `paths.downloads_dir()` for `url`, package metadata for `package`.
 - `registry.py`: server types, backends and interfaces; `REGISTRY` is built from the model registry.  `utils.py`: FIFO creation and checks, the server lock, `scan_pipes()` (only `tool-*` directly in the pipe directory), `get_pids_for_pipe()`, orphan detection.
 
 #### C# side (`src/MyClientConsole/`)

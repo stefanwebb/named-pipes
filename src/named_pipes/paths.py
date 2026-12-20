@@ -36,6 +36,22 @@ _NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 _PID_SUFFIX_RE = re.compile(r"-\d+\Z")
 
 
+#: Environment variable: the folder for weights this package downloads itself.
+DOWNLOADS_DIR_ENV = "NAMED_PIPES_MODELS"
+
+
+def downloads_dir() -> str:
+    """Where weights that do not come from Hugging Face are downloaded to.
+
+    ``$NAMED_PIPES_MODELS``, else ``~/.cache/named_pipes/models``. Weights
+    from Hugging Face go to its own cache (``named_pipes.installed.hub_cache``).
+    """
+    root = os.environ.get(DOWNLOADS_DIR_ENV)
+    if root:
+        return os.path.expanduser(root)
+    return os.path.join(os.path.expanduser("~"), ".cache", "named_pipes", "models")
+
+
 def pipe_dir() -> str:
     """Directory that holds the pipes, lock files and rings."""
     return os.environ.get(PIPE_DIR_ENV) or DEFAULT_PIPE_DIR

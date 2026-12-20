@@ -671,6 +671,13 @@ def hub_cache() -> Path:
 
 def check_pin(entry: models.Entry) -> list[str]:
     """Confirm the weights in the cache are the pinned revision. What was found."""
+    if entry.source == "url" and entry.downloads:
+        # Each file was checked against its SHA-256 when the server loaded it.
+        return [
+            f"{d.path} is sha256 {d.sha256[:10]}"
+            for d in entry.downloads
+            if d.applies()
+        ]
     if entry.source != "hub":
         return [f"source is {entry.source}: nothing to pin"]
     found = []

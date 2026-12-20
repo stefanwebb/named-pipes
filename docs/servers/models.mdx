@@ -80,7 +80,40 @@ Every Hugging Face repository in the registry is pinned to a full commit id, and
 
 A few loaders take no revision: Dettato, MuScriptor, Pocket TTS, and the Kyutai and Moonshine recognizers. For those the pin records the revision that was vetted, and the vetting run fails if the downloaded weights are not that revision.
 
-Weights that do not come from Hugging Face are marked by `source`: `package` (inside a pip package, pinned by its version), `url` (a file the component downloads from a fixed address) or `external` (another process serves the model).
+Weights that do not come from Hugging Face are marked by `source`:
+
+| `source` | Pinned by |
+|---|---|
+| `url` | Each file's SHA-256. The entry lists every file it downloads, with its address, its checksum and where it is saved. A file is checked every time it is loaded: a download that is another file is deleted and refused, and a copy on disk that is another file is fetched again |
+| `package` | The pip package's version: the weights are inside it |
+| `external` | Nothing: another process serves the model |
+
+```toml
+[[stt.denoiser.ulunas.downloads]]
+url = "https://raw.githubusercontent.com/Xiaobin-Rong/ul-unas/00f7c700.../ulunas_onnx/onnx_models/ulunas_stream_simple.onnx"
+sha256 = "f2e804d54d6a88f4f82f44d86c9f1cf646db2509bfca935cfbfc5fcd8cbfac3b"
+path = "ulunas/ulunas_stream_simple.onnx"
+```
+
+`path` is inside the download folder (`~/.cache/named_pipes/models`). An archive also names `unpacked`, the folder it is unpacked to, and a file for one system only names its `platform` (`Darwin-arm64`). The one `url` entry with no downloads is Moonshine, whose own library fetches its weights: the registry cannot pin those.
+
+A release file the registry does not list (another size of a denoiser, loaded with `allow_unvetted`) still downloads from the component's release page, unchecked.
+
+## Where weights are kept
+
+`cpipe --installed` lists the models that are on this machine, and `cpipe --models` has an `INSTALLED` column. A model's weights are in one of three places, by its `source`:
+
+| `source` | Where | Shared between Python environments |
+|---|---|---|
+| `hub` | The Hugging Face cache: `$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `~/.cache/huggingface/hub` | Yes: one cache per user, whatever the environment |
+| `url` | This package's download folder: `$NAMED_PIPES_MODELS`, else `~/.cache/named_pipes/models`, at the `path` of each of the entry's `downloads` | Yes |
+| `package` | Inside a pip package (`silero-vad`, `ten-vad`, ...) | No: each environment has its own packages |
+
+The Hugging Face cache keeps a repository once per commit, so a hub model counts as installed only when the commit the registry pins is there. Another revision shows as `other rev`: the server would download the pinned one before it could load.
+
+Setting `HF_HOME`, `HF_HUB_CACHE` or `NAMED_PIPES_MODELS` moves a cache for the processes that have the variable. A server started without it looks in the default place, so set it for the server and for `cpipe` alike.
+
+Not everything can be looked up. Moonshine keeps a cache of its own, so it shows as `?`. Some components also keep data they derive from the weights (a converted checkpoint, a cloned voice) under `~/.cache/named_pipes` or `~/.cache/named-pipes`; those are not counted.
 
 ## From a running server
 
@@ -124,6 +157,7 @@ rtf = 0.071
 | `backend`, `backends` | The backends that can load it, where a server has several |
 | `default` | `true` for the entry a config gets when it names none; a list of backends where that holds for some only |
 | `license`, `commercial`, `gated` | The weights' licence, whether commercial use is allowed (`yes`, `no`, `restricted`, `depends`), and whether the repository asks you to accept its terms first |
+| `downloads` | For a `url` source: each file it downloads, as `url`, `sha256` and `path` (see [Pinned revisions](#pinned-revisions)) |
 | `deprecated` | Why not to use it, and what to use instead |
 | `vetted` | The evidence of a vetting run, written by the suite |
 
@@ -172,4 +206,7 @@ models.revision_of("mlx-community/Kokoro-82M-bf16")   # the pinned commit, or No
 | `default(server, slot, backend)` | The entry a config gets when it names no model |
 | `resolve(server, slot, name, backend=, allow_unvetted=)` | The entry a config's model names (an alias, or the model an entry loads); `None` for an unlisted one that is allowed, else `UnlistedModelError` |
 | `revision_of(repo)`, `pin(repo)` | The pinned commit of a repository, alone or as keyword arguments for a download; nothing for an unlisted one |
+| `download(path)`, `downloads_in(folder)` | The file the registry lists for a path in the download folder, with its address and SHA-256; `named_pipes.stt.enhance._download.fetch` downloads and checks it |
 | `record_vetted(path, key, evidence)` | Write a vetting run into a registry file |
+
+`named_pipes.installed.installed(entry)` says whether an entry's weights are on this machine (`state`, `where`, `paths`, `size`), and `hub_cache()` where the Hugging Face cache is.

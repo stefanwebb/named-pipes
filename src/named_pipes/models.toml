@@ -10,6 +10,12 @@
 #   revision    the pinned commit of `model`; a [....repos] table pins any
 #               other repository the entry downloads. Always a full commit id:
 #               a branch or a tag can move.
+#   downloads   for a `url` source, one [[....downloads]] table per file:
+#               `url`, its `sha256` (what is downloaded is checked against
+#               it), and `path`, where it is saved inside the download folder
+#               (~/.cache/named_pipes/models). `unpacked` names the folder an
+#               archive is unpacked to; `platform` limits a file to one
+#               system and machine (Darwin-arm64).
 #   default     true for the entry a config gets when it names none; a list
 #               of backends where that holds for some of them only
 #   deprecated  why not to use it, and what to use instead
@@ -652,6 +658,11 @@ preset = { arch = "gtcrn" }
 description = "GTCRN — 48K params, ~1-7% of a core at 16 kHz."
 caution = "Residual noise fluctuates; with vad='energy' it can stop endpointing — prefer silero/ten VAD or dpdfnet."
 
+[[stt.denoiser.gtcrn.downloads]]
+url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx"
+sha256 = "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534"
+path = "sherpa-speech-enhancement/gtcrn_simple.onnx"
+
 [stt.denoiser.dpdfnet]
 target = "named_pipes.stt.enhance.sherpa:SherpaDenoiser"
 model = "dpdfnet2.onnx"
@@ -661,6 +672,11 @@ runtime = "ONNX Runtime (CPU), sherpa-onnx"
 requires = ["sherpa-onnx"]
 preset = { arch = "dpdfnet" }
 description = "Ceva DPDFNet — DeepFilterNet2 encoder + dual-path RNN; strong at low SNR."
+
+[[stt.denoiser.dpdfnet.downloads]]
+url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/dpdfnet2.onnx"
+sha256 = "ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9"
+path = "sherpa-speech-enhancement/dpdfnet2.onnx"
 
 [stt.denoiser.dpdfnet-lite]
 target = "named_pipes.stt.enhance.sherpa:SherpaDenoiser"
@@ -672,6 +688,11 @@ requires = ["sherpa-onnx"]
 preset = { arch = "dpdfnet" }
 description = "DPDFNet baseline — about half dpdfnet2's cost; weaker only in 0 dB babble."
 
+[[stt.denoiser.dpdfnet-lite.downloads]]
+url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/dpdfnet_baseline.onnx"
+sha256 = "debaf0e8893479fca91b8b4c1eae8db195aa8980ccc9012f5809fde2b738151a"
+path = "sherpa-speech-enhancement/dpdfnet_baseline.onnx"
+
 [stt.denoiser.ulunas]
 target = "named_pipes.stt.enhance.ulunas:ULUNASDenoiser"
 model = "ulunas_stream_simple.onnx"
@@ -681,6 +702,11 @@ runtime = "ONNX Runtime (CPU)"
 requires = ["onnxruntime"]
 description = "UL-UNAS — GTCRN successor, 0.8 MB streaming ONNX, 32 ms delay, RTF 0.04."
 
+[[stt.denoiser.ulunas.downloads]]
+url = "https://raw.githubusercontent.com/Xiaobin-Rong/ul-unas/00f7c700da43d38347f30a6ccebd86fcbc798e07/ulunas_onnx/onnx_models/ulunas_stream_simple.onnx"
+sha256 = "f2e804d54d6a88f4f82f44d86c9f1cf646db2509bfca935cfbfc5fcd8cbfac3b"
+path = "ulunas/ulunas_stream_simple.onnx"
+
 [stt.denoiser.hush]
 target = "named_pipes.stt.enhance.hush:HushDenoiser"
 model = "advanced_dfnet16k_model_best_onnx.tar.gz"
@@ -689,6 +715,17 @@ license = "Apache-2.0"
 runtime = "Rust libweya_nc (CPU)"
 description = "Weya Hush — primary-speaker denoiser, 20 ms delay, RTF 0.02."
 caution = "Downloads a prebuilt native library (SHA-256 pinned, macOS arm64 only; pass lib_path= elsewhere); favours the loudest talker, not an enrolled isolator."
+
+[[stt.denoiser.hush.downloads]]
+url = "https://huggingface.co/weya-ai/hush/resolve/a55d932cbf6344d284ac985f21e7f6e5bc4d38a5/onnx/advanced_dfnet16k_model_best_onnx.tar.gz"
+sha256 = "45632ccaa82b71bb743d6caa7c78e983fe2f2790a3af7f6ec48e6ed7ba085df6"
+path = "hush/advanced_dfnet16k_model_best_onnx.tar.gz"
+
+[[stt.denoiser.hush.downloads]]
+url = "https://raw.githubusercontent.com/pulp-vision/Hush/9f6414e91461a8f4bdf9840c0cdcdcb7da986339/deployment/lib/libweya_nc.dylib"
+sha256 = "4bcd38634000d456ad68db4b6ff97fe4a462542aa65ac5f910fbf374ca33fbaa"
+path = "hush/libweya_nc.dylib"
+platform = "Darwin-arm64"
 
 [stt.denoiser.rnnoise]
 target = "named_pipes.stt.enhance.rnnoise:RNNoiseDenoiser"
@@ -717,6 +754,12 @@ runtime = "ONNX Runtime (CPU), sherpa-onnx"
 requires = ["sherpa-onnx"]
 description = "VoxLock — enrolls the talker from the call itself; 24 ms algorithmic latency."
 caution = "Passes audio through until ~3 s of the target is heard, then one ~0.6-1.1 s stall while it locks on; ~0.5 core per stream (RTF 0.48 on 1 thread). Locks onto whoever talks first — call enroll() if that may be a competitor."
+
+[[stt.isolator.voxlock.downloads]]
+url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/sherpa-onnx-voxlock-int8.tar.bz2"
+sha256 = "bcb947f9e8676d3e963f6048b0088505c84f0843bfdc88cb26dde3264d81570b"
+path = "voxlock/sherpa-onnx-voxlock-int8.tar.bz2"
+unpacked = "voxlock/sherpa-onnx-voxlock-int8"
 
 # ---------------------------------------------------------------------------
 # stt.aec: echo cancellers

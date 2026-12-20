@@ -80,7 +80,13 @@ from pathlib import Path
 
 import numpy as np
 
-from named_pipes.stt.enhance._download import cache_root, download, extract_tar
+from named_pipes import models
+from named_pipes.stt.enhance._download import (
+    cache_root,
+    download,
+    extract_tar,
+    fetch,
+)
 from named_pipes.stt.pipeline.base import (
     SAMPLE_RATE,
     Denoiser,
@@ -280,6 +286,11 @@ class SherpaDenoiser(_SherpaEnhancer, Denoiser):
                 " (or pass a local .onnx path)"
             )
         root = self.cache_dir or cache_root() / "sherpa-speech-enhancement"
+        # A file the model registry lists comes from the address it gives and
+        # is checked against its SHA-256; any other release file is not.
+        listed = models.download(f"sherpa-speech-enhancement/{name}")
+        if listed is not None:
+            return fetch(listed, root / name)
         return download(f"{RELEASE_URL}/{name}", root / name)
 
     def load(self) -> None:
@@ -462,7 +473,13 @@ class SherpaVoxLockIsolator(_SherpaEnhancer, Isolator):
         root = self.cache_dir or cache_root() / "voxlock"
         d = root / dirname
         if not (d / "enroll.onnx").is_file() or not (d / chunk).is_file():
-            tb = download(f"{RELEASE_URL}/{archive}", root / archive)
+            # The registry's address, checked against its SHA-256, if it
+            # lists the bundle.
+            listed = models.download(f"voxlock/{archive}")
+            if listed is not None:
+                tb = fetch(listed, root / archive)
+            else:
+                tb = download(f"{RELEASE_URL}/{archive}", root / archive)
             extract_tar(tb, root)
             tb.unlink(missing_ok=True)
         return str(d / "enroll.onnx"), str(d / chunk)

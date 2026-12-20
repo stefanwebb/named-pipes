@@ -21,7 +21,10 @@ Each server loads only what the model registry lists for it, at a pinned revisio
 ```bash
 cpipe --models                 # every server
 cpipe --models stt-batch       # one server: chat, tts, stt, stt-batch, amt or ardy
+cpipe --installed              # only what is already on this machine, with sizes
 ```
+
+In `cpipe --models`, the `INSTALLED` column says whether the pinned weights are on disk: `yes`, `no`, `other rev` (cached at another revision, so the pinned one is downloaded first), `?` (cannot tell) or `-` (no weights). A model that is not installed downloads when its server first starts, which can take minutes and gigabytes: tell the user before starting one.
 
 | Status | Meaning |
 |---|---|
