@@ -301,7 +301,7 @@ class MLXAudioBackend(STTBatchBackend):
         "Offline recognizers that mlx-audio loads (Qwen3-ASR, Cohere "
         "Transcribe, Granite Speech, VibeVoice-ASR): the file cut at silences."
     )
-    default_model = "mlx-community/Qwen3-ASR-0.6B-4bit"
+    default_model = "mlx-community/cohere-transcribe-2.0-6bit"
 
     def __init__(self, model: str | None, options: dict):
         super().__init__(model, options)

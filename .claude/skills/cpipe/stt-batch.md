@@ -11,9 +11,9 @@ cpipe --serve stt-batch > /tmp/stt-batch.log 2>&1 &
 cpipe stt-batch get_state        # loading, then idle
 ```
 
-- Default backend: `parakeet` on macOS (Apple silicon only), `stub` elsewhere. `--stt-batch-backend stub` gives a model-free server that returns a fixed four-segment conversation, for testing a workflow.
+- Default on macOS (Apple silicon only): Cohere Transcribe 2.0, 6-bit, through the `mlx_audio` backend. Elsewhere: `stub`. `--stt-batch-backend stub` gives a model-free server that returns a fixed four-segment conversation, for testing a workflow.
 - Other models: `cpipe --serve stt-batch --stt-batch-model NAME`, with a name from `cpipe --models stt-batch` (see **Other models** below). Prefer one that is `vetted` and that `cpipe --installed stt-batch` shows.
-- Packages: `pip install "named-pipes[stt-batch]"`. The first Parakeet run downloads about 2.5 GB of weights.
+- Packages: `pip install "named-pipes[stt-batch]"`. The first run of the default model downloads 2.0 GB of weights.
 - Install `ffmpeg` for video and compressed audio. Without it only formats such as WAV, FLAC and Ogg work.
 - A job sent while the model loads is queued behind the load, so there is no need to wait for `idle` first.
 
@@ -26,14 +26,14 @@ cpipe stt-batch transcribe -j '{"path": "/abs/talk.mp4", "language": "en", "outp
 | Field | Meaning |
 |---|---|
 | `path` (required) | The file's absolute path. A relative path is refused |
-| `language` | A code such as `en` or `pt-BR`. Always pass it with Parakeet, which does not detect the language: without it the transcript's language is `null` and Premiere shows an unknown language |
+| `language` | A code such as `en` or `pt-BR`. Always pass it: the default model does not detect the language and assumes English, so a recording in another language is transcribed wrongly without it |
 | `outputs` | Any of `json`, `premiere`, `srt`, `vtt`, `txt`. Default: all. `json` is always written |
 | `out_dir` | An absolute folder for the files. Without it they go under `/tmp/tool-stt-batch.out/<job_id>/`, which the system may clear, so give it for anything worth keeping |
 | `diarize` | `true` to label who speaks when (see below) |
 | `num_speakers` | The number of speakers, if known. Only with `diarize` |
-| `vocabulary` | A list of words and names to expect. Parakeet ignores it, with a warning |
+| `vocabulary` | A list of words and names to expect. The default model and Parakeet ignore it, with a warning; Qwen3-ASR, Granite and VibeVoice use it |
 
-Parakeet languages: `bg`, `cs`, `da`, `de`, `el`, `en`, `es`, `et`, `fi`, `fr`, `hr`, `hu`, `it`, `lt`, `lv`, `mt`, `nl`, `pl`, `pt`, `ro`, `ru`, `sk`, `sl`, `sv`, `uk`. `cpipe stt-batch list_components` lists each backend's languages and capabilities.
+Languages of the default model: `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh`. For others, start the server with another model (see **Other models**): Parakeet covers 25 European languages, Qwen3-ASR 30 languages and dialects. `cpipe stt-batch list_components` lists the loaded backend's languages and capabilities.
 
 `cpipe` waits for the job, however long it takes, then prints its last event:
 
@@ -55,7 +55,7 @@ A job never overwrites a file. If an output already exists the request is refuse
 cpipe stt-batch transcribe -j '{"path": "/abs/talk.mp4", "language": "en", "diarize": true, "num_speakers": 2, "out_dir": "/abs/captions"}'
 ```
 
-Parakeet cannot tell speakers apart, so the server first runs a diarizer (`pyannote`) over the whole file. Expect a wait before the first segment. Speakers come back as `S1`, `S2`, ... in the order they first speak, named `Speaker 1`, `Speaker 2`.
+No listed model tells speakers apart for the server, so it first runs a diarizer (`pyannote`) over the whole file. Expect a wait before the first segment. Speakers come back as `S1`, `S2`, ... in the order they first speak, named `Speaker 1`, `Speaker 2`.
 
 The diarizer needs three things, once:
 
@@ -106,14 +106,15 @@ cpipe stt-batch align -j '{"path": "/abs/talk.mp4", "text_path": "/abs/talk.txt"
 
 ## Other models
 
-`cpipe --models stt-batch` lists what the server may load. Beside Parakeet there are recognizers loaded through mlx-audio:
+`cpipe --models stt-batch` lists what the server may load:
 
 | Name | Size | Notes |
 |---|---|---|
 | `qwen3-asr-0.6b`, `qwen3-asr-1.7b` | 0.7, 1.5 GB | 30 languages; detects the language; takes `vocabulary` |
-| `cohere-transcribe-2-6bit`, `-8bit` | 2.0, 2.4 GB | 14 languages; does not detect the language, so pass `language` (English is assumed) |
+| `cohere-transcribe-2-6bit` (the default), `-8bit` | 2.0, 2.4 GB | 14 languages; does not detect the language, so pass `language` (English is assumed) |
 | `granite-speech-5-2b-4bit` | 2.4 GB | English, French, German, Spanish, Portuguese, Japanese; pass `language` for anything but English; takes `vocabulary` |
 | `vibevoice-asr` | 5.3 GB | Large: ask the user before starting it |
+| `parakeet-v3` | 2.5 GB | NVIDIA Parakeet: 25 European languages; gives word confidences; needs `parakeet-mlx` |
 
 ```bash
 cpipe --serve stt-batch --stt-batch-model qwen3-asr-0.6b > /tmp/stt-batch.log 2>&1 &

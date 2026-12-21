@@ -844,42 +844,58 @@ caution = "Non-commercial licence (CC-BY-NC-4.0). ~2.5 GB peak RSS; ~40 ms per s
 # The aligner of the `align` command is one of [stt.aligner.*] above.
 # ---------------------------------------------------------------------------
 
-[stt-batch.model.parakeet-v3]
-model = "mlx-community/parakeet-tdt-0.6b-v3"
+# Recognizers that mlx-audio loads (backend mlx_audio, the server's default
+# on macOS). Cohere Transcribe, the default model, times its own words; the
+# server times the others' with the forced aligner.
+
+[stt-batch.model.cohere-transcribe-2-6bit]
+model = "mlx-community/cohere-transcribe-2.0-6bit"
 source = "hub"
-revision = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
-backend = "parakeet"
-license = "CC-BY-4.0"
+revision = "5084d9c8cb806833dbd92568fb333dfb12a4c49a"
+backend = "mlx_audio"
+license = "Apache-2.0"
 commercial = "yes"
 platforms = ["Darwin"]
-languages = "25 European"
-description = "NVIDIA Parakeet TDT 0.6B v3 on MLX (credit NVIDIA)."
+languages = "ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh"
+runtime = "MLX (Metal GPU), mlx-audio"
+description = "Cohere Transcribe 2.0, 6-bit (2.0 GB): times its own words."
+caution = "Does not detect the language: pass it, or English is assumed."
 default = true
 
-[stt-batch.model.parakeet-v3.vetted]
-revision = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
-date = "2026-12-19"
-version = "0.10.0-31-g0116907"
+[stt-batch.model.cohere-transcribe-2-6bit.vetted]
+revision = "5084d9c8cb806833dbd92568fb333dfb12a4c49a"
+date = "2026-12-20"
+version = "0.10.0-33-g506d179"
 machine = "Apple M5, 16 GB, macOS 27.2.1"
 check = "transcribe the reference clip: words, word timings and captions"
 wer = 0.0
-rtf = 0.071
-load_s = 0.5
-peak_rss_gb = 0.84
+rtf = 0.038
+load_s = 1.0
+peak_rss_gb = 2.17
 
-[stt-batch.model.parakeet-v2]
-model = "mlx-community/parakeet-tdt-0.6b-v2"
+[stt-batch.model.cohere-transcribe-2-8bit]
+model = "mlx-community/cohere-transcribe-2.0-8bit"
 source = "hub"
-revision = "8ae155301e23d820d82aa60d24817c900e69e487"
-backend = "parakeet"
-license = "CC-BY-4.0"
+revision = "062c60e1cbad7fdb2591235b569fb8ba6b709f8b"
+backend = "mlx_audio"
+license = "Apache-2.0"
 commercial = "yes"
 platforms = ["Darwin"]
-languages = "English"
-description = "NVIDIA Parakeet TDT 0.6B v2 on MLX, English only (credit NVIDIA)."
+languages = "ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh"
+runtime = "MLX (Metal GPU), mlx-audio"
+description = "Cohere Transcribe 2.0, 8-bit (2.4 GB): times its own words."
+caution = "Does not detect the language: pass it, or English is assumed."
 
-# Recognizers that mlx-audio loads (backend mlx_audio). Cohere Transcribe times
-# its own words; the server times the others' with the forced aligner.
+[stt-batch.model.cohere-transcribe-2-8bit.vetted]
+revision = "062c60e1cbad7fdb2591235b569fb8ba6b709f8b"
+date = "2026-12-20"
+version = "0.10.0-33-g506d179"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "transcribe the reference clip: words, word timings and captions"
+wer = 0.0
+rtf = 0.086
+load_s = 110.5
+peak_rss_gb = 1.58
 
 [stt-batch.model."qwen3-asr-0.6b"]
 model = "mlx-community/Qwen3-ASR-0.6B-4bit"
@@ -892,7 +908,6 @@ platforms = ["Darwin"]
 languages = "30 languages and dialects; detects the language"
 runtime = "MLX (Metal GPU), mlx-audio"
 description = "Qwen3-ASR 0.6B, 4-bit (0.7 GB): takes a vocabulary."
-default = true
 
 [stt-batch.model."qwen3-asr-0.6b".vetted]
 revision = "313d850181767edf09f00a9c289becca70e58cd0"
@@ -927,54 +942,6 @@ wer = 0.0
 rtf = 0.312
 load_s = 73.3
 peak_rss_gb = 2.08
-
-[stt-batch.model.cohere-transcribe-2-8bit]
-model = "mlx-community/cohere-transcribe-2.0-8bit"
-source = "hub"
-revision = "062c60e1cbad7fdb2591235b569fb8ba6b709f8b"
-backend = "mlx_audio"
-license = "Apache-2.0"
-commercial = "yes"
-platforms = ["Darwin"]
-languages = "ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh"
-runtime = "MLX (Metal GPU), mlx-audio"
-description = "Cohere Transcribe 2.0, 8-bit (2.4 GB): times its own words."
-caution = "Does not detect the language: pass it, or English is assumed."
-
-[stt-batch.model.cohere-transcribe-2-8bit.vetted]
-revision = "062c60e1cbad7fdb2591235b569fb8ba6b709f8b"
-date = "2026-12-20"
-version = "0.10.0-33-g506d179"
-machine = "Apple M5, 16 GB, macOS 27.2.1"
-check = "transcribe the reference clip: words, word timings and captions"
-wer = 0.0
-rtf = 0.086
-load_s = 110.5
-peak_rss_gb = 1.58
-
-[stt-batch.model.cohere-transcribe-2-6bit]
-model = "mlx-community/cohere-transcribe-2.0-6bit"
-source = "hub"
-revision = "5084d9c8cb806833dbd92568fb333dfb12a4c49a"
-backend = "mlx_audio"
-license = "Apache-2.0"
-commercial = "yes"
-platforms = ["Darwin"]
-languages = "ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh"
-runtime = "MLX (Metal GPU), mlx-audio"
-description = "Cohere Transcribe 2.0, 6-bit (2.0 GB): times its own words."
-caution = "Does not detect the language: pass it, or English is assumed."
-
-[stt-batch.model.cohere-transcribe-2-6bit.vetted]
-revision = "5084d9c8cb806833dbd92568fb333dfb12a4c49a"
-date = "2026-12-20"
-version = "0.10.0-33-g506d179"
-machine = "Apple M5, 16 GB, macOS 27.2.1"
-check = "transcribe the reference clip: words, word timings and captions"
-wer = 0.0
-rtf = 0.038
-load_s = 1.0
-peak_rss_gb = 2.17
 
 # IBM Granite Speech 5.0 2B. Its repository holds five builds, each in a
 # folder; only the 4-bit one is listed (the smallest and fastest, with the
@@ -1028,6 +995,42 @@ wer = 0.0
 rtf = 0.819
 load_s = 3.7
 peak_rss_gb = 3.89
+
+# NVIDIA Parakeet, through parakeet-mlx (backend parakeet).
+
+[stt-batch.model.parakeet-v3]
+model = "mlx-community/parakeet-tdt-0.6b-v3"
+source = "hub"
+revision = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
+backend = "parakeet"
+license = "CC-BY-4.0"
+commercial = "yes"
+platforms = ["Darwin"]
+languages = "25 European"
+description = "NVIDIA Parakeet TDT 0.6B v3 on MLX (credit NVIDIA)."
+default = true
+
+[stt-batch.model.parakeet-v3.vetted]
+revision = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
+date = "2026-12-19"
+version = "0.10.0-31-g0116907"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "transcribe the reference clip: words, word timings and captions"
+wer = 0.0
+rtf = 0.071
+load_s = 0.5
+peak_rss_gb = 0.84
+
+[stt-batch.model.parakeet-v2]
+model = "mlx-community/parakeet-tdt-0.6b-v2"
+source = "hub"
+revision = "8ae155301e23d820d82aa60d24817c900e69e487"
+backend = "parakeet"
+license = "CC-BY-4.0"
+commercial = "yes"
+platforms = ["Darwin"]
+languages = "English"
+description = "NVIDIA Parakeet TDT 0.6B v2 on MLX, English only (credit NVIDIA)."
 
 [stt-batch.model.stub]
 source = "none"
