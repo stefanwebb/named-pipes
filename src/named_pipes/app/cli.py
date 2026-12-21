@@ -783,10 +783,10 @@ Examples:
   cpipe amt list_jobs                          list queued, running and finished jobs
   cpipe amt get_job -j '{"job_id": "ID"}'      one job: its state, files and result
   cpipe --serve stt-batch                      start the file transcription server
+                                               (Cohere Transcribe on macOS, stub elsewhere)
   cpipe --serve stt-batch --stt-batch-model qwen3-asr-0.6b
                                                ... with another listed model
                                                (see --models stt-batch)
-                                               (Parakeet on macOS, stub elsewhere)
   cpipe stt-batch transcribe -j '{"path": "/abs/talk.mp4", "outputs": ["premiere", "srt"]}'
                                                transcribe a file; waits, prints job_done
                                                (files.json, files.premiere, files.srt)
@@ -961,7 +961,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help=(
             "with --serve stt-batch: transcription backend: parakeet, mlx_audio "
-            "or stub (default: parakeet on macOS, stub elsewhere)"
+            "or stub (default: mlx_audio on macOS, stub elsewhere)"
         ),
     )
     serve.add_argument(

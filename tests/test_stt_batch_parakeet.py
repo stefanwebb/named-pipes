@@ -283,11 +283,12 @@ def test_options_are_checked():
         ParakeetBackend(None, {"max_piece_s": 0})
 
 
-def test_default_backend_is_parakeet_on_macos_and_stub_elsewhere(monkeypatch):
+def test_parakeet_is_chosen_by_name_not_by_default(monkeypatch):
+    # The server's default on macOS is the mlx_audio backend.
     monkeypatch.setattr(sys, "platform", "darwin")
-    assert STTBatchConfig().backend == "parakeet"
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert STTBatchConfig().backend == "stub"
+    assert STTBatchConfig().backend != "parakeet"
+    by_name = STTBatchConfig(backend="parakeet")
+    assert by_name.registry_entries()["model"].alias == "parakeet-v3"
 
 
 def test_backend_imports_no_mlx():

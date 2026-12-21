@@ -364,11 +364,23 @@ def refused(make) -> str:
     return str(info.value)
 
 
+def test_cohere_transcribe_is_the_servers_default_on_macos(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    config = STTBatchConfig()
+    assert config.backend == "mlx_audio" and config.model is None
+    assert config.registry_entries()["model"].alias == "cohere-transcribe-2-6bit"
+    assert mb.MLXAudioBackend(None, {}).model == COHERE
+    # ... and the first stt-batch model the registry lists.
+    assert models.entries("stt-batch", "model")[0].alias == "cohere-transcribe-2-6bit"
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert STTBatchConfig().backend == "stub"
+
+
 def test_the_backends_default_and_its_listed_models():
     config = STTBatchConfig(backend="mlx_audio")
-    assert config.registry_entries()["model"].alias == "qwen3-asr-0.6b"
-    by_alias = STTBatchConfig(backend="mlx_audio", model="cohere-transcribe-2-6bit")
-    assert by_alias.model == COHERE
+    assert config.registry_entries()["model"].alias == "cohere-transcribe-2-6bit"
+    by_alias = STTBatchConfig(backend="mlx_audio", model="qwen3-asr-0.6b")
+    assert by_alias.model == QWEN
     assert "backend mlx_audio" in refused(
         lambda: STTBatchConfig(backend="mlx_audio", model="someone/other-asr")
     )

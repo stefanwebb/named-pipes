@@ -284,11 +284,14 @@ def transcribe(folder: Path, clip: Path, model: models.Entry | None = None) -> d
     when it is used to judge something else.
     """
     if model is None:
-        model = models.default("stt-batch", "model", "parakeet")
+        from named_pipes.stt_batch import STTBatchConfig
+
+        # The server's own default on this machine.
+        model = STTBatchConfig().registry_entries()["model"]
         if model is None or model.status != "vetted":
             raise Failed(
-                "reading speech back needs a vetted stt-batch model; vet "
-                "stt-batch.model.parakeet-v3 first"
+                "reading speech back needs the stt-batch server's default "
+                f"model to be vetted; vet {model.key if model else 'it'} first"
             )
     out = folder / f"out-{model.alias}"
     server = Server(

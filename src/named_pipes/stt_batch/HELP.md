@@ -32,7 +32,7 @@ Pipe: `/tmp/tool-stt-batch`
 ```
 
 - `path` (required): the file's **absolute** path. The server's working directory is not the client's, so a relative path is refused, never resolved.
-- `language` (optional): a code such as `en` or `pt-BR`. It must be one the backend lists in `list_components`, or a regional form of one (`en-GB` for `en`); an empty list means any. Default: the backend detects it.
+- `language` (optional): a code such as `en` or `pt-BR`. It must be one the backend lists in `list_components`, or a regional form of one (`en-GB` for `en`); an empty list means any. Default: the backend detects it if it can (`language_detection` in `list_components`). The default model, Cohere Transcribe, cannot: it assumes English, so pass `language` for anything else.
 - `diarize` (optional, default `false`): label who speaks when. A backend without diarization (such as `parakeet`) uses the server's diarizer first (see **Speaker labels**); refused only when that diarizer is not installed.
 - `num_speakers` (optional): a whole number of speakers, at least 1, if known; passed to the diarizer. Ignored, with a warning, without `diarize: true`.
 - `vocabulary` (optional): a list of words and names to expect. Ignored, with a warning, by a backend that takes no vocabulary. An empty list is the same as none.
@@ -173,11 +173,11 @@ Config (`STTBatchConfig`): `diarizer` (`pyannote`, the default, or `stub`) and `
 
 ## Backends
 
-The `backend` default is `parakeet` on macOS, `stub` elsewhere. `mlx_audio` loads the other listed models.
+The `backend` default is `mlx_audio` on macOS, with Cohere Transcribe 2.0 (`cohere-transcribe-2-6bit`) as its model, and `stub` elsewhere.
 
 ### `parakeet`
 
-NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx`, the default on macOS. It needs macOS on Apple silicon; install it with `pip install "named-pipes[stt-batch]"`. The first run downloads the weights (~2.5 GB) from Hugging Face (`mlx-community/parakeet-tdt-0.6b-v3`; `model` may name the other listed model, the English-only `parakeet-v2`, `mlx-community/parakeet-tdt-0.6b-v2`; any other parakeet-mlx model needs `allow_unvetted`).
+NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx`: `cpipe --serve stt-batch --stt-batch-model parakeet-v3`. It needs macOS on Apple silicon; install it with `pip install "named-pipes[stt-batch]"`. The first run downloads the weights (~2.5 GB) from Hugging Face (`mlx-community/parakeet-tdt-0.6b-v3`; `model` may name the other listed model, the English-only `parakeet-v2`, `mlx-community/parakeet-tdt-0.6b-v2`; any other parakeet-mlx model needs `allow_unvetted`).
 
 The file is cut at silences into pieces of at most 120 s; each piece with speech gets one offline pass, and pieces with no speech are skipped. A piece the model fails on is reported in `result.failed` and the job goes on. Times count from the start of the file. Every word has a confidence (the geometric mean of its tokens' confidences). It has no diarization of its own (with `diarize: true` the server's diarizer labels speakers, see **Speaker labels**) and takes no vocabulary.
 
@@ -193,7 +193,7 @@ Options, in `backend_kwargs`:
 
 ### `mlx_audio`
 
-Offline recognizers that [mlx-audio](https://github.com/Blaizzy/mlx-audio) loads, on macOS with Apple silicon: `pip install "named-pipes[stt-batch]"`. Choose the model by its name in the model registry (`cpipe --models stt-batch`):
+The default on macOS: offline recognizers that [mlx-audio](https://github.com/Blaizzy/mlx-audio) loads, on Apple silicon: `pip install "named-pipes[stt-batch]"`. With no model named it loads Cohere Transcribe 2.0, 6-bit, whose weights (2.0 GB) download from Hugging Face on the first run. Choose another by its name in the model registry (`cpipe --models stt-batch`):
 
 ```bash
 cpipe --serve stt-batch --stt-batch-model qwen3-asr-0.6b
@@ -201,8 +201,8 @@ cpipe --serve stt-batch --stt-batch-model qwen3-asr-0.6b
 
 | Model | Size | Word times | Language | Vocabulary |
 |---|---|---|---|---|
-| `qwen3-asr-0.6b` (the backend's default), `qwen3-asr-1.7b` | 0.7 GB, 1.5 GB | From the aligner | Detected, or as given; 30 languages and dialects | Yes |
-| `cohere-transcribe-2-6bit`, `cohere-transcribe-2-8bit` | 2.0 GB, 2.4 GB | Its own | Not detected: pass `language`, or English is assumed. `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh` | No |
+| `cohere-transcribe-2-6bit` (the default), `cohere-transcribe-2-8bit` | 2.0 GB, 2.4 GB | Its own | Not detected: pass `language`, or English is assumed. `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh` | No |
+| `qwen3-asr-0.6b`, `qwen3-asr-1.7b` | 0.7 GB, 1.5 GB | From the aligner | Detected, or as given; 30 languages and dialects | Yes |
 | `granite-speech-5-2b-4bit` | 2.4 GB | From the aligner | Not detected: pass `language` for anything but English. `en`, `fr`, `de`, `es`, `pt`, `ja` | Yes |
 | `vibevoice-asr` | 5.3 GB | From the aligner | Not detected, and not taken | Yes |
 

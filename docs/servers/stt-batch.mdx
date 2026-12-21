@@ -6,7 +6,7 @@ icon: "file-audio"
 
 `STTBatchServer` transcribes recordings: a client sends the absolute path of an audio or video file, and the server queues a job, answers at once, then streams the transcript's segments to that client alone, writes the transcript files and says where. Jobs run one at a time, in the order they arrive. It is a separate server from the live [`stt`](/servers/stt) server, so an hour-long file never holds up dictation.
 
-The files are our own `json` (everything; every other format is rendered from it), an Adobe Premiere Pro static transcript (`premiere`), `srt` and `vtt` captions, and plain text (`txt`). On macOS the default backend is [`parakeet`](#parakeet), NVIDIA Parakeet TDT 0.6B v3 on Apple silicon. Elsewhere it is `stub`, which returns a fixed transcript without a model, so you can build and test a client.
+The files are our own `json` (everything; every other format is rendered from it), an Adobe Premiere Pro static transcript (`premiere`), `srt` and `vtt` captions, and plain text (`txt`). On macOS the default backend is [`mlx_audio`](#mlx_audio) with Cohere Transcribe 2.0, on Apple silicon. Elsewhere it is `stub`, which returns a fixed transcript without a model, so you can build and test a client.
 
 <CodeGroup>
 ```bash cpipe
@@ -37,7 +37,7 @@ with STTBatchServer(STTBatchConfig(out_dir="/abs/captions")) as server:
   Absolute path of the audio or video file. A relative path is refused: the server's working directory is not the client's.
 </ParamField>
 <ParamField body="language" type="str">
-  A code such as `en` or `pt-BR`. It must be one the backend lists in `list_components`, or a regional form of one (`en-GB` for `en`). Default: the backend detects it.
+  A code such as `en` or `pt-BR`. It must be one the backend lists in `list_components`, or a regional form of one (`en-GB` for `en`). Default: the backend detects it if it can. The default model, Cohere Transcribe, cannot: it assumes English, so pass `language` for anything else.
 </ParamField>
 <ParamField body="diarize" type="bool" default="false">
   Label who speaks when. A backend without diarization, such as `parakeet`, uses the server's [diarizer](#speaker-labels) first; the request is refused only when that diarizer is not installed.
@@ -173,11 +173,11 @@ For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `t
 <ParamField body="name" type="str" default="stt-batch">
   Tool name. The pipe is `/tmp/tool-NAME`.
 </ParamField>
-<ParamField body="backend" type="str" default="parakeet on macOS, stub elsewhere">
+<ParamField body="backend" type="str" default="mlx_audio on macOS, stub elsewhere">
   Recognition backend: `parakeet`, `mlx_audio` or `stub`. `cpipe --serve stt-batch --stt-batch-backend NAME` sets it.
 </ParamField>
 <ParamField body="model" type="str | None" default="None">
-  The model, by its name in the [model registry](/servers/models) (`qwen3-asr-0.6b`) or its repository; `None` for the backend's default. `cpipe --serve stt-batch --stt-batch-model NAME` sets it, and picks the backend that loads it.
+  The model, by its name in the [model registry](/servers/models) (`qwen3-asr-0.6b`) or its repository; `None` for the backend's default, which for `mlx_audio` is `cohere-transcribe-2-6bit`. `cpipe --serve stt-batch --stt-batch-model NAME` sets it, and picks the backend that loads it.
 </ParamField>
 <ParamField body="backend_kwargs" type="dict" default="{}">
   Options for the backend.
@@ -208,13 +208,13 @@ For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `t
 
 | Backend | Licence | Notes |
 |---|---|---|
-| `parakeet` | CC-BY-4.0 weights (credit NVIDIA); parakeet-mlx Apache-2.0 | The default on macOS. NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx`, on Apple silicon only. 25 European languages, word confidences, no vocabulary; no diarization of its own, so the [diarizer](#speaker-labels) labels speakers |
-| `mlx_audio` | The model's own (Apache-2.0 or MIT for the listed ones); mlx-audio MIT | Offline recognizers that mlx-audio loads, on Apple silicon: Qwen3-ASR, Cohere Transcribe 2.0, IBM Granite Speech 5.0 and VibeVoice-ASR. Cohere times its own words; the server's forced aligner times the others'. Vocabulary for all but Cohere; no confidences; no diarization of its own |
+| `mlx_audio` | The model's own (Apache-2.0 or MIT for the listed ones); mlx-audio MIT | The default on macOS. Offline recognizers that mlx-audio loads, on Apple silicon: Cohere Transcribe 2.0 (its default model), Qwen3-ASR, IBM Granite Speech 5.0 and VibeVoice-ASR. Cohere times its own words; the server's forced aligner times the others'. Vocabulary for all but Cohere; no confidences; no diarization of its own |
+| `parakeet` | CC-BY-4.0 weights (credit NVIDIA); parakeet-mlx Apache-2.0 | NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx`, on Apple silicon only. 25 European languages, word confidences, no vocabulary; no diarization of its own, so the [diarizer](#speaker-labels) labels speakers |
 | `stub` | Apache-2.0 | The default off macOS. For tests and client development. Ignores the audio (which is still decoded) and returns a fixed 6 s conversation, four segments with two speakers, scaled to fit a shorter file. Declares every capability and the languages `en`, `de`, `fr` and `es` |
 
 ### `mlx_audio`
 
-Offline recognizers that [mlx-audio](https://github.com/Blaizzy/mlx-audio) loads, on macOS with Apple silicon. Choose the model by its name in the [model registry](/servers/models):
+The default on macOS: offline recognizers that [mlx-audio](https://github.com/Blaizzy/mlx-audio) loads, on Apple silicon. `pip install "named-pipes[stt-batch]"` installs it. With no model named it loads Cohere Transcribe 2.0, 6-bit, whose weights (2.0 GB) download from Hugging Face on the first run. Choose another by its name in the [model registry](/servers/models):
 
 ```bash
 cpipe --models stt-batch                                    # what is listed, vetted or not, installed or not
@@ -223,8 +223,8 @@ cpipe --serve stt-batch --stt-batch-model qwen3-asr-0.6b
 
 | Model | Size | Word times | Language | Vocabulary |
 |---|---|---|---|---|
-| `qwen3-asr-0.6b` (the backend's default), `qwen3-asr-1.7b` | 0.7 GB, 1.5 GB | From the aligner | Detected, or as given; 30 languages and dialects | Yes |
-| `cohere-transcribe-2-6bit`, `cohere-transcribe-2-8bit` | 2.0 GB, 2.4 GB | Its own | Not detected: pass `language`, or English is assumed. 14 languages | No |
+| `cohere-transcribe-2-6bit` (the default), `cohere-transcribe-2-8bit` | 2.0 GB, 2.4 GB | Its own | Not detected: pass `language`, or English is assumed. 14 languages | No |
+| `qwen3-asr-0.6b`, `qwen3-asr-1.7b` | 0.7 GB, 1.5 GB | From the aligner | Detected, or as given; 30 languages and dialects | Yes |
 | `granite-speech-5-2b-4bit` | 2.4 GB | From the aligner | Not detected: pass `language` for anything but English. English, French, German, Spanish, Portuguese, Japanese | Yes |
 | `vibevoice-asr` | 5.3 GB | From the aligner | Not detected, and not taken | Yes |
 
@@ -244,7 +244,7 @@ Streaming recognizers are refused. stt-batch runs offline models only: a model t
 
 ### `parakeet`
 
-`pip install "named-pipes[stt-batch]"` installs it; it needs macOS on Apple silicon, and the load fails with a clear message anywhere else. The first run downloads the weights, about 2.5 GB, from Hugging Face (`mlx-community/parakeet-tdt-0.6b-v3`). `model` may name another parakeet-mlx model, such as the English-only `mlx-community/parakeet-tdt-0.6b-v2`.
+`cpipe --serve stt-batch --stt-batch-model parakeet-v3` starts it. `pip install "named-pipes[stt-batch]"` installs it; it needs macOS on Apple silicon, and the load fails with a clear message anywhere else. The first run downloads the weights, about 2.5 GB, from Hugging Face (`mlx-community/parakeet-tdt-0.6b-v3`). `model` may name another parakeet-mlx model, such as the English-only `mlx-community/parakeet-tdt-0.6b-v2`.
 
 The file is cut at silences into pieces of at most 120 s. Each piece with speech gets one offline pass; pieces with no speech are skipped, and a piece the model fails on goes into `result.failed` while the job goes on. Every word's confidence is the geometric mean of its tokens' confidences.
 

@@ -63,7 +63,7 @@ If the server's packages aren't installed, it names the extra to install (for ex
   </Tab>
 </Tabs>
 
-<ParamField query="--stt-batch-backend" type="NAME">With `--serve stt-batch`: `parakeet` (the default on macOS), `mlx_audio` or `stub`.</ParamField>
+<ParamField query="--stt-batch-backend" type="NAME">With `--serve stt-batch`: `mlx_audio` (the default on macOS, with Cohere Transcribe 2.0), `parakeet` or `stub`.</ParamField>
 <ParamField query="--stt-batch-model" type="NAME">With `--serve stt-batch`: the model, by its name in the [model registry](/servers/models) or its repository. The backend that loads it is chosen for it.</ParamField>
 <ParamField query="--stt-batch-json" type="JSON">With `--serve stt-batch`: any other `STTBatchConfig` fields, as a JSON object, for example `'{"aligner": "mms", "out_dir": "/abs/captions"}'`.</ParamField>
 <ParamField query="--amt-backend" type="NAME">With `--serve amt`: `dettato` (the default), `muscriptor` or `stub`.</ParamField>

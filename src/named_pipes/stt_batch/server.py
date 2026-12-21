@@ -112,8 +112,8 @@ class STTBatchState(Enum):
 
 
 def _default_backend() -> str:
-    """Parakeet on macOS, the stub elsewhere."""
-    return "parakeet" if sys.platform == "darwin" else "stub"
+    """mlx_audio on macOS (its default model is Cohere Transcribe), the stub elsewhere."""
+    return "mlx_audio" if sys.platform == "darwin" else "stub"
 
 
 class STTBatchConfig(BaseModel):

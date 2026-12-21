@@ -12,9 +12,10 @@ python vetting/vet.py tts.model.kokoro             # run the check and print the
 python vetting/vet.py tts.model.kokoro --write     # ... and record a passing run in models.toml
 ```
 
-Use an environment that has the server's packages. In a checkout, `uv run` has the chat, TTS and STT servers; add the others for the run:
+Use an environment that has the server's packages. In a checkout, `uv run` has the chat, TTS and STT servers, and mlx-audio, which the stt-batch server's default model needs; add the others for the run:
 
 ```bash
+uv run python vetting/vet.py stt-batch.model.cohere-transcribe-2-6bit --write
 uv run --with parakeet-mlx python vetting/vet.py stt-batch.model.parakeet-v3 --write
 ```
 
@@ -37,14 +38,14 @@ Every run confirms that the weights in the Hugging Face cache are the revision t
 | Entry | Check | Bar |
 |---|---|---|
 | `stt-batch.model.*` | Transcribe the reference clip through the `stt-batch` server | Word error rate at most 0.15; every word timed, inside the file and in order; captions written |
-| `tts.model.*` | Speak a sentence with speakers off, then transcribe the audio with the vetted `stt-batch` model | Plausible length, not silent, no clipping; read back with word error rate at most 0.15 |
+| `tts.model.*` | Speak a sentence with speakers off, then transcribe the audio with the `stt-batch` server's default model, which must be vetted | Plausible length, not silent, no clipping; read back with word error rate at most 0.15 |
 | `stt.aligner.*` | Time the reference text against the clip with `stt-batch`'s `align` | The words are the text's; times in order and spanning the clip; the pause between the sentences found to within a second |
 | `stt.asr.*`, `stt.vad.*`, `stt.turn.*`, `stt.denoiser.*`, `stt.isolator.*` | Stream the clip through the voice pipeline (`named_pipes.stt.bench`) with the component in it | Word error rate at most 0.15; two turns for the two sentences |
 | `chat.model.*` | Ask one question, blocking and streamed | Both answers are right |
 
 There is no check yet for `amt`, `ardy`, the `stt-batch` diarizer or the echo canceller. Those entries stay `experimental` until one is written.
 
-A check that judges one model with another uses only a vetted one. The TTS check needs a vetted `stt-batch` model, and a pipeline check runs the component beside the default of each other kind if that is vetted, else beside one with no weights (the energy VAD, silence endpointing). So vet in this order on a new machine: `stt-batch.model.parakeet-v3`, `stt.asr.voxtral`, `stt.vad.silero`, then anything else.
+A check that judges one model with another uses only a vetted one. The TTS check needs a vetted `stt-batch` model, and a pipeline check runs the component beside the default of each other kind if that is vetted, else beside one with no weights (the energy VAD, silence endpointing). So vet in this order on a new machine: `stt-batch.model.cohere-transcribe-2-6bit` (the stt-batch server's default, which reads speech back for the TTS check), `stt.asr.voxtral`, `stt.vad.silero`, then anything else.
 
 ## The reference clip
 
