@@ -463,6 +463,8 @@ _EXTRA_MODULES: dict[str, dict[str, tuple[str, ...]]] = {
             "soundfile",
             "parakeet_mlx",
             "mlx",
+            "mlx_audio",
+            "huggingface_hub",
             "silero_vad",
             "onnxruntime",
         )

@@ -47,6 +47,9 @@ class Capabilities:
     vocabulary: bool = False
     confidence: bool = False
     language_detection: bool = False
+    #: The backend times every word itself. Without it, a segment may come
+    #: with no words, and the server times them with the forced aligner.
+    word_times: bool = True
 
 
 @dataclass(frozen=True)
@@ -63,6 +66,8 @@ class Segment:
     start: float
     end: float
     text: str
+    #: Every word of ``text`` with its times. Empty only from a backend
+    #: without the ``word_times`` capability: the server then times the words.
     words: list[Word]
     #: The backend's own label; the server maps labels to ``S1``, ``S2``, ...
     speaker: str | None = None
@@ -183,7 +188,8 @@ class StubBackend(STTBatchBackend):
     - ``step_delay_s``: seconds to wait between segments (default 0).
     - ``fail_load``: if set, :meth:`load` raises ``RuntimeError`` with it.
     - ``capabilities``: overrides of single capabilities, e.g.
-      ``{"diarization": False}``.
+      ``{"diarization": False}``. With ``{"word_times": False}`` its
+      segments come without words, for the server's aligner to time.
     - ``fail_span``: report the second segment's span as failed.
     - ``no_speech``: send nothing, as for a silent file.
     - ``fail_all``: report every span as failed.
@@ -249,7 +255,9 @@ class StubBackend(STTBatchBackend):
                         [
                             Word(w.word, w.start * scale, w.end * scale, w.confidence)
                             for w in seg.words
-                        ],
+                        ]
+                        if self.capabilities.word_times
+                        else [],
                         seg.speaker,
                         options.language,
                     )
@@ -468,9 +476,13 @@ def _not_before(seg: Segment, t: float) -> Segment:
     )
 
 
+# Built on the classes above, so imported here, once they exist.
+from named_pipes.stt_batch.mlx_backend import MLXAudioBackend
+
 BACKENDS: dict[str, type[STTBatchBackend]] = {
     StubBackend.name: StubBackend,
     ParakeetBackend.name: ParakeetBackend,
+    MLXAudioBackend.name: MLXAudioBackend,
 }
 
 

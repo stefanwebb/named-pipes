@@ -138,6 +138,10 @@ class Entry(BaseModel):
     revision: str | None = None
     #: Other Hugging Face repositories it downloads, each with its pinned commit.
     repos: dict[str, str] = Field(default_factory=dict)
+    #: The folder of ``model``'s repository that holds this entry's weights,
+    #: for a repository that holds several builds (``4bit``). Only that
+    #: folder is downloaded; another build would be an entry of its own.
+    subfolder: str | None = None
 
     license: str = ""
     #: Commercial use of the weights: ``yes``, ``no``, ``restricted`` or ``depends``.
@@ -310,6 +314,16 @@ def _check(entries: Iterable[Entry], where: str) -> None:
         elif e.revision or e.repos:
             raise RegistryError(
                 f"{where}: [{e.key}] pins a revision but its source is {e.source!r}"
+            )
+        if e.subfolder is not None and (
+            e.source != "hub"
+            or not e.revision
+            or os.path.isabs(e.subfolder)
+            or ".." in e.subfolder.split("/")
+        ):
+            raise RegistryError(
+                f"{where}: [{e.key}] names the subfolder {e.subfolder!r}, which "
+                "must be a folder inside its pinned hub repository"
             )
         if e.downloads and e.source != "url":
             raise RegistryError(

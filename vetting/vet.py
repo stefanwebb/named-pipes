@@ -38,7 +38,7 @@ from pathlib import Path
 
 import psutil
 
-from named_pipes import models
+from named_pipes import catalog, models
 from named_pipes.stt.bench import wer
 from named_pipes.tools.client import ToolClient
 from named_pipes.utils import get_version
@@ -296,7 +296,8 @@ def transcribe(folder: Path, clip: Path, model: models.Entry | None = None) -> d
         {
             "name": "vet-batch",
             "backend": model.backends[0],
-            "model": model.model,
+            # By alias: an entry may be one build of a repository of several.
+            "model": model.alias,
             "verbose": False,
         },
         folder,
@@ -814,6 +815,11 @@ def main(argv=None) -> int:
     if args.write:
         models.record_vetted(models.registry_path(), entry.key, evidence)
         print(f"\nrecorded in {models.registry_path()}: {entry.key} is now vetted")
+        # The docs' catalogue shows each model's status: keep it current.
+        pages = Path(__file__).resolve().parent.parent / "docs" / "catalog"
+        if pages.is_dir():
+            for path in catalog.write(pages):
+                print(f"updated {path}")
     else:
         print("\nnot recorded: run again with --write to mark the entry vetted")
     if args.keep:

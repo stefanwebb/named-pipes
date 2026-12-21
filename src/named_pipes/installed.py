@@ -106,15 +106,21 @@ def _from_hub(entry: models.Entry) -> Installed:
     for repo, sha in entry.pinned.items():
         snapshots = cache / ("models--" + repo.replace("/", "--")) / "snapshots"
         pinned = snapshots / sha
+        if entry.subfolder and repo == entry.model:
+            pinned = pinned / entry.subfolder  # one build of several
         if pinned.is_dir() and any(pinned.iterdir()):
             present.append(pinned)
         elif snapshots.is_dir():
-            others += [f"{repo} at {p.name[:10]}" for p in snapshots.iterdir()]
+            # Other commits of it; the pinned one may be here without this build.
+            others += [
+                f"{repo} at {p.name[:10]}" for p in snapshots.iterdir() if p.name != sha
+            ]
     # The model's own repository decides; an entry that only lists
     # repositories it may use (one per variant) needs any one of them.
     if entry.revision and entry.model:
         own = cache / ("models--" + entry.model.replace("/", "--")) / "snapshots"
-        have = own / entry.revision in present
+        own = own / entry.revision
+        have = (own / entry.subfolder if entry.subfolder else own) in present
     else:
         have = bool(present)
     if have:

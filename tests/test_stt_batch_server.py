@@ -596,6 +596,7 @@ def test_list_components_describes_the_stub(stt_batch):
         "vocabulary": True,
         "confidence": True,
         "language_detection": True,
+        "word_times": True,
     }
     assert stub["license"] == "Apache-2.0"
     assert stub["runtime"] == "python/test"

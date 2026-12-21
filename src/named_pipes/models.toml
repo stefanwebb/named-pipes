@@ -10,6 +10,8 @@
 #   revision    the pinned commit of `model`; a [....repos] table pins any
 #               other repository the entry downloads. Always a full commit id:
 #               a branch or a tag can move.
+#   subfolder   the folder of `model`'s repository that holds this entry's
+#               weights, for a repository of several builds: one entry each
 #   downloads   for a `url` source, one [[....downloads]] table per file:
 #               `url`, its `sha256` (what is downloaded is checked against
 #               it), and `path`, where it is saved inside the download folder
@@ -875,6 +877,157 @@ commercial = "yes"
 platforms = ["Darwin"]
 languages = "English"
 description = "NVIDIA Parakeet TDT 0.6B v2 on MLX, English only (credit NVIDIA)."
+
+# Recognizers that mlx-audio loads (backend mlx_audio). Cohere Transcribe times
+# its own words; the server times the others' with the forced aligner.
+
+[stt-batch.model."qwen3-asr-0.6b"]
+model = "mlx-community/Qwen3-ASR-0.6B-4bit"
+source = "hub"
+revision = "313d850181767edf09f00a9c289becca70e58cd0"
+backend = "mlx_audio"
+license = "Apache-2.0"
+commercial = "yes"
+platforms = ["Darwin"]
+languages = "30 languages and dialects; detects the language"
+runtime = "MLX (Metal GPU), mlx-audio"
+description = "Qwen3-ASR 0.6B, 4-bit (0.7 GB): takes a vocabulary."
+default = true
+
+[stt-batch.model."qwen3-asr-0.6b".vetted]
+revision = "313d850181767edf09f00a9c289becca70e58cd0"
+date = "2026-12-20"
+version = "0.10.0-33-g506d179"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "transcribe the reference clip: words, word timings and captions"
+wer = 0.0
+rtf = 0.24
+load_s = 1.5
+peak_rss_gb = 2.24
+
+[stt-batch.model."qwen3-asr-1.7b"]
+model = "mlx-community/Qwen3-ASR-1.7B-4bit"
+source = "hub"
+revision = "78a389c776a5483b2d0d4ea5494e11012e0d6159"
+backend = "mlx_audio"
+license = "Apache-2.0"
+commercial = "yes"
+platforms = ["Darwin"]
+languages = "30 languages and dialects; detects the language"
+runtime = "MLX (Metal GPU), mlx-audio"
+description = "Qwen3-ASR 1.7B, 4-bit (1.5 GB): takes a vocabulary."
+
+[stt-batch.model."qwen3-asr-1.7b".vetted]
+revision = "78a389c776a5483b2d0d4ea5494e11012e0d6159"
+date = "2026-12-20"
+version = "0.10.0-33-g506d179"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "transcribe the reference clip: words, word timings and captions"
+wer = 0.0
+rtf = 0.312
+load_s = 73.3
+peak_rss_gb = 2.08
+
+[stt-batch.model.cohere-transcribe-2-8bit]
+model = "mlx-community/cohere-transcribe-2.0-8bit"
+source = "hub"
+revision = "062c60e1cbad7fdb2591235b569fb8ba6b709f8b"
+backend = "mlx_audio"
+license = "Apache-2.0"
+commercial = "yes"
+platforms = ["Darwin"]
+languages = "ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh"
+runtime = "MLX (Metal GPU), mlx-audio"
+description = "Cohere Transcribe 2.0, 8-bit (2.4 GB): times its own words."
+caution = "Does not detect the language: pass it, or English is assumed."
+
+[stt-batch.model.cohere-transcribe-2-8bit.vetted]
+revision = "062c60e1cbad7fdb2591235b569fb8ba6b709f8b"
+date = "2026-12-20"
+version = "0.10.0-33-g506d179"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "transcribe the reference clip: words, word timings and captions"
+wer = 0.0
+rtf = 0.086
+load_s = 110.5
+peak_rss_gb = 1.58
+
+[stt-batch.model.cohere-transcribe-2-6bit]
+model = "mlx-community/cohere-transcribe-2.0-6bit"
+source = "hub"
+revision = "5084d9c8cb806833dbd92568fb333dfb12a4c49a"
+backend = "mlx_audio"
+license = "Apache-2.0"
+commercial = "yes"
+platforms = ["Darwin"]
+languages = "ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh"
+runtime = "MLX (Metal GPU), mlx-audio"
+description = "Cohere Transcribe 2.0, 6-bit (2.0 GB): times its own words."
+caution = "Does not detect the language: pass it, or English is assumed."
+
+[stt-batch.model.cohere-transcribe-2-6bit.vetted]
+revision = "5084d9c8cb806833dbd92568fb333dfb12a4c49a"
+date = "2026-12-20"
+version = "0.10.0-33-g506d179"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "transcribe the reference clip: words, word timings and captions"
+wer = 0.0
+rtf = 0.038
+load_s = 1.0
+peak_rss_gb = 2.17
+
+# IBM Granite Speech 5.0 2B. Its repository holds five builds, each in a
+# folder; only the 4-bit one is listed (the smallest and fastest, with the
+# same measured accuracy as the rest), and only that folder is downloaded.
+
+[stt-batch.model.granite-speech-5-2b-4bit]
+model = "moonbox-dev/granite-speech-5.0-2b-MLX"
+source = "hub"
+revision = "9b4eb3dcc5fd7dd05034e5ca37d355bdc1882c5d"
+subfolder = "4bit"
+backend = "mlx_audio"
+license = "Apache-2.0"
+commercial = "yes"
+platforms = ["Darwin"]
+languages = "English, French, German, Spanish, Portuguese, Japanese"
+runtime = "MLX (Metal GPU), mlx-audio"
+description = "IBM Granite Speech 5.0 2B, 4-bit (2.4 GB): takes a vocabulary."
+caution = "Does not detect the language: pass it for anything but English."
+
+[stt-batch.model.granite-speech-5-2b-4bit.vetted]
+revision = "9b4eb3dcc5fd7dd05034e5ca37d355bdc1882c5d"
+date = "2026-12-20"
+version = "0.10.0-33-g506d179"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "transcribe the reference clip: words, word timings and captions"
+wer = 0.0
+rtf = 0.333
+load_s = 2.5
+peak_rss_gb = 1.65
+
+[stt-batch.model.vibevoice-asr]
+model = "mlx-community/VibeVoice-ASR-4bit"
+source = "hub"
+revision = "a1a15cb6c7b70f76b588af7e12f6fab34d5ab654"
+backend = "mlx_audio"
+license = "MIT"
+commercial = "yes"
+platforms = ["Darwin"]
+languages = "English, Chinese"
+runtime = "MLX (Metal GPU), mlx-audio"
+description = "Microsoft VibeVoice-ASR, 4-bit (5.3 GB): takes a vocabulary."
+caution = "5.3 GB of weights. Its own speaker labels are not used: they start afresh in each piece of a file, so the server's diarizer labels speakers."
+
+[stt-batch.model.vibevoice-asr.vetted]
+revision = "a1a15cb6c7b70f76b588af7e12f6fab34d5ab654"
+date = "2026-12-20"
+version = "0.10.0-33-g506d179"
+machine = "Apple M5, 16 GB, macOS 27.2.1"
+check = "transcribe the reference clip: words, word timings and captions"
+wer = 0.0
+rtf = 0.819
+load_s = 3.7
+peak_rss_gb = 3.89
 
 [stt-batch.model.stub]
 source = "none"

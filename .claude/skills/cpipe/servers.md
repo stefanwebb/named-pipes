@@ -10,7 +10,7 @@
 | `tts` | `--tts-model MODEL`, `--tts-voice VOICE`, `--isolate` (model in a child process), `--no-speakers` |
 | `stt` | `--asr`, `--vad`, `--turn`, `--denoiser`, `--isolator`, `--aec`, `--align`, `--aligner NAME`, `--stt-json JSON` (any `STTConfig` field) |
 | `amt` | `--amt-backend NAME` (`dettato`, `muscriptor`, `stub`) |
-| `stt-batch` | `--stt-batch-backend NAME` (`parakeet`, `stub`) |
+| `stt-batch` | `--stt-batch-model NAME` (a name from `cpipe --models stt-batch`), `--stt-batch-backend NAME` (`parakeet`, `mlx_audio`, `stub`), `--stt-batch-json JSON` (any `STTBatchConfig` field) |
 
 Add `-v` to log every command and event the server handles.
 

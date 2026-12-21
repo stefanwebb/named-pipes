@@ -43,6 +43,11 @@ diarized between decoding and transcribing (stage ``diarizing``), in a child
 process (:mod:`named_pipes.stt_batch.diarize`); each segment the backend
 sends is then labelled and split where the speaker changes.
 
+A backend that does not time words (``Capabilities.word_times``) sends
+segments of text only. The server then times each one's words with the
+configured aligner, as it comes, and cuts it into sentences; the aligner is
+the child process described next.
+
 An ``align`` job runs the configured aligner (``STTBatchConfig.aligner``) in
 a child process (:class:`~named_pipes.stt.aligner_process.SubprocessAligner`),
 created for the job and stopped when it ends. A file longer than the aligner
@@ -62,7 +67,7 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from named_pipes import models
 from named_pipes.errors import UnlistedModelError
@@ -77,6 +82,7 @@ from named_pipes.stt_batch.backends import (
     Segment,
     STTBatchBackend,
     TranscribeOptions,
+    Word,
     create_backend,
 )
 from named_pipes.stt_batch.diarize import (
@@ -125,6 +131,8 @@ class STTBatchConfig(BaseModel):
     out_dir: str | None = None
     #: Load a backend model, or a diarizer model, the model registry does not list.
     allow_unvetted: bool = False
+    #: The model's entry in the model registry; None for an unlisted model.
+    _entry: models.Entry | None = PrivateAttr(default=None)
     description: str = (
         "📝 Speech-to-text server for audio and video files, with Premiere and "
         "caption output, over a named pipe."
@@ -172,6 +180,18 @@ class STTBatchConfig(BaseModel):
     @model_validator(mode="after")
     def _backend_model(self) -> "STTBatchConfig":
         BACKENDS[self.backend].check_model(self.model)
+        # stt-batch runs offline models: a recognizer the registry lists for
+        # the streaming server alone is refused, whatever else is allowed.
+        if self.model is not None:
+            streaming = models.find("stt", "asr", self.model)
+            if streaming is not None and not models.find(
+                "stt-batch", "model", self.model
+            ):
+                raise UnlistedModelError(
+                    f"{self.model!r} is a streaming recognizer "
+                    f"([{streaming.key}]): stt-batch runs offline models only. "
+                    "Use the stt server for it."
+                )
         # Only what the model registry lists, unless allowed.
         entry = models.resolve(
             "stt-batch",
@@ -180,8 +200,30 @@ class STTBatchConfig(BaseModel):
             backend=self.backend,
             allow_unvetted=self.allow_unvetted,
         )
+        build = self.backend_kwargs.get("build")
+        if entry is not None and build not in (None, entry.subfolder):
+            # Another build of the same repository: an entry of its own.
+            entry = next(
+                (
+                    e
+                    for e in models.entries("stt-batch", "model")
+                    if e.model == entry.model
+                    and e.subfolder == build
+                    and e.loads_with(self.backend)
+                ),
+                None,
+            )
+            if entry is None and not (
+                self.allow_unvetted or models.allow_unvetted_everywhere()
+            ):
+                raise UnlistedModelError(
+                    f"the model registry lists no build {build!r} of "
+                    f"{self.model!r}. To load it anyway, set allow_unvetted in "
+                    "the server's config (cpipe --serve stt-batch --allow-unvetted)."
+                )
         if entry is not None and self.model == entry.alias:
             self.model = entry.model  # an alias names what the backend loads
+        self._entry = entry
         diarizer = models.get("stt-batch", "diarizer", self.diarizer)
         other = self.diarizer_kwargs.get("model")
         if (
@@ -198,6 +240,13 @@ class STTBatchConfig(BaseModel):
             )
         return self
 
+    def backend_options(self) -> dict:
+        """``backend_kwargs``, with the build the model's registry entry names."""
+        options = dict(self.backend_kwargs)
+        if self._entry is not None and self._entry.subfolder:
+            options.setdefault("build", self._entry.subfolder)
+        return options
+
     def registry_entries(self) -> dict[str, models.Entry | None]:
         """The model registry's entry for each thing this config loads.
 
@@ -206,13 +255,7 @@ class STTBatchConfig(BaseModel):
         diarizer = models.get("stt-batch", "diarizer", self.diarizer)
         other = self.diarizer_kwargs.get("model")
         return {
-            "model": models.resolve(
-                "stt-batch",
-                "model",
-                self.model,
-                backend=self.backend,
-                allow_unvetted=True,
-            ),
+            "model": self._entry,
             "diarizer": diarizer
             if diarizer.source == "none" or other in (None, diarizer.model)
             else None,
@@ -298,7 +341,7 @@ class STTBatchServer(ModelServer):
         )
         self.config = config
         self.backend = backend or create_backend(
-            config.backend, config.model, config.backend_kwargs
+            config.backend, config.model, config.backend_options()
         )
         self._aligner_factory = aligner_factory or self._subprocess_aligner
         # Looked up at the first align request, so that a server that never
@@ -409,6 +452,29 @@ class STTBatchServer(ModelServer):
                 refuse(
                     f"backend '{backend.name}' does not support language "
                     f"'{language}'; supported: {', '.join(backend.languages)}"
+                )
+                return
+
+        if not backend.capabilities.word_times:
+            # Its words are timed by the aligner, which must be there.
+            info = self._aligner()
+            missing = aligning.missing_packages(info)
+            if missing:
+                refuse(
+                    f"backend '{backend.name}' does not time words, and the "
+                    f"'{info.name}' aligner that does needs {', '.join(missing)}, "
+                    f"which is not installed: pip install {' '.join(missing)}"
+                )
+                return
+            if (
+                language is not None
+                and info.languages is not None
+                and not _supported(language, info.languages)
+            ):
+                refuse(
+                    f"backend '{backend.name}' does not time words, and aligner "
+                    f"'{info.name}' does not support language '{language}'; "
+                    f"supported: {', '.join(info.languages)}"
                 )
                 return
 
@@ -775,8 +841,17 @@ class STTBatchServer(ModelServer):
                     self.backend.runtime if name == self.backend.name else cls.runtime
                 ),
                 "default_model": cls.default_model,
-                "capabilities": asdict(cls.capabilities),
-                "languages": list(cls.languages),
+                # The loaded backend's own: they can depend on its model.
+                "capabilities": asdict(
+                    self.backend.capabilities
+                    if name == self.backend.name
+                    else cls.capabilities
+                ),
+                "languages": list(
+                    self.backend.languages
+                    if name == self.backend.name
+                    else cls.languages
+                ),
             }
             for name, cls in BACKENDS.items()
         }
@@ -812,6 +887,7 @@ class STTBatchServer(ModelServer):
     def _run_transcribe(self, job: _STTBatchJob) -> None:
         self.set_state(STTBatchState.TRANSCRIBING)
         started = time.monotonic()
+        aligned: _AlignedContext | None = None
         try:
             info = decode.probe(job.path)
             self.jobs.send(
@@ -850,6 +926,10 @@ class STTBatchServer(ModelServer):
                         "segments have no speaker"
                     )
                 backend_ctx = _DiarizedContext(ctx, turns)
+            if not self.backend.capabilities.word_times:
+                # Timed before the speakers are assigned, which goes by word.
+                aligned = _AlignedContext(backend_ctx, self, job, audio.samples)
+                backend_ctx = aligned
             self.jobs.progress(job, "transcribing", 0.0, duration)
             self.backend.transcribe(
                 audio.samples,
@@ -899,6 +979,8 @@ class STTBatchServer(ModelServer):
                 rtf=seconds / duration if duration else None,
             )
         finally:
+            if aligned is not None:
+                aligned.stop()
             if self._load_error is None:
                 self.set_state(STTBatchState.IDLE)
 
@@ -1212,6 +1294,99 @@ class _JobContext(JobContext):
             self._speaker_ids[label] = f"S{n}"
             self.speakers.append({"id": f"S{n}", "name": f"Speaker {n}"})
         return self._speaker_ids[label]
+
+
+class _AlignedContext(JobContext):
+    """Times the words of segments that come with none, then hands them on.
+
+    For a backend without the ``word_times`` capability. A segment's text is
+    aligned to its stretch of the audio by the configured aligner, in a
+    child process started at the first such segment, and cut into sentences.
+    A segment the aligner fails on is reported as a failed span.
+    """
+
+    def __init__(
+        self,
+        inner: JobContext,
+        server: STTBatchServer,
+        job: _STTBatchJob,
+        samples,
+    ):
+        self.cancel_event = inner.cancel_event
+        self._inner = inner
+        self._server = server
+        self._job = job
+        self._samples = samples
+        self._info = server._aligner()
+        self._handle: AlignerHandle | None = None
+        self._detected: str | None = None
+
+    def progress(self, done_s: float, total_s: float | None) -> None:
+        self._inner.progress(done_s, total_s)
+
+    def failed(self, start: float, end: float, message: str) -> None:
+        self._inner.failed(start, end, message)
+
+    def language(self, code: str) -> None:
+        self._detected = str(code)
+        self._inner.language(code)
+
+    def segment(self, seg: Segment) -> None:
+        if seg.words:
+            self._inner.segment(seg)
+            return
+        tokens = seg.text.split()
+        if not tokens or self.cancel_event.is_set():
+            return
+        start, end = float(seg.start), float(seg.end)
+        limit = self._info.max_audio_s
+        if limit is not None and end - start > limit:
+            self._inner.failed(
+                start,
+                end,
+                f"the words could not be timed: {end - start:.0f} s is more than "
+                f"aligner '{self._info.name}' takes at once ({limit:g} s)",
+            )
+            return
+        try:
+            if self._handle is None:
+                self._handle = self._server._aligner_factory(self._language(seg))
+            lo = int(round(start * decode.SAMPLE_RATE))
+            hi = int(round(end * decode.SAMPLE_RATE))
+            timings = self._handle.align(self._samples[lo:hi], seg.text)
+            words = aligning.place_words(tokens, timings, start, end)
+        except Exception as exc:
+            if self.cancel_event.is_set():
+                return
+            log.warning(
+                "%s: a segment's words could not be timed: %s", self._server.name, exc
+            )
+            self._inner.failed(start, end, f"the words could not be timed: {exc}")
+            return
+        for sentence in aligning.sentences(words):
+            self._inner.segment(
+                Segment(
+                    sentence[0]["start"],
+                    sentence[-1]["end"],
+                    " ".join(w["word"] for w in sentence),
+                    [Word(w["word"], w["start"], w["end"]) for w in sentence],
+                    seg.speaker,
+                    seg.language,
+                )
+            )
+
+    def _language(self, seg: Segment) -> str | None:
+        """The language to tell the aligner: one it supports, else its own choice."""
+        language = self._job.language or seg.language or self._detected
+        known = self._info.languages
+        if language is None or known is None or _supported(language, known):
+            return language
+        return None
+
+    def stop(self) -> None:
+        if self._handle is not None:
+            self._handle.stop()
+            self._handle = None
 
 
 class _DiarizedContext(JobContext):

@@ -929,3 +929,54 @@ def test_cpipe_installed_lists_only_what_is_on_this_machine(caches, capsys):
     with pytest.raises(SystemExit) as info:
         cli.main(["--installed", "nope"])
     assert info.value.code == 1
+
+
+# ---------------------------------------------------------------------------
+# The docs' model catalogue is generated from the registry
+# ---------------------------------------------------------------------------
+
+
+def test_the_catalogue_lists_every_model_once_under_its_modality():
+    from named_pipes import catalog
+
+    pages = catalog.pages()
+    assert set(pages) == {"index.mdx"} | {f"{p.name}.mdx" for p in catalog.PAGES}
+    seen = [
+        (section.server, section.slot)
+        for page in catalog.PAGES
+        for section in page.sections
+    ]
+    assert len(seen) == len(set(seen))
+    # Every slot of the registry has its table, so no model is left out.
+    assert set(seen) == {(e.server, e.slot) for e in models.registry().values()}
+    for entry in models.registry().values():
+        shown = f"`{entry.alias}`"
+        on_pages = [name for name, text in pages.items() if f"| {shown}" in text]
+        if entry.alias in catalog.TEST_DOUBLES:
+            continue
+        assert on_pages, entry.key
+    # Test doubles are not models to choose.
+    assert "| `stub`" not in "".join(pages.values())
+
+
+def test_catalogue_text_cannot_break_the_page():
+    from named_pipes import catalog
+
+    assert catalog._text("a <EOU> {b} | c") == "a &lt;EOU&gt; &#123;b&#125; \\| c"
+    for text in catalog.pages().values():
+        body = text.split("*/}", 1)[1]  # after the generated-file comment
+        assert "{" not in body and "<" not in body
+
+
+def test_the_catalogue_in_the_docs_is_up_to_date():
+    """`python -m named_pipes.catalog docs/catalog` after changing models.toml."""
+    from named_pipes import catalog
+
+    folder = os.path.join(os.path.dirname(__file__), "..", "docs", "catalog")
+    if not os.path.isdir(folder):
+        pytest.skip("no docs folder (an installed package, not a checkout)")
+    for name, text in catalog.pages().items():
+        path = os.path.join(folder, name)
+        assert os.path.isfile(path), f"{name} is missing: regenerate the catalogue"
+        with open(path, encoding="utf-8") as f:
+            assert f.read() == text, f"{name} is stale: regenerate the catalogue"

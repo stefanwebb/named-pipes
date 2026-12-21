@@ -174,10 +174,10 @@ For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `t
   Tool name. The pipe is `/tmp/tool-NAME`.
 </ParamField>
 <ParamField body="backend" type="str" default="parakeet on macOS, stub elsewhere">
-  Recognition backend. `cpipe --serve stt-batch --stt-batch-backend NAME` sets it.
+  Recognition backend: `parakeet`, `mlx_audio` or `stub`. `cpipe --serve stt-batch --stt-batch-backend NAME` sets it.
 </ParamField>
 <ParamField body="model" type="str | None" default="None">
-  Model id; `None` for the backend's default.
+  The model, by its name in the [model registry](/servers/models) (`qwen3-asr-0.6b`) or its repository; `None` for the backend's default. `cpipe --serve stt-batch --stt-batch-model NAME` sets it, and picks the backend that loads it.
 </ParamField>
 <ParamField body="backend_kwargs" type="dict" default="{}">
   Options for the backend.
@@ -209,7 +209,38 @@ For `talk.mp4`: `talk.json`, `talk.premiere.json`, `talk.srt`, `talk.vtt` and `t
 | Backend | Licence | Notes |
 |---|---|---|
 | `parakeet` | CC-BY-4.0 weights (credit NVIDIA); parakeet-mlx Apache-2.0 | The default on macOS. NVIDIA Parakeet TDT 0.6B v3 through `parakeet-mlx`, on Apple silicon only. 25 European languages, word confidences, no vocabulary; no diarization of its own, so the [diarizer](#speaker-labels) labels speakers |
+| `mlx_audio` | The model's own (Apache-2.0 or MIT for the listed ones); mlx-audio MIT | Offline recognizers that mlx-audio loads, on Apple silicon: Qwen3-ASR, Cohere Transcribe 2.0, IBM Granite Speech 5.0 and VibeVoice-ASR. Cohere times its own words; the server's forced aligner times the others'. Vocabulary for all but Cohere; no confidences; no diarization of its own |
 | `stub` | Apache-2.0 | The default off macOS. For tests and client development. Ignores the audio (which is still decoded) and returns a fixed 6 s conversation, four segments with two speakers, scaled to fit a shorter file. Declares every capability and the languages `en`, `de`, `fr` and `es` |
+
+### `mlx_audio`
+
+Offline recognizers that [mlx-audio](https://github.com/Blaizzy/mlx-audio) loads, on macOS with Apple silicon. Choose the model by its name in the [model registry](/servers/models):
+
+```bash
+cpipe --models stt-batch                                    # what is listed, vetted or not, installed or not
+cpipe --serve stt-batch --stt-batch-model qwen3-asr-0.6b
+```
+
+| Model | Size | Word times | Language | Vocabulary |
+|---|---|---|---|---|
+| `qwen3-asr-0.6b` (the backend's default), `qwen3-asr-1.7b` | 0.7 GB, 1.5 GB | From the aligner | Detected, or as given; 30 languages and dialects | Yes |
+| `cohere-transcribe-2-6bit`, `cohere-transcribe-2-8bit` | 2.0 GB, 2.4 GB | Its own | Not detected: pass `language`, or English is assumed. 14 languages | No |
+| `granite-speech-5-2b-4bit` | 2.4 GB | From the aligner | Not detected: pass `language` for anything but English. English, French, German, Spanish, Portuguese, Japanese | Yes |
+| `vibevoice-asr` | 5.3 GB | From the aligner | Not detected, and not taken | Yes |
+
+The file is cut at silences into pieces the model takes at once (120 s; 60 s for Granite). No model gives word confidences, and none labels speakers for the server: `diarize` uses the server's diarizer. VibeVoice-ASR's own speaker numbers start afresh in each piece, so they are not used, and its markers of what is not speech (`[Silence]`, `[Music]`) are left out of the transcript.
+
+**Word times.** Premiere's transcript needs a time for every word. Cohere Transcribe times its own. For the others the server times each piece's words with the configured forced aligner (`aligner`, `qwen3` by default), in a child process started at the job's first piece, and cuts the piece into sentences. A request is refused when the aligner's package is not installed, or when `language` is one the aligner does not support; `"aligner": "mms"` covers the most languages. A piece the aligner fails on is listed in `result.failed`.
+
+**Granite's build.** The Granite repository holds five builds of one model, each in a folder. The registry lists only the 4-bit one, in which the language model is quantized and the speech encoder is not: the model's card measured the same word error rate for all five, and this one is the smallest and fastest. Only its folder, `4bit/`, is downloaded (2.2 GB of the repository's 17 GB).
+
+<Warning>
+Streaming recognizers are refused. stt-batch runs offline models only: a model the registry lists for the [`stt` server](/servers/stt) alone, or one that mlx-audio loads with a streaming session, is refused whatever the config allows. A streaming model commits to words with little look-ahead and gives no word times, so it makes a worse transcript than an offline model of the same size.
+</Warning>
+
+<ParamField body="max_piece_s" type="float">The longest piece sent to the model, in seconds. Default: 120, or 60 for Granite.</ParamField>
+<ParamField body="vad" type="str" default="silero">The VAD that finds silences.</ParamField>
+<ParamField body="build" type="str">The folder to load from a repository that holds several builds. A registry entry names its own (`4bit` for Granite); another needs `allow_unvetted`.</ParamField>
 
 ### `parakeet`
 

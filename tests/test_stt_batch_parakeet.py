@@ -339,6 +339,7 @@ def test_parakeet_is_listed_with_its_licence_and_capabilities(tmp_path, monkeypa
         "vocabulary": False,
         "confidence": True,
         "language_detection": False,
+        "word_times": True,
     }
     assert len(parakeet["languages"]) == 25 and "en" in parakeet["languages"]
 
