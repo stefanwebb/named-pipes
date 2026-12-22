@@ -36,12 +36,39 @@ Pipe: `/tmp/tool-stt-batch`
 - `diarize` (optional, default `false`): label who speaks when. A backend without diarization (such as `parakeet`) uses the server's diarizer first (see **Speaker labels**); refused only when that diarizer is not installed.
 - `num_speakers` (optional): a whole number of speakers, at least 1, if known; passed to the diarizer. Ignored, with a warning, without `diarize: true`.
 - `vocabulary` (optional): a list of words and names to expect. Ignored, with a warning, by a backend that takes no vocabulary. An empty list is the same as none.
+- `spans` (optional): `[[start, end], ...]` in seconds, in time order and not overlapping. Only these stretches are transcribed, each on its own, as if it were a whole file: the model hears nothing of its neighbours. Use the spans `detect_speech` finds, or your own. Default: the whole file.
 - `outputs` (optional, default all): any of `json`, `premiere`, `srt`, `vtt` and `txt`. `json` is always written.
 - `out_dir` (optional): an absolute folder for the files.
 
 Answered at once with `{"event": "job_queued", "job_id": "<hex>", "position": 0, "warnings": []}`. `warnings` lists the parts of the request that were ignored.
 
-A request that cannot be served gets `{"event": "error", "message": "..."}` with no `job_id`, and no job is made: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `language` is malformed or not supported; `diarize` is not a bool, or the backend has no diarization and the configured diarizer is not installed (the message gives `pip install "named-pipes[diarize]"`); `num_speakers` is not a whole number of at least 1; `vocabulary` or `outputs` is not a list of strings; `outputs` names an unknown format; or an output file already exists or another queued or running job will write it.
+A request that cannot be served gets `{"event": "error", "message": "..."}` with no `job_id`, and no job is made: the model failed to load; `path` is not absolute, not a file or not readable; `out_dir` is not absolute; `language` is malformed or not supported; `diarize` is not a bool, or the backend has no diarization and the configured diarizer is not installed (the message gives `pip install "named-pipes[diarize]"`); `num_speakers` is not a whole number of at least 1; `spans` is not a list of pairs as described, or comes with `diarize` on a backend that labels speakers itself; `vocabulary` or `outputs` is not a list of strings; `outputs` names an unknown format; or an output file already exists or another queued or running job will write it.
+
+With `spans`, times still count from the start of the file, and every segment and word lies inside the span it came from. A span can give several segments, or none if nothing was heard in it. A span that ends after the file fails the job.
+
+### `detect_speech` — find where there is speech
+
+```json
+{"pid": 12345, "cmd": "detect_speech", "path": "/abs/talk.mp4", "min_silence_ms": 300}
+```
+
+Runs a voice activity detector over the file and transcribes nothing. Use it to cut a recording at its pauses, then pass the spans to `transcribe` to hear each stretch on its own. That keeps repeats and false starts that a recognizer given a longer stretch may smooth over.
+
+- `path` (required): the file's **absolute** path, as for `transcribe`.
+- `threshold` (optional, default 0.5): the speech probability, 0 to 1, from which a moment counts as speech.
+- `min_silence_ms` (optional, default 300): the shortest pause that separates two spans.
+- `min_speech_ms` (optional, default 100): spans shorter than this are dropped.
+- `pad_ms` (optional, default 100): added to both ends of a span, but never past the middle of the pause beside it, so spans never overlap.
+
+Answered at once with `job_queued`, as for `transcribe`, on the same queue. The job writes no files. It ends with:
+
+```json
+{"event": "job_done", "job_id": "<hex>", "files": {}, "result": {"duration_s": 7.0, "spans": [[0.31, 2.4], [3.02, 6.5]], "speech_s": 5.57, "warnings": []}, "seconds": 0.4, "rtf": 0.06}
+```
+
+`spans` are `[start, end]` in seconds and `speech_s` is their total length. A file with no speech gives an empty list and a warning. A request is refused for a bad `path`, a setting that is not a number in its range, or a model that failed to load.
+
+The detector is the backend's `vad` option (`backend_kwargs`, default `silero`), so spans agree with the silences the backend cuts at.
 
 ### `render` — write the files again from an edited transcript
 
@@ -111,7 +138,7 @@ Sent only to the client that sent the job, each with its `job_id` and the reques
 | Event | Fields | When |
 |---|---|---|
 | `job_started` | `job_id`, `backend`, `duration_s` (the file's length, `null` if unknown) | The job begins |
-| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `stage` is `decoding` while the file is read, `diarizing` while the server's diarizer runs (only with `diarize` on a backend without diarization; sent when it starts and when it ends), `transcribing` while the backend runs, then `writing`. An `align` job has `decoding`, `transcribing` (only for a file longer than the aligner takes at once), `aligning` (sent at `done_s: 0`, then after each piece) and `writing` |
+| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `stage` is `decoding` while the file is read, `diarizing` while the server's diarizer runs (only with `diarize` on a backend without diarization; sent when it starts and when it ends), `transcribing` while the backend runs, then `writing`. An `align` job has `decoding`, `transcribing` (only for a file longer than the aligner takes at once), `aligning` (sent at `done_s: 0`, then after each piece) and `writing`. A `detect_speech` job has `decoding` and `detecting` |
 | `segment` | `job_id`, `id`, `start`, `end`, `text`, `language`, `speaker`, `words` | One per segment, in time order, during `transcribing` (for `align`, one per sentence, during `aligning`) |
 | `job_done` | `job_id`, `files`, `result`, `seconds`, `rtf` | The files are written |
 

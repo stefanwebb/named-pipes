@@ -25,6 +25,11 @@ align
     ``text_path``), to put times on the words the caller already has. The
     job's events and files are ``transcribe``'s; its segments are sentences.
 
+detect_speech
+    Queue the file at an absolute ``path`` to find where there is speech,
+    with a voice activity detector and no transcription. The spans come in
+    the job's ``job_done``; no file is written.
+
 list_components
     The backends and what each can do.
 
@@ -43,6 +48,9 @@ diarized between decoding and transcribing (stage ``diarizing``), in a child
 process (:mod:`named_pipes.stt_batch.diarize`); each segment the backend
 sends is then labelled and split where the speaker changes.
 
+A job with ``spans`` transcribes only those stretches of the file, each on
+its own (:class:`_SpanContext`), whatever the backend.
+
 A backend that does not time words (``Capabilities.word_times``) sends
 segments of text only. The server then times each one's words with the
 configured aligner, as it comes, and cuts it into sentences; the aligner is
@@ -58,12 +66,13 @@ heard, and the script shared among the pieces
 """
 
 import logging
+import math
 import os
 import sys
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
@@ -72,8 +81,9 @@ from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_valid
 from named_pipes import models
 from named_pipes.errors import UnlistedModelError
 from named_pipes.paths import job_output_dir
-from named_pipes.stt.align.batch import distribute_words
+from named_pipes.stt.align.batch import distribute_words, speech_probs
 from named_pipes.stt.pipeline import registry
+from named_pipes.stt.pipeline.base import VAD
 from named_pipes.stt_batch import aligning, decode, formats, render
 from named_pipes.stt_batch.aligning import LANGUAGE_CODE, AlignerHandle, AlignerInfo
 from named_pipes.stt_batch.backends import (
@@ -91,6 +101,7 @@ from named_pipes.stt_batch.diarize import (
     assign_speakers,
     run_diarization,
 )
+from named_pipes.stt_batch.pieces import speech_spans
 from named_pipes.tools.jobs import Job, JobFailed, JobQueue
 from named_pipes.tools.model_server import ModelServer, ModelWorker
 
@@ -100,6 +111,16 @@ __all__ = ["STTBatchConfig", "STTBatchServer", "STTBatchState"]
 
 #: The largest ``text_path`` file ``align`` reads.
 MAX_TEXT_BYTES = 10 * 1024 * 1024
+#: How far past the end of the file a span may end, in seconds: the lengths a
+#: container and its audio track give differ a little.
+SPAN_END_SLACK_S = 0.1
+#: ``detect_speech``'s settings: their default, and the least and most allowed.
+DETECT_SETTINGS: dict[str, tuple[float, float, float]] = {
+    "threshold": (0.5, 0.0, 1.0),
+    "min_silence_ms": (300, 0, math.inf),
+    "min_speech_ms": (100, 0, math.inf),
+    "pad_ms": (100, 0, math.inf),
+}
 #: Seconds one aligner call may take, the model's load included.
 ALIGN_TIMEOUT_S = 600.0
 
@@ -275,8 +296,12 @@ class _STTBatchJob(Job):
     vocabulary: list[str] | None = None
     #: Absolute path of each file to write, by output name.
     paths: dict[str, str] = field(default_factory=dict)
-    #: ``transcribe`` or ``align``.
+    #: ``transcribe``, ``align`` or ``detect_speech``.
     kind: str = "transcribe"
+    #: The stretches of the file to transcribe, in seconds; None for all of it.
+    spans: list[tuple[float, float]] | None = None
+    #: The settings of a ``detect_speech`` job, by name.
+    detect: dict[str, float] = field(default_factory=dict)
     #: The script of an ``align`` job.
     text: str | None = None
 
@@ -317,6 +342,15 @@ class STTBatchServer(ModelServer):
     given text's, with the aligner's times. *aligner_factory(language)*
     replaces the aligner process and *aligner_info* the registry's
     description of ``STTBatchConfig.aligner``, e.g. in tests.
+
+    ``detect_speech`` command::
+
+        {"pid": ..., "cmd": "detect_speech", "path": "/abs/talk.mp4",
+         "min_silence_ms": 300}
+
+    Queued as ``transcribe``; ends with ``job_done`` whose ``result.spans``
+    are ``[start, end]`` in seconds, ready to be a ``transcribe`` request's
+    ``spans``.
     """
 
     kind = "stt-batch"
@@ -355,12 +389,15 @@ class STTBatchServer(ModelServer):
             self._load_failed,
         )
         self.jobs = JobQueue(self, self._worker)
+        # Loaded on the worker thread by the first detect_speech job.
+        self._vad: VAD | None = None
 
         # Registered before the model is there, so a job sent while it loads
         # waits its turn behind the load instead of being refused.
         self.jobs.register()
         self.handler("transcribe")(self._handle_transcribe)
         self.handler("align")(self._handle_align)
+        self.handler("detect_speech")(self._handle_detect_speech)
         # Answered on the listener thread: never waits for the model or a job.
         self.handler("render")(self._handle_render)
         self.handler("list_components")(self._handle_list_components)
@@ -492,6 +529,20 @@ class STTBatchServer(ModelServer):
                 )
                 return
 
+        spans = msg.get("spans")
+        if spans is not None:
+            problem = _spans_problem(spans)
+            if problem:
+                refuse(problem)
+                return
+            if diarize and backend.capabilities.diarization:
+                refuse(
+                    f"backend '{backend.name}' labels speakers itself, afresh in "
+                    "each span, so 'diarize' cannot be used with 'spans'"
+                )
+                return
+            spans = [(float(start), float(end)) for start, end in spans]
+
         num_speakers = msg.get("num_speakers")
         if num_speakers is not None:
             if (
@@ -536,9 +587,39 @@ class STTBatchServer(ModelServer):
             diarize=diarize,
             num_speakers=num_speakers,
             vocabulary=vocabulary,
+            spans=spans,
             paths=self._output_paths(job_id, path, out_dir, wanted),
         )
         self._queue(job, warnings, refuse)
+
+    def _handle_detect_speech(self, msg: dict, pid: int | None):
+        tag = self.request_tag(msg)
+
+        def refuse(message: str) -> None:
+            self.reply(pid, "error", message=message, **tag)
+
+        if pid is None:
+            return  # nobody to send the job's events to
+        checked = self._check_input(msg, refuse)
+        if checked is None:
+            return
+        detect = {}
+        for name, (default, low, high) in DETECT_SETTINGS.items():
+            value = msg.get(name, default)
+            if not _is_number(value) or not low <= value <= high:
+                most = "" if high == math.inf else f" and at most {high:g}"
+                refuse(f"'{name}' must be a number of at least {low:g}{most}")
+                return
+            detect[name] = value
+        job = _STTBatchJob(
+            uuid.uuid4().hex,
+            pid,
+            checked[0],
+            tag,
+            kind="detect_speech",
+            detect=detect,
+        )
+        self._queue(job, [], refuse)
 
     def _handle_align(self, msg: dict, pid: int | None):
         tag = self.request_tag(msg)
@@ -881,6 +962,8 @@ class STTBatchServer(ModelServer):
             return
         if job.kind == "align":
             self._run_align(job)
+        elif job.kind == "detect_speech":
+            self._run_detect_speech(job)
         else:
             self._run_transcribe(job)
 
@@ -905,6 +988,12 @@ class STTBatchServer(ModelServer):
             if audio is None or job.cancelled:
                 return
             duration = audio.duration_s
+            for start, end in job.spans or ():
+                if end > duration + SPAN_END_SLACK_S:
+                    raise JobFailed(
+                        f"the span [{start:g}, {end:g}] ends after the file, "
+                        f"which is {duration:g} s long"
+                    )
             warnings = list(audio.warnings)
             ctx = _JobContext(self, job)
             backend_ctx: JobContext = ctx
@@ -931,17 +1020,26 @@ class STTBatchServer(ModelServer):
                 aligned = _AlignedContext(backend_ctx, self, job, audio.samples)
                 backend_ctx = aligned
             self.jobs.progress(job, "transcribing", 0.0, duration)
-            self.backend.transcribe(
-                audio.samples,
-                duration,
-                TranscribeOptions(
-                    language=job.language,
-                    diarize=job.diarize,
-                    num_speakers=job.num_speakers,
-                    vocabulary=job.vocabulary,
-                ),
-                backend_ctx,
+            options = TranscribeOptions(
+                language=job.language,
+                diarize=job.diarize,
+                num_speakers=job.num_speakers,
+                vocabulary=job.vocabulary,
             )
+            if job.spans is None:
+                self.backend.transcribe(audio.samples, duration, options, backend_ctx)
+            else:
+                span_ctx = _SpanContext(backend_ctx, duration)
+                for start, end in job.spans:
+                    if job.cancelled:
+                        return
+                    lo = round(start * decode.SAMPLE_RATE)
+                    samples = audio.samples[lo : round(end * decode.SAMPLE_RATE)]
+                    if not len(samples):
+                        continue
+                    length = len(samples) / decode.SAMPLE_RATE
+                    span_ctx.enter(lo / decode.SAMPLE_RATE, length)
+                    self.backend.transcribe(samples, length, options, span_ctx)
             if job.cancelled:
                 return
             ctx.finish()
@@ -1118,6 +1216,63 @@ class STTBatchServer(ModelServer):
             if self._load_error is None:
                 self.set_state(STTBatchState.IDLE)
 
+    def _run_detect_speech(self, job: _STTBatchJob) -> None:
+        self.set_state(STTBatchState.TRANSCRIBING)
+        started = time.monotonic()
+        try:
+            info = decode.probe(job.path)
+            vad_name = str(self.config.backend_kwargs.get("vad", "silero"))
+            self.jobs.send(
+                job, "job_started", backend=vad_name, duration_s=info.duration_s
+            )
+            audio = decode.decode_file(
+                job.path,
+                job.cancel_event,
+                lambda done, total: self.jobs.progress(job, "decoding", done, total),
+                info,
+            )
+            if audio is None or job.cancelled:
+                return
+            duration = audio.duration_s
+            self.jobs.progress(job, "detecting", 0.0, duration)
+            if self._vad is None:
+                vad = registry.build("vad", vad_name)
+                vad.load()
+                self._vad = vad
+            found = speech_spans(
+                speech_probs(self._vad, audio.samples),
+                self._vad.frame_samples,
+                len(audio.samples),
+                **job.detect,
+            )
+            spans = [
+                [
+                    round(start / decode.SAMPLE_RATE, 3),
+                    round(end / decode.SAMPLE_RATE, 3),
+                ]
+                for start, end in found
+            ]
+            self.jobs.progress(job, "detecting", duration, duration)
+            warnings = list(audio.warnings)
+            if not spans:
+                warnings.append("no speech was found")
+            seconds = time.monotonic() - started
+            self.jobs.done(
+                job,
+                {},
+                {
+                    "duration_s": duration,
+                    "spans": spans,
+                    "speech_s": round(sum(end - start for start, end in spans), 3),
+                    "warnings": warnings,
+                },
+                seconds=seconds,
+                rtf=seconds / duration if duration else None,
+            )
+        finally:
+            if self._load_error is None:
+                self.set_state(STTBatchState.IDLE)
+
     @staticmethod
     def _write(job: _STTBatchJob, doc: dict, paths: dict[str, str]) -> bool:
         """Write each file of *paths*; False if the job was cancelled first.
@@ -1161,6 +1316,39 @@ def _supported(code: str, languages: tuple[str, ...]) -> bool:
     known = {lang.lower() for lang in languages}
     code = code.lower()
     return code in known or code.split("-")[0] in known
+
+
+def _is_number(value: object) -> bool:
+    """Whether *value* is a finite JSON number (``true`` is not one)."""
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _spans_problem(spans: object) -> str | None:
+    """Why *spans* cannot be a request's ``spans``; None if they can."""
+    if not isinstance(spans, list) or not spans:
+        return "'spans' must be a non-empty list of [start, end] pairs, in seconds"
+    last_end = 0.0
+    for i, span in enumerate(spans):
+        if (
+            not isinstance(span, list)
+            or len(span) != 2
+            or not all(_is_number(t) for t in span)
+        ):
+            return f"spans[{i}] must be [start, end], two numbers of seconds"
+        start, end = span
+        if start < 0 or end <= start:
+            return f"spans[{i}] must start at 0 or later and end after it starts"
+        if start < last_end:
+            return (
+                f"spans[{i}] starts before the one before it ends: spans must be "
+                "in time order and must not overlap"
+            )
+        last_end = end
+    return None
 
 
 class _JobContext(JobContext):
@@ -1387,6 +1575,54 @@ class _AlignedContext(JobContext):
         if self._handle is not None:
             self._handle.stop()
             self._handle = None
+
+
+class _SpanContext(JobContext):
+    """Puts what the backend finds in one span of the file into file time.
+
+    The backend is given each span as if it were a whole file. Times are
+    kept inside the span, so a client can tell which one a segment is from.
+    """
+
+    def __init__(self, inner: JobContext, duration_s: float):
+        self.cancel_event = inner.cancel_event
+        self._inner = inner
+        self._duration_s = duration_s
+        self._start = 0.0
+        self._end = 0.0
+        self._told_language = False
+
+    def enter(self, start: float, length: float) -> None:
+        """What comes next is from the span of *length* seconds at *start*."""
+        self._start, self._end = start, start + length
+
+    def _at(self, t: float) -> float:
+        return min(max(float(t) + self._start, self._start), self._end)
+
+    def progress(self, done_s: float, total_s: float | None) -> None:
+        self._inner.progress(self._at(done_s), self._duration_s)
+
+    def segment(self, seg: Segment) -> None:
+        self._inner.segment(
+            replace(
+                seg,
+                start=self._at(seg.start),
+                end=self._at(seg.end),
+                words=[
+                    replace(w, start=self._at(w.start), end=self._at(w.end))
+                    for w in seg.words
+                ],
+            )
+        )
+
+    def failed(self, start: float, end: float, message: str) -> None:
+        self._inner.failed(self._at(start), self._at(end), message)
+
+    def language(self, code: str) -> None:
+        # The first span's, as a backend tells a whole file's language once.
+        if not self._told_language:
+            self._told_language = True
+            self._inner.language(code)
 
 
 class _DiarizedContext(JobContext):

@@ -48,6 +48,9 @@ with STTBatchServer(STTBatchConfig(out_dir="/abs/captions")) as server:
 <ParamField body="vocabulary" type="list[str]">
   Words and names to expect. Ignored, with a warning, by a backend that takes no vocabulary.
 </ParamField>
+<ParamField body="spans" type="list[[float, float]]">
+  `[[start, end], ...]` in seconds, in time order and not overlapping. Only these stretches are transcribed, each on its own, as if it were a whole file. Times still count from the start of the file, and every segment lies inside its span. Take them from `detect_speech` below, or give your own. Refused with `diarize` on a backend that labels speakers itself; a span that ends after the file fails the job. Default: the whole file.
+</ParamField>
 <ParamField body="outputs" type="list[str]" default="all">
   Any of `json`, `premiere`, `srt`, `vtt` and `txt`. `json` is always written.
 </ParamField>
@@ -56,6 +59,28 @@ with STTBatchServer(STTBatchConfig(out_dir="/abs/captions")) as server:
 </ParamField>
 
 Answered at once with `job_queued {job_id, position, warnings}`. A request that can't be served gets `error {message}` and makes no job: a bad path or `out_dir`, a malformed or unsupported language, `diarize` with a backend that can't when the diarizer is not installed (the message gives `pip install "named-pipes[diarize]"`), a `num_speakers` below 1, an unknown output, or an output file that exists or that another queued job will write.
+
+### `detect_speech` — find where there is speech
+
+Runs a voice activity detector over the file and transcribes nothing. Use it to cut a recording at its pauses, then pass the spans to `transcribe` to hear each stretch on its own. That keeps repeats and false starts that a recognizer given a longer stretch may smooth over.
+
+<ParamField body="path" type="str" required>
+  Absolute path of the audio or video file, as for `transcribe`.
+</ParamField>
+<ParamField body="threshold" type="float" default="0.5">
+  The speech probability, 0 to 1, from which a moment counts as speech.
+</ParamField>
+<ParamField body="min_silence_ms" type="float" default="300">
+  The shortest pause that separates two spans.
+</ParamField>
+<ParamField body="min_speech_ms" type="float" default="100">
+  Spans shorter than this are dropped.
+</ParamField>
+<ParamField body="pad_ms" type="float" default="100">
+  Added to both ends of a span, but never past the middle of the pause beside it, so spans never overlap.
+</ParamField>
+
+Answered at once with `job_queued`, on the same queue as `transcribe`. The job writes no files. Its `job_done` has an empty `files` and a `result` of `{duration_s, spans, speech_s, warnings}`: `spans` are `[start, end]` in seconds, and `speech_s` is their total length. The detector is the backend's `vad` option, `silero` by default.
 
 ### `render` — write the files again from an edited transcript
 
@@ -119,7 +144,7 @@ Each piece is then aligned (stage `aligning`). The words of the result are yours
 | Event | Fields | When |
 |---|---|---|
 | `job_started` | `job_id`, `backend`, `duration_s` | The job begins; `duration_s` is the file's length, `null` if unknown |
-| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `decoding`, then `diarizing` (only when the server labels speakers itself), then `transcribing`, then `writing`. For `align`: `decoding`, `transcribing` (long files only), `aligning`, then `writing` |
+| `progress` | `job_id`, `stage`, `done_s`, `total_s` | `decoding`, then `diarizing` (only when the server labels speakers itself), then `transcribing`, then `writing`. For `align`: `decoding`, `transcribing` (long files only), `aligning`, then `writing`. For `detect_speech`: `decoding`, then `detecting` |
 | `segment` | `job_id`, `id`, `start`, `end`, `text`, `language`, `speaker`, `words` | One per segment, in time order; for `align`, one per sentence |
 | `job_done` | `job_id`, `files`, `result`, `seconds`, `rtf` | The files are written |
 
