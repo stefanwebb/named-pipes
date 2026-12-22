@@ -17,7 +17,8 @@ STT_BATCH = Interface(
         "transcript, SRT, WebVTT and plain text), one job at a time. The queue, "
         "its commands and the job events are the jobs interface's; this one adds "
         "transcribe and the segments a job sends, align, which puts times on a "
-        "script the caller already has and writes the same files, and render, "
+        "script the caller already has and writes the same files, detect_speech, "
+        "which finds where there is speech without transcribing it, and render, "
         "which writes the files again from an edited JSON transcript without "
         "the model."
     ),
@@ -68,6 +69,16 @@ STT_BATCH = Interface(
                     name="vocabulary",
                     description="Words and names to expect; ignored, with a "
                     "warning, by a backend that takes no vocabulary.",
+                    type="list",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="spans",
+                    description="[[start, end], ...] in seconds, in time order "
+                    "and not overlapping: transcribe only these stretches, each "
+                    "on its own, e.g. those detect_speech found. Every segment "
+                    "lies inside its span; times are still from the start of "
+                    "the file. Default: the whole file.",
                     type="list",
                     required=False,
                 ),
@@ -136,6 +147,55 @@ STT_BATCH = Interface(
                     name="out_dir",
                     description="Absolute folder for the files; default: the "
                     "server's out_dir, else a folder per job beside its pipe.",
+                    required=False,
+                ),
+            ],
+        ),
+        CommandSpec(
+            name="detect_speech",
+            reply="job_queued",
+            description=(
+                "Queue an audio or video file to find where there is speech, "
+                "with a voice activity detector and without transcribing. "
+                "Answered at once with job_queued; the job's events follow "
+                "(job_started with the detector's name as backend, progress with "
+                "stages decoding and detecting), ending with job_done, error or "
+                "cancelled. No file is written: job_done carries an empty files "
+                "and result.{duration_s, spans, speech_s, warnings}, spans being "
+                "[[start, end], ...] in seconds, which transcribe takes as its "
+                "spans."
+            ),
+            args=[
+                ArgSpec(
+                    name="path",
+                    description="Absolute path of the audio or video file: the "
+                    "server's working directory is not the client's.",
+                ),
+                ArgSpec(
+                    name="threshold",
+                    description="Speech probability, 0 to 1, from which a moment "
+                    "counts as speech; default 0.5.",
+                    type="float",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="min_silence_ms",
+                    description="The shortest pause that separates two spans; "
+                    "default 300.",
+                    type="float",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="min_speech_ms",
+                    description="Spans shorter than this are dropped; default 100.",
+                    type="float",
+                    required=False,
+                ),
+                ArgSpec(
+                    name="pad_ms",
+                    description="Added to both ends of a span, but never past the "
+                    "middle of the pause beside it; default 100.",
+                    type="float",
                     required=False,
                 ),
             ],

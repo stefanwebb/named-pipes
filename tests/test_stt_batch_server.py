@@ -35,6 +35,7 @@ from named_pipes.stt_batch.backends import (
     TranscribeOptions,
     Word,
 )
+from named_pipes.stt_batch.pieces import speech_spans
 from named_pipes.tools.client import ToolClient
 
 sf = pytest.importorskip("soundfile")
@@ -644,3 +645,229 @@ def test_cpipe_help_lists_the_stt_batch_server():
     assert "--stt-batch-backend" in text
     assert "cpipe --serve stt-batch" in text
     assert "cpipe stt-batch transcribe" in text
+
+
+# ---------------------------------------------------------------------------
+# spans: transcribing only some stretches of a file
+# ---------------------------------------------------------------------------
+
+
+def test_each_span_is_transcribed_on_its_own(stt_batch, talk):
+    spans = [[0.5, 1.5], [2.0, 5.0]]
+    done, events = _run(stt_batch(), path=talk, spans=spans, outputs=["json"])
+    segments = [m for m in events if m["event"] == "segment"]
+    n = len(STUB_SEGMENTS)
+    # The stub gives its whole conversation for each, scaled to its length.
+    assert [s["text"] for s in segments] == [s.text for s in STUB_SEGMENTS] * 2
+    assert [s["id"] for s in segments] == list(range(2 * n))
+    for i, (start, end) in enumerate(spans):
+        scale = (end - start) / STUB_DURATION_S
+        for got, stub in zip(segments[i * n : (i + 1) * n], STUB_SEGMENTS, strict=True):
+            assert got["start"] == pytest.approx(start + stub.start * scale)
+            assert got["end"] == pytest.approx(start + stub.end * scale)
+            assert start <= got["words"][0]["start"] <= got["words"][-1]["end"] <= end
+    assert done["result"]["n_segments"] == 2 * n
+    assert done["result"]["duration_s"] == pytest.approx(7.0)
+    doc = json.loads(_read(done["files"]["json"]))
+    assert [s["start"] for s in doc["segments"]] == [s["start"] for s in segments]
+    progress = [m for m in events if m.get("stage") == "transcribing"]
+    assert [m["done_s"] for m in progress] == sorted(m["done_s"] for m in progress)
+    assert all(m["total_s"] == pytest.approx(7.0) for m in progress)
+
+
+def test_the_backend_is_given_only_the_spans_audio(stt_batch, talk):
+    heard = []
+
+    class Listening(Scripted):
+        def transcribe(self, audio, duration_s, options, ctx):
+            heard.append((audio.copy(), duration_s))
+            ctx.language("en" if len(heard) == 1 else "de")
+            # Past the end of the span: kept inside it.
+            ctx.segment(Segment(0.0, 9.0, "hi", [Word("hi", 0.0, 9.0)]))
+
+    done, events = _run(
+        stt_batch(Listening(None)), path=talk, spans=[[1, 2], [2, 2.5]], outputs=[]
+    )
+    whole, _ = sf.read(talk, dtype="float32")
+    assert [d for _, d in heard] == [1.0, 0.5]
+    np.testing.assert_allclose(heard[0][0], whole[16000:32000], atol=1e-4)
+    np.testing.assert_allclose(heard[1][0], whole[32000:40000], atol=1e-4)
+    segments = [m for m in events if m["event"] == "segment"]
+    assert [(s["start"], s["end"]) for s in segments] == [(1.0, 2.0), (2.0, 2.5)]
+    assert done["result"]["language"] == "en"  # the first span's
+
+
+def test_a_failed_span_is_reported_in_file_time(stt_batch, talk):
+    class Failing(Scripted):
+        def transcribe(self, audio, duration_s, options, ctx):
+            if duration_s == 1.0:
+                ctx.failed(0.0, duration_s, "too hard")
+            else:
+                ctx.segment(Segment(0.0, 0.5, "hi", [Word("hi", 0.0, 0.5)]))
+
+    done, _ = _run(stt_batch(Failing(None)), path=talk, spans=[[1, 2], [3, 5]])
+    assert done["result"]["failed"] == [
+        {"start": 1.0, "end": 2.0, "message": "too hard"}
+    ]
+    assert done["result"]["n_segments"] == 1
+
+
+def test_cancelling_stops_between_spans(stt_batch, talk):
+    started, release, calls = threading.Event(), threading.Event(), []
+
+    class Slow(Scripted):
+        def transcribe(self, audio, duration_s, options, ctx):
+            calls.append(duration_s)
+            started.set()
+            release.wait(5)
+
+    server = stt_batch(Slow(None))
+    with ToolClient(server.name) as client:
+        events = Events(client)
+        job_id = _transcribe(client, path=talk, spans=[[0, 1], [1, 2]])["job_id"]
+        assert started.wait(5)
+        client.request("cancel", job_id=job_id)
+        release.set()
+        assert events.end(job_id)["event"] == "cancelled"
+        assert server.wait_idle(5)
+    assert calls == [1.0]
+
+
+@pytest.mark.parametrize(
+    ("spans", "says"),
+    [
+        ([], "non-empty"),
+        ("all", "non-empty"),
+        ([[0, 1], [2]], "spans[1]"),
+        ([[0, "1"]], "spans[0]"),
+        ([[False, True]], "spans[0]"),
+        ([[-1, 1]], "0 or later"),
+        ([[2, 2]], "after it starts"),
+        ([[0, 2], [1, 3]], "overlap"),
+        ([[3, 4], [1, 2]], "in time order"),
+    ],
+)
+def test_malformed_spans_are_refused(stt_batch, talk, spans, says):
+    with ToolClient(stt_batch().name) as client:
+        reply = _transcribe(client, path=talk, spans=spans)
+    assert reply["event"] == "error" and "job_id" not in reply
+    assert says in reply["message"]
+
+
+def test_a_span_past_the_end_of_the_file_fails_the_job(stt_batch, talk):
+    server = stt_batch()
+    end, _ = _run(server, path=talk, spans=[[5, 7.05]])  # within the slack
+    assert end["event"] == "job_done"
+    end, _ = _run(server, path=talk, spans=[[5, 9]])
+    assert end["event"] == "error" and "after the file" in end["message"]
+    assert _files(job_output_dir(server.name, end["job_id"])) == []
+
+
+def test_spans_with_the_backends_own_speaker_labels_are_refused(stt_batch, talk):
+    with ToolClient(stt_batch().name) as client:
+        reply = _transcribe(client, path=talk, spans=[[0, 1]], diarize=True)
+    assert reply["event"] == "error" and "speakers" in reply["message"]
+
+
+# ---------------------------------------------------------------------------
+# detect_speech
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def bursts(tmp_path):
+    """8 s of near silence with loud noise at 1-2 s, 2.2-3 s and 5-6 s."""
+    rng = np.random.default_rng(0)
+    audio = rng.standard_normal(8 * 16000) * 1e-4
+    for start, end in ((1, 2), (2.2, 3), (5, 6)):
+        lo, hi = round(start * 16000), round(end * 16000)
+        audio[lo:hi] = rng.standard_normal(hi - lo) * 0.2
+    path = tmp_path / "bursts.wav"
+    sf.write(path, audio.astype(np.float32), 16000)
+    return str(path)
+
+
+def _detect(server, **fields) -> tuple[dict, list[dict]]:
+    with ToolClient(server.name) as client:
+        events = Events(client)
+        queued = client.request("detect_speech", **fields)
+        assert queued["event"] == "job_queued", queued
+        end = events.end(queued["job_id"])
+    return end, events.of(queued["job_id"])
+
+
+def test_detect_speech_finds_the_spans_and_transcribe_takes_them(stt_batch, bursts):
+    server = stt_batch(vad="energy")
+    done, events = _detect(server, path=bursts, pad_ms=0)
+    assert done["event"] == "job_done"
+    # The 0.2 s pause is shorter than min_silence_ms.
+    spans = done["result"]["spans"]
+    assert spans == [pytest.approx([1, 3], abs=0.05), pytest.approx([5, 6], abs=0.05)]
+    assert done["result"]["speech_s"] == pytest.approx(3.0, abs=0.1)
+    assert done["result"]["duration_s"] == pytest.approx(8.0)
+    assert done["result"]["warnings"] == []
+    assert done["files"] == {}
+    assert events[0]["event"] == "job_started" and events[0]["backend"] == "energy"
+    stages = [m["stage"] for m in events if m["event"] == "progress"]
+    assert stages[0] == "decoding" and stages[-1] == "detecting"
+    assert not os.path.exists(job_output_dir(server.name, done["job_id"]))
+
+    transcribed, _ = _run(server, path=bursts, spans=spans, outputs=[])
+    assert transcribed["result"]["n_segments"] == 2 * len(STUB_SEGMENTS)
+
+    shorter, _ = _detect(server, path=bursts, min_silence_ms=100)
+    assert len(shorter["result"]["spans"]) == 3
+
+
+def test_detect_speech_in_silence(stt_batch, tmp_path):
+    path = tmp_path / "silence.wav"
+    sf.write(path, np.zeros(2 * 16000, np.float32), 16000)
+    done, _ = _detect(stt_batch(vad="energy"), path=str(path))
+    assert done["result"]["spans"] == [] and done["result"]["speech_s"] == 0
+    assert "no speech" in done["result"]["warnings"][0]
+
+
+def test_cpipe_detect_speech_prints_the_spans(stt_batch, bursts, capsys):
+    server = stt_batch(vad="energy")
+    cli.main([server.name, "detect_speech", "-j", json.dumps({"path": bursts})])
+    out = capsys.readouterr().out.splitlines()
+    assert len(out) == 1
+    assert len(json.loads(out[0])["result"]["spans"]) == 2
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"threshold": 1.5},
+        {"threshold": "high"},
+        {"min_silence_ms": -1},
+        {"min_speech_ms": True},
+        {"pad_ms": None},
+        {"path": "bursts.wav"},
+    ],
+)
+def test_malformed_detect_speech_requests_are_refused(stt_batch, bursts, fields):
+    with ToolClient(stt_batch(vad="energy").name) as client:
+        reply = client.request("detect_speech", **{"path": bursts, **fields})
+    assert reply["event"] == "error" and "job_id" not in reply
+
+
+def _spans_of(pattern: str, **settings) -> list[tuple[int, int]]:
+    """speech_spans over 100 ms frames, ``#`` for speech, in frames."""
+    probs = np.array([0.9 if c == "#" else 0.1 for c in pattern], np.float32)
+    settings = {"min_silence_ms": 0, "min_speech_ms": 0, "pad_ms": 0} | settings
+    spans = speech_spans(probs, 1600, len(pattern) * 1600, **settings)
+    return [(start / 1600, end / 1600) for start, end in spans]
+
+
+def test_speech_spans():
+    assert _spans_of("") == []
+    assert _spans_of("....") == []
+    assert _spans_of("####") == [(0, 4)]
+    assert _spans_of(".##..#.") == [(1, 3), (5, 6)]
+    # A pause of exactly min_silence_ms separates.
+    assert _spans_of("#..#...#", min_silence_ms=300) == [(0, 4), (7, 8)]
+    # Joined before the short ones are dropped.
+    assert _spans_of("#.#....#", min_silence_ms=200, min_speech_ms=300) == [(0, 3)]
+    # Padding stops at the ends of the file and in the middle of a pause.
+    assert _spans_of(".#..#.....", pad_ms=200) == [(0, 3), (3, 7)]

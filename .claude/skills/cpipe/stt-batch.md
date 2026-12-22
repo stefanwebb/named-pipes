@@ -32,6 +32,7 @@ cpipe stt-batch transcribe -j '{"path": "/abs/talk.mp4", "language": "en", "outp
 | `diarize` | `true` to label who speaks when (see below) |
 | `num_speakers` | The number of speakers, if known. Only with `diarize` |
 | `vocabulary` | A list of words and names to expect. The default model and Parakeet ignore it, with a warning; Qwen3-ASR, Granite and VibeVoice use it |
+| `spans` | `[[start, end], ...]` in seconds, in time order and not overlapping: transcribe only these stretches, each on its own (see **Find where there is speech**) |
 
 Languages of the default model: `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh`. For others, start the server with another model (see **Other models**): Parakeet covers 25 European languages, Qwen3-ASR 30 languages and dialects. `cpipe stt-batch list_components` lists the loaded backend's languages and capabilities.
 
@@ -48,6 +49,22 @@ Languages of the default model: `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, 
 - Add `-v` to watch `progress` and `segment` events on stderr.
 
 A job never overwrites a file. If an output already exists the request is refused; pick another `out_dir`, or use `render` with `overwrite`.
+
+## Find where there is speech
+
+`detect_speech` finds the stretches of speech between pauses, without transcribing. It writes no files; the spans are in the printed event's `result`.
+
+```bash
+cpipe stt-batch detect_speech -j '{"path": "/abs/talk.mp4", "min_silence_ms": 300}'
+```
+
+```json
+{"job_id": "<hex>", "files": {}, "result": {"duration_s": 7.0, "spans": [[0.31, 2.4], [3.02, 6.5]], "speech_s": 5.57, "warnings": []}, "seconds": 0.4, "rtf": 0.06}
+```
+
+Optional: `min_silence_ms` (default 300, the shortest pause that separates two spans), `min_speech_ms` (100, shorter spans are dropped), `pad_ms` (100, added to both ends without overlapping) and `threshold` (0.5).
+
+Pass the spans to `transcribe` as `spans` to hear each stretch on its own. Do this when repeats and false starts matter, as when cutting takes: a model given a longer stretch may smooth them over. Times still count from the start of the file, and each segment lies inside its span.
 
 ## Speaker labels
 

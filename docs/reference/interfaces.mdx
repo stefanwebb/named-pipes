@@ -91,14 +91,14 @@ A job outlives its client: when the client that sent it leaves, its events are s
 
 ## STT batch
 
-`stt-batch` adds two commands to `jobs`: `transcribe` (`path`, and optional `language`, `diarize`, `num_speakers`, `vocabulary`, `outputs`, `out_dir`), answered with `job_queued`, and `list_components`, answered with `components` (each backend's `capabilities` and `languages`). A job sends `progress` with the stages `decoding`, `transcribing` and `writing`, and one `segment` per segment of the transcript, in time order:
+`stt-batch` adds these commands to `jobs`, among others: `transcribe` (`path`, and optional `language`, `diarize`, `num_speakers`, `vocabulary`, `spans`, `outputs`, `out_dir`) and `detect_speech` (`path`, and optional `threshold`, `min_silence_ms`, `min_speech_ms`, `pad_ms`), both answered with `job_queued`, and `list_components`, answered with `components` (each backend's `capabilities` and `languages`). A job sends `progress` with the stages `decoding`, `transcribing` and `writing`, and one `segment` per segment of the transcript, in time order:
 
 | Event | Fields |
 |---|---|
 | `segment` | `job_id`, `id` (from 0), `start`, `end` (seconds from the start of the file), `text`, `language`, `speaker` (`S1`, … or `null`), `words` (`[{word, start, end, confidence}]`) |
 | `components` | `components`: `{backend: {NAME: {description, license, runtime, default_model, capabilities, languages}}}` |
 
-`job_done`'s `files` maps `json`, `premiere`, `srt`, `vtt` and `txt` to the paths written, and `result` is `{duration_s, n_segments, language, speakers, failed, warnings}`. See [the server's page](/servers/stt-batch).
+`job_done`'s `files` maps `json`, `premiere`, `srt`, `vtt` and `txt` to the paths written, and `result` is `{duration_s, n_segments, language, speakers, failed, warnings}`. A `detect_speech` job writes no files, and its `result` is `{duration_s, spans, speech_s, warnings}`. See [the server's page](/servers/stt-batch).
 
 ## Defining your own
 
